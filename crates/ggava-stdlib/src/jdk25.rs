@@ -2602,44 +2602,35 @@ pub(crate) fn shared_access(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw
 // store keyed by the ThreadLocal ref; an unset get runs the interpreted
 // initialValue() (subclass overrides like the TerminatingThreadLocal
 // REGISTRY list) and caches the result, exactly like Java's setInitialValue.
-pub(crate) fn tl_side() -> &'static std::sync::Mutex<HashMap<u64, Value>> {
-    static M: OnceLock<Mutex<HashMap<u64, Value>>> = OnceLock::new();
-    M.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
 pub(crate) fn tl_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
-    if let Some(v) = tl_side().lock().unwrap().get(&(this as u64)).cloned() {
+    if let Some(v) = vm.tl_side.get(&(this as u64)).cloned() {
         return Ok(v);
     }
     let v = ggava_runtime::interp::call_virtual_general(vm, this, "initialValue", "()Ljava/lang/Object;", &[Value::Ref(this)])?;
-    tl_side().lock().unwrap().insert(this as u64, v.clone());
+    vm.tl_side.insert(this as u64, v.clone());
     Ok(v)
 }
 
 pub(crate) fn tl_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
-    tl_side().lock().unwrap().insert(this as u64, args[1].clone());
+    vm.tl_side.insert(this as u64, args[1].clone());
     Ok(Value::null())
 }
 
 pub(crate) fn tl_remove(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
-    tl_side().lock().unwrap().remove(&(this as u64));
+    vm.tl_side.remove(&(this as u64));
     Ok(Value::null())
 }
 
-// ---- CarrierThreadLocal side store -----------------------------------------
-// sun.nio.fs.NativeBuffers caches per-thread native buffers through the JLA
-// carrier-locals; GGava runs the boot single-threaded, so a plain map keyed
-// by the CarrierThreadLocal ref reproduces the get/set/isset/remove family.
-pub(crate) fn ctl_side() -> &'static std::sync::Mutex<HashMap<u64, Value>> {
-    static M: OnceLock<Mutex<HashMap<u64, Value>>> = OnceLock::new();
-    M.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// Static native arg layouts vary ([null, tl, v] vs [tl, v] vs [tl]); the
-/// CarrierThreadLocal is the second-to-last ref and the value the last.
+// ---- JLA CarrierThreadLocal access ------------------------------------------
+// The JLA carrier-local family MUST share the ThreadLocal side store: the
+// boot mixes direct .get()/.set() calls (tl_get/tl_set) with JLA
+// setCarrierThreadLocal/getCarrierThreadLocal on the SAME objects, and two
+// separate maps made values invisible across the paths (the NativeBuffers
+// ClassCastException wall at server.properties). The carrier-local is the
+// second-to-last ref in the varying static arg layouts.
 fn ctl_key(args: &[Value]) -> u64 {
     if args.len() >= 2 {
         args[args.len() - 2].as_ref() as u64
@@ -2652,21 +2643,21 @@ fn ctl_key(args: &[Value]) -> u64 {
 
 pub(crate) fn jla_ctl_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let key = ctl_key(args);
-    Ok(ctl_side().lock().unwrap().get(&key).cloned().unwrap_or(Value::null()))
+    Ok(vm.tl_side.get(&key).cloned().unwrap_or(Value::null()))
 }
 pub(crate) fn jla_ctl_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let key = ctl_key(args);
     let v = args.last().cloned().unwrap_or(Value::null());
-    ctl_side().lock().unwrap().insert(key, v);
+    vm.tl_side.insert(key, v);
     Ok(Value::null())
 }
 pub(crate) fn jla_ctl_isset(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let key = ctl_key(args);
-    Ok(Value::Int(ctl_side().lock().unwrap().contains_key(&key) as i32))
+    Ok(Value::Int(vm.tl_side.contains_key(&key) as i32))
 }
 pub(crate) fn jla_ctl_remove(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let key = ctl_key(args);
-    ctl_side().lock().unwrap().remove(&key);
+    vm.tl_side.remove(&key);
     Ok(Value::null())
 }
 

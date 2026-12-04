@@ -205,6 +205,10 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
     root_refs.extend(vm.map_class.keys().copied());
     root_refs.extend(vm.latch_counts.keys().copied());
     root_refs.extend(vm.regex_mstate.keys().copied());
+    for (k, v) in vm.tl_side.iter() {
+        root_refs.push(*k as u32);
+        roots.push(v.clone());
+    }
     root_refs.extend(vm.id_hashes.keys().copied());
 
     for v in &roots {

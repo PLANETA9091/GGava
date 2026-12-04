@@ -1032,3 +1032,18 @@ lineage — the tarball excluded .git, remote's session-26 history superseded).
   anewarray/newarray/multianewarray leaves route through
   `alloc_ref_array`/`alloc_prim_array` (pooled buffers come back zeroed).
 - GC dbg now prints pooled/reused counters; suites 18/18 + 19/19 green.
+
+### Session 29 (cont.) — GC-rooted ThreadLocal store: server.properties wall broken
+
+The NativeBuffers ClassCastException persisted through boot13/14 because the
+ThreadLocal/JLA-carrier-local values lived in a STATIC side map that the
+mark-sweep GC never rooted: the stored NativeBuffer[] was swept mid-use, its
+ref recycled, and the next get() returned a foreign object. Fixes:
+- tl_side moved onto the Vm (vm.tl_side) and rooted in gc.rs (keys + values).
+- JLA carrier-local family unified with the ThreadLocal side store (the boot
+  mixes direct .get()/.set() with JLA accessors on the same objects).
+Boot15: 5.51M objects swept, 100% pooled; RSS flat at 2.78GB post-GC; the
+boot now passes server.properties read and dies deeper at SecureRandom →
+sun.security.jca.Providers.<clinit> (ProviderList.fromSecurityProperties).
+Pooling cost: sweep took_ms 492→805 at n=2 (bucketing overhead); RSS bounded
+vs the un-GC'd run that hit 3.16GB and died.

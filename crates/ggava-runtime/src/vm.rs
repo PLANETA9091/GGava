@@ -135,6 +135,10 @@ pub struct Vm {
     pub native_ifaces: HashMap<String, Ref>,
     /// java25 regex: compiled AST per real Pattern instance.
     pub regex_patterns: HashMap<Ref, crate::regex::Regex>,
+    /// ThreadLocal values keyed by the TL ref (the side store must live on
+    /// the Vm so the GC roots both the keys and the stored refs; a static
+    /// map let the sweep collect stored NativeBuffer[] arrays mid-use).
+    pub tl_side: HashMap<u64, Value>,
     /// Real String ctors compact ASCII to LATIN1: the per-string coder as
     /// written by the real constructor path (default 1 = UTF16).
     pub str_coders: HashMap<Ref, i32>,
@@ -197,6 +201,7 @@ impl Vm {
             frame_pool: Vec::with_capacity(64),
             native_ifaces: HashMap::new(),
             regex_patterns: HashMap::new(),
+            tl_side: HashMap::new(),
             str_coders: HashMap::new(),
             str_pending_value: HashMap::new(),
             strb_class: HashMap::new(),
