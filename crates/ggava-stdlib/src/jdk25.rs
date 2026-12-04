@@ -1,0 +1,8574 @@
+//! Java 25 mode: run real `java.base` classfiles (extracted from the JDK
+//! modules image) on GGava. The real classfiles provide structure — fields,
+//! statics, instance layout, metadata, exception tables — while a curated
+//! native override table supplies semantics for the JDK interior that would
+//! otherwise need a full HotSpot (charset/StreamEncoder machinery, Unsafe
+//! internals, reflection). Everything not overridden runs as real bytecode
+//! through the quickened-IR interpreter.
+
+use crate::lang::*;
+use crate::util::*;
+use ggava_runtime::heap::{CompKind, Obj};
+use ggava_runtime::helpers::*;
+use ggava_runtime::throw::Throw;
+use ggava_runtime::interp;
+use ggava_runtime::value::{Descriptor, Ref, Value};
+use ggava_runtime::vm::Vm;
+use ggava_runtime::{MethodKind, NULL};
+use std::collections::HashMap;
+use std::sync::atomic::AtomicU64;
+use std::sync::Mutex;
+
+// crate-root natives (defined in lib.rs)
+use crate::{
+    system_arraycopy, system_current_time_millis, system_exit, system_getenv,
+    system_identity_hash, system_line_separator, system_nano_time,
+    math_abs_d, math_abs_f, math_abs_i, math_abs_j, math_cbrt, math_hypot,
+    math_max_d, math_max_f, math_max_i, math_max_j, math_min_d, math_min_f,
+    math_min_i, math_min_j, math_pow, math_sqrt,
+};
+
+type N = fn(&mut Vm, &[Value]) -> Result<Value, ggava_runtime::throw::Throw>;
+
+/// resolve_class with VmError → Throw conversion for native bodies.
+fn rcls(vm: &mut Vm, name: &str) -> Result<u32, Throw> {
+    vm.resolve_class(name)
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some(name)))
+}
+
+/// Builds the class → ((name, desc) → native) override table.
+fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
+    let mut t: HashMap<String, HashMap<(String, String), MethodKind>> = HashMap::new();
+    fn add(
+        t: &mut HashMap<String, HashMap<(String, String), MethodKind>>,
+        class: &str,
+        methods: &[(&str, &str, N)],
+    ) {
+        let e = t.entry(class.to_string()).or_default();
+        for (n, d, f) in methods {
+            e.insert((n.to_string(), d.to_string()), MethodKind::Native(*f));
+        }
+    }
+
+    // ---------- java/lang/String ----------
+    add(&mut t, "java/lang/String", &[
+        ("<init>", "()V", str_init_empty),
+        ("<init>", "(Ljava/lang/String;)V", str_init_copy),
+        ("<init>", "([C)V", str_init_chars),
+        ("<init>", "([CII)V", str_init_chars3),
+        ("<init>", "(Ljava/lang/StringBuilder;)V", str_init_from_builder),
+        ("<init>", "([B)V", str_init_bytes),
+        ("<init>", "([BI)V", str_init_bytes2),
+        ("<init>", "([BII)V", str_init_bytes3),
+        ("length", "()I", str_length),
+        ("isEmpty", "()Z", str_is_empty),
+        ("isBlank", "()Z", str_is_blank),
+        ("charAt", "(I)C", str_char_at),
+        ("hashCode", "()I", str_hash_code),
+        ("equals", "(Ljava/lang/Object;)Z", str_equals),
+        ("equalsIgnoreCase", "(Ljava/lang/String;)Z", str_equals_ignore_case),
+        ("compareTo", "(Ljava/lang/String;)I", str_compare_to),
+        ("compareTo", "(Ljava/lang/Object;)I", str_compare_to_bridge),
+        ("compareToIgnoreCase", "(Ljava/lang/String;)I", str_compare_to_ignore_case),
+        ("toString", "()Ljava/lang/String;", str_to_string_n),
+        ("intern", "()Ljava/lang/String;", str_intern),
+        ("concat", "(Ljava/lang/String;)Ljava/lang/String;", str_concat),
+        ("contains", "(Ljava/lang/CharSequence;)Z", str_contains),
+        ("startsWith", "(Ljava/lang/String;)Z", str_starts_with),
+        ("startsWith", "(Ljava/lang/String;I)Z", str_starts_with_at),
+        ("endsWith", "(Ljava/lang/String;)Z", str_ends_with),
+        ("indexOf", "(I)I", str_index_of_c),
+        ("indexOf", "(II)I", str_index_of_c_from),
+        ("indexOf", "(Ljava/lang/String;)I", str_index_of_s),
+        ("indexOf", "(Ljava/lang/String;I)I", str_index_of_s_from),
+        ("lastIndexOf", "(I)I", str_last_index_of_c),
+        ("lastIndexOf", "(Ljava/lang/String;)I", str_last_index_of_s),
+        ("substring", "(I)Ljava/lang/String;", str_substring1),
+        ("substring", "(II)Ljava/lang/String;", str_substring2),
+        ("subSequence", "(II)Ljava/lang/CharSequence;", str_substring2),
+        ("toUpperCase", "()Ljava/lang/String;", str_to_upper),
+        ("toLowerCase", "()Ljava/lang/String;", str_to_lower),
+        ("trim", "()Ljava/lang/String;", str_trim),
+        ("strip", "()Ljava/lang/String;", str_strip),
+        ("stripLeading", "()Ljava/lang/String;", str_strip_leading),
+        ("stripTrailing", "()Ljava/lang/String;", str_strip_trailing),
+        ("repeat", "(I)Ljava/lang/String;", str_repeat),
+        ("replace", "(CC)Ljava/lang/String;", str_replace_cc),
+        ("replace", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/lang/String;", str_replace_cs),
+        ("toCharArray", "()[C", str_to_char_array),
+        ("split", "(Ljava/lang/String;)[Ljava/lang/String;", str_split),
+        ("split", "(Ljava/lang/String;I)[Ljava/lang/String;", str_split_limit),
+        ("valueOf", "(I)Ljava/lang/String;", str_value_of_int),
+        ("valueOf", "(J)Ljava/lang/String;", str_value_of_long),
+        ("valueOf", "(F)Ljava/lang/String;", str_value_of_float),
+        ("valueOf", "(D)Ljava/lang/String;", str_value_of_double),
+        ("valueOf", "(Z)Ljava/lang/String;", str_value_of_bool),
+        ("valueOf", "(C)Ljava/lang/String;", str_value_of_char),
+        ("valueOf", "(Ljava/lang/Object;)Ljava/lang/String;", str_value_of_obj),
+        ("valueOf", "([C)Ljava/lang/String;", str_value_of_carr),
+        ("copyValueOf", "([C)Ljava/lang/String;", str_value_of_carr),
+        ("join", "(Ljava/lang/CharSequence;[Ljava/lang/CharSequence;)Ljava/lang/String;", str_join),
+        ("join", "(Ljava/lang/CharSequence;Ljava/lang/Iterable;)Ljava/lang/String;", str_join_iterable),
+    ]);
+
+    // ---------- java/lang/StringBuilder ----------
+    add(&mut t, "java/lang/AbstractStringBuilder", &[
+        ("repeat", "(CI)Ljava/lang/AbstractStringBuilder;", sb_repeat_ci),
+        ("repeat", "(I)Ljava/lang/AbstractStringBuilder;", sb_repeat_i),
+    ]);
+    add(&mut t, "java/lang/StringBuilder", &[
+        ("<init>", "()V", sb_init),
+        ("<init>", "(I)V", sb_init_cap),
+        ("<init>", "(Ljava/lang/String;)V", sb_init_str),
+        ("<init>", "(Ljava/lang/CharSequence;)V", sb_init_str),
+        ("append", "(C)Ljava/lang/StringBuilder;", sb_append_char),
+        ("append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;", sb_append_str),
+        ("append", "([C)Ljava/lang/StringBuilder;", sb_append_chars),
+        ("append", "([CII)Ljava/lang/StringBuilder;", sb_append_chars_range),
+        ("append", "(Ljava/lang/Object;)Ljava/lang/StringBuilder;", sb_append_obj),
+        ("append", "(Ljava/lang/StringBuilder;)Ljava/lang/StringBuilder;", sb_append_sb),
+        ("append", "(I)Ljava/lang/StringBuilder;", sb_append_i),
+        ("append", "(J)Ljava/lang/StringBuilder;", sb_append_j),
+        ("append", "(F)Ljava/lang/StringBuilder;", sb_append_f),
+        ("append", "(D)Ljava/lang/StringBuilder;", sb_append_d),
+        ("append", "(Z)Ljava/lang/StringBuilder;", sb_append_z),
+        ("append", "(C)Ljava/lang/StringBuilder;", sb_append_c),
+        ("append", "(Ljava/lang/CharSequence;)Ljava/lang/StringBuilder;", sb_append_cs),
+        ("toString", "()Ljava/lang/String;", sb_to_string),
+        ("length", "()I", sb_length),
+        ("isEmpty", "()Z", sb_is_empty),
+        ("charAt", "(I)C", sb_char_at),
+        ("setCharAt", "(IC)V", sb_set_char_at),
+        ("reverse", "()Ljava/lang/StringBuilder;", sb_reverse),
+        ("delete", "(II)Ljava/lang/StringBuilder;", sb_delete),
+        ("deleteCharAt", "(I)Ljava/lang/StringBuilder;", sb_delete_char_at),
+        ("insert", "(ILjava/lang/String;)Ljava/lang/StringBuilder;", sb_insert_str),
+        ("insert", "(IC)Ljava/lang/StringBuilder;", sb_insert_char),
+        ("insert", "(II)Ljava/lang/StringBuilder;", sb_insert_i),
+        ("insert", "(IJ)Ljava/lang/StringBuilder;", sb_insert_j),
+        ("setLength", "(I)V", sb_set_length),
+        ("indexOf", "(Ljava/lang/String;)I", sb_index_of),
+    ]);
+
+    // ---------- java/lang/Object ----------
+    // Java 25 Object.<init>/equals/toString are real bytecode — only the
+    // intrinsic methods become natives.
+    add(&mut t, "java/lang/Object", &[
+        ("hashCode", "()I", obj_hash),
+        ("getClass", "()Ljava/lang/Class;", obj_get_class),
+        ("clone", "()Ljava/lang/Object;", obj_clone),
+        ("notify", "()V", obj_notify),
+        ("notifyAll", "()V", obj_notify),
+        ("wait0", "(J)V", obj_wait),
+        ("registerNatives", "()V", obj_register_natives),
+    ]);
+
+    // ---------- java/lang/Class ----------
+    add(&mut t, "java/lang/Class", &[
+        ("registerNatives", "()V", obj_register_natives),
+        ("getPrimitiveClass", "(Ljava/lang/String;)Ljava/lang/Class;", cls_primitive),
+        ("getEnumConstantsShared", "()[Ljava/lang/Object;", cls_enum_constants),
+        ("getEnumConstants", "()[Ljava/lang/Object;", cls_enum_constants),
+        ("getClassLoader", "()Ljava/lang/ClassLoader;", cls_null),
+        ("getClassLoader0", "()Ljava/lang/ClassLoader;", cls_null),
+        // VM intrinsic: resolve through GGava's own global classpath.
+        ("forName0", "(Ljava/lang/String;ZLjava/lang/ClassLoader;Ljava/lang/Class;)Ljava/lang/Class;", cls_for_name0),
+        ("getDeclaredField", "(Ljava/lang/String;)Ljava/lang/reflect/Field;", cls_get_declared_field),
+        ("getName", "()Ljava/lang/String;", cls_get_name),
+        ("getSimpleName", "()Ljava/lang/String;", cls_get_simple_name),
+        ("getPackageName", "()Ljava/lang/String;", cls_get_package_name),
+        ("getModule", "()Ljava/lang/Module;", cls_get_module),
+        ("getResourceAsStream", "(Ljava/lang/String;)Ljava/io/InputStream;", cls_get_resource_as_stream),
+        ("getResource", "(Ljava/lang/String;)Ljava/net/URL;", cls_get_resource),
+        ("toString", "()Ljava/lang/String;", cls_to_string),
+        ("isInterface", "()Z", cls_is_interface),
+        ("isPrimitive", "()Z", cls_is_primitive),
+        ("isEnum", "()Z", cls_is_enum),
+        ("isRecord", "()Z", cls_is_record),
+        ("isInstance", "(Ljava/lang/Object;)Z", cls_is_instance),
+        ("isAssignableFrom", "(Ljava/lang/Class;)Z", cls_is_assignable),
+        ("isArray", "()Z", cls_is_array),
+        ("getComponentType", "()Ljava/lang/Class;", cls_get_component_type),
+        ("getSuperclass", "()Ljava/lang/Class;", cls_get_superclass),
+        ("desiredAssertionStatus", "()Z", cls_false),
+        ("getEnclosingClass", "()Ljava/lang/Class;", cls_null),
+        ("getDeclaringClass", "()Ljava/lang/Class;", cls_null),
+        ("getDeclaredFields0", "()[Ljava/lang/reflect/Field;", cls_empty_fields),
+        ("getFields0", "()[Ljava/lang/reflect/Field;", cls_empty_fields),
+        ("getDeclaredMethods0", "()[Ljava/lang/reflect/Method;", cls_real_methods),
+        ("getDeclaredConstructors0", "()[Ljava/lang/reflect/Constructor;", cls_real_ctors),
+        // Bypass reflectionData (real code getfields on Obj::Class receivers).
+        ("privateGetDeclaredConstructors", "(Z)[Ljava/lang/reflect/Constructor;", cls_real_ctors),
+        ("privateGetDeclaredFields", "(Z)[Ljava/lang/reflect/Field;", cls_empty_fields),
+        ("privateGetDeclaredFields", "(ZB)[Ljava/lang/reflect/Field;", cls_empty_fields),
+        ("privateGetDeclaredMethods", "(Z)[Ljava/lang/reflect/Method;", cls_real_methods),
+        ("privateGetDeclaredMethods", "(ZB)[Ljava/lang/reflect/Method;", cls_real_methods),
+        ("privateGetPublicFields", "()[Ljava/lang/reflect/Field;", cls_empty_fields),
+        ("privateGetPublicMethods", "()[Ljava/lang/reflect/Method;", cls_empty_methods),
+        ("getConstructor", "([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;", cls_get_ctor_n_args),
+        // Reflection surface for library code (jopt-simple probes). Statics
+        // are discoverable via smap; a missing method returns null.
+        ("getMethod", "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;", cls_get_method_n_args),
+        ("getInterfaces0", "()[Ljava/lang/Class;", cls_get_interfaces),
+        ("getDeclaringClass0", "()Ljava/lang/Class;", cls_null),
+        ("isMemberClass", "()Z", cls_false),
+        ("isLocalClass", "()Z", cls_false),
+        ("isAnonymousClass", "()Z", cls_false),
+        ("isSynthetic", "()Z", cls_false),
+        ("isSealed", "()Z", cls_false),
+        ("getNestHost0", "()Ljava/lang/Class;", cls_self),
+        ("isNestmateOf", "(Ljava/lang/Class;)Z", cls_is_assignable),
+        ("cast", "(Ljava/lang/Object;)Ljava/lang/Object;", cls_cast),
+        ("getCanonicalName", "()Ljava/lang/String;", cls_canonical_name),
+    ]);
+
+    // ---------- java/lang/System ----------
+    add(&mut t, "java/lang/System", &[
+        ("<clinit>", "()V", sys_clinit),
+        ("registerNatives", "()V", obj_register_natives),
+        ("arraycopy", "(Ljava/lang/Object;ILjava/lang/Object;II)V", system_arraycopy),
+        ("exit", "(I)V", system_exit),
+        ("currentTimeMillis", "()J", system_current_time_millis),
+        ("nanoTime", "()J", system_nano_time),
+        ("identityHashCode", "(Ljava/lang/Object;)I", system_identity_hash),
+        ("lineSeparator", "()Ljava/lang/String;", system_line_separator),
+        ("getSecurityManager", "()Ljava/lang/SecurityManager;", cls_null_sys),
+        ("getenv", "(Ljava/lang/String;)Ljava/lang/String;", system_getenv),
+        ("getProperties", "()Ljava/util/Properties;", sys_props2),
+        ("getProperties", "(Ljava/util/Properties;)Ljava/util/Properties;", sys_props2),
+        ("getProperty", "(Ljava/lang/String;)Ljava/lang/String;", sys_get_prop_null),
+        ("mapLibraryName", "(Ljava/lang/String;Ljava/lang/StringBuffer;)Ljava/lang/String;", sys_map_library_name),
+        ("loadLibrary", "(Ljava/lang/String;)V", load_library_noop),
+        ("getProperty", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", sys_get_prop_def),
+        ("setProperty", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", sys_set_prop),
+    ]);
+
+    // ---------- java/io/PrintStream ----------
+    add(&mut t, "java/io/PrintStream", &[
+        ("<init>", "(Ljava/io/OutputStream;)V", ps_init),
+        ("<init>", "(Ljava/io/OutputStream;Z)V", ps_init),
+        ("<init>", "(Ljava/io/OutputStream;ZLjava/lang/String;)V", ps_init),
+        ("<init>", "(Ljava/io/OutputStream;ZLjava/nio/charset/Charset;)V", ps_init),
+        ("<init>", "(Ljava/io/OutputStream;ZLjava/io/Encoding;)V", ps_init),
+        ("println", "()V", ps_println_void),
+        ("println", "(Ljava/lang/String;)V", ps_println_s),
+        ("println", "(Ljava/lang/Object;)V", ps_println_obj),
+        ("println", "(I)V", ps_println_i),
+        ("println", "(J)V", ps_println_j),
+        ("println", "(F)V", ps_println_f),
+        ("println", "(D)V", ps_println_d),
+        ("println", "(Z)V", ps_println_z),
+        ("println", "(C)V", ps_println_c),
+        ("println", "([C)V", ps_println_carr),
+        ("print", "(Ljava/lang/String;)V", ps_print_s),
+        ("print", "(Ljava/lang/Object;)V", ps_print_obj),
+        ("print", "(I)V", ps_print_i),
+        ("print", "(J)V", ps_print_j),
+        ("print", "(F)V", ps_print_f),
+        ("print", "(D)V", ps_print_d),
+        ("print", "(Z)V", ps_print_z),
+        ("print", "(C)V", ps_print_c),
+        ("print", "([C)V", ps_print_carr),
+        ("write", "(I)V", ps_write_i),
+        ("write", "([BII)V", ps_write_bytes),
+        ("write", "([B)V", ps_write_bytes_all),
+        ("flush", "()V", ps_flush),
+        ("newLine", "()V", ps_newline),
+    ]);
+
+    // ---------- java/lang/Enum ----------
+    // Java 25 Enum is real bytecode end-to-end (real <init> writes the real
+    // name/ordinal fields; toString/compareTo/equals run as written). Only
+    // the identity-hash-backed hashCode through Object.hashCode applies.
+
+    // ---------- java/lang/Thread ----------
+    add(&mut t, "java/lang/Thread", &[
+        ("currentThread", "()Ljava/lang/Thread;", thr_current),
+        ("registerNatives", "()V", obj_register_natives),
+        ("sleep", "(J)V", thr_sleep),
+        ("onSpinWait", "()V", obj_register_natives),
+        ("start", "()V", thr_start),
+        ("join", "(J)V", thr_join),
+        ("yield", "()V", obj_register_natives),
+    ]);
+
+    // ---------- java/lang/Math ----------
+    add(&mut t, "java/lang/Math", &[
+        ("sqrt", "(D)D", math_sqrt),
+        ("cbrt", "(D)D", math_cbrt),
+        ("pow", "(DD)D", math_pow),
+        ("hypot", "(DD)D", math_hypot),
+        ("sin", "(D)D", math_sin),
+        ("cos", "(D)D", math_cos),
+        ("tan", "(D)D", math_tan),
+        ("asin", "(D)D", math_asin),
+        ("acos", "(D)D", math_acos),
+        ("atan", "(D)D", math_atan),
+        ("atan2", "(DD)D", math_atan2),
+        ("log", "(D)D", math_log),
+        ("log10", "(D)D", math_log10),
+        ("exp", "(D)D", math_exp),
+        ("floor", "(D)D", math_floor),
+        ("ceil", "(D)D", math_ceil),
+        ("rint", "(D)D", math_rint),
+        ("IEEEremainder", "(DD)D", math_ieee_rem),
+        ("random", "()D", math_random),
+        ("multiplyHigh", "(JJ)J", math_multiply_high),
+        ("floorDiv", "(II)I", math_floor_div_i),
+        ("floorDiv", "(JJ)J", math_floor_div_j),
+        ("floorMod", "(II)I", math_floor_mod_i),
+        ("floorMod", "(JJ)J", math_floor_mod_j),
+        ("abs", "(I)I", math_abs_i),
+        ("abs", "(J)J", math_abs_j),
+        ("abs", "(F)F", math_abs_f),
+        ("abs", "(D)D", math_abs_d),
+        ("max", "(II)I", math_max_i),
+        ("max", "(JJ)J", math_max_j),
+        ("max", "(FF)F", math_max_f),
+        ("max", "(DD)D", math_max_d),
+        ("min", "(II)I", math_min_i),
+        ("min", "(JJ)J", math_min_j),
+        ("min", "(FF)F", math_min_f),
+        ("min", "(DD)D", math_min_d),
+        ("round", "(F)I", math_round_f),
+        ("round", "(D)J", math_round_d),
+        ("addExact", "(II)I", math_add_exact_i),
+        ("addExact", "(JJ)J", math_add_exact_j),
+        ("subtractExact", "(II)I", math_sub_exact_i),
+        ("subtractExact", "(JJ)J", math_sub_exact_j),
+        ("multiplyExact", "(II)I", math_mul_exact_i),
+        ("multiplyExact", "(JJ)J", math_mul_exact_j),
+        ("toIntExact", "(J)I", math_to_int_exact),
+        ("negateExact", "(II)I", math_neg_exact_i),
+        ("negateExact", "(JJ)J", math_neg_exact_j),
+        ("signum", "(F)F", math_signum_f),
+        ("signum", "(D)D", math_signum_d),
+        ("copySign", "(FF)F", math_copy_sign_f),
+        ("copySign", "(DD)D", math_copy_sign_d),
+        ("getExponent", "(F)I", math_get_exponent_f),
+        ("getExponent", "(D)I", math_get_exponent_d),
+        ("ulp", "(F)F", math_ulp_f),
+        ("ulp", "(D)D", math_ulp_d),
+        ("nextUp", "(F)F", math_next_up_f),
+        ("nextUp", "(D)D", math_next_up_d),
+        ("nextDown", "(F)F", math_next_down_f),
+        ("nextDown", "(D)D", math_next_down_d),
+        ("decrementExact", "(II)I", math_sub_exact_i),
+        ("incrementExact", "(II)I", math_add_exact_i),
+    ]);
+
+    // ---------- java/util/ArrayList ----------
+    add(&mut t, "java/util/ArrayList", &[
+        ("spliterator", "()Ljava/util/Spliterator;", al_spliterator),
+        // Capacity-management methods run as real classfiles on the native
+        // Obj::ArrayList kind; their fields don't exist, so no-op them.
+        ("trimToSize", "()V", thread_noop),
+        ("ensureCapacity", "(I)V", thread_noop),
+        ("hashCode", "()I", al_hash_code),
+        ("equals", "(Ljava/lang/Object;)Z", al_equals),
+        ("<init>", "()V", al_init),
+        ("<init>", "(I)V", al_init),
+        ("<init>", "(Ljava/util/Collection;)V", al_init_coll),
+        ("add", "(Ljava/lang/Object;)Z", al_add),
+        ("add", "(ILjava/lang/Object;)V", al_add_at),
+        ("addAll", "(Ljava/util/Collection;)Z", al_add_all),
+        ("addAll", "(ILjava/util/Collection;)Z", al_add_all_at),
+        ("get", "(I)Ljava/lang/Object;", al_get),
+        ("set", "(ILjava/lang/Object;)Ljava/lang/Object;", al_set),
+        ("remove", "(I)Ljava/lang/Object;", al_remove_at),
+        ("remove", "(Ljava/lang/Object;)Z", al_remove_obj),
+        ("size", "()I", al_size),
+        ("isEmpty", "()Z", al_is_empty),
+        ("clear", "()V", al_clear),
+        ("contains", "(Ljava/lang/Object;)Z", al_contains),
+        ("indexOf", "(Ljava/lang/Object;)I", al_index_of),
+        ("iterator", "()Ljava/util/Iterator;", al_iterator),
+        ("listIterator", "()Ljava/util/ListIterator;", al_iterator),
+        ("toArray", "()[Ljava/lang/Object;", al_to_array),
+        ("sort", "(Ljava/util/Comparator;)V", al_sort),
+        ("forEach", "(Ljava/util/function/Consumer;)V", al_for_each),
+        ("removeIf", "(Ljava/util/function/Predicate;)Z", al_remove_if),
+        ("getLast", "()Ljava/lang/Object;", al_get_last),
+        ("getFirst", "()Ljava/lang/Object;", al_get_first),
+        ("removeFirst", "()Ljava/lang/Object;", al_remove_first),
+        ("removeLast", "()Ljava/lang/Object;", al_remove_last),
+    ]);
+
+    add(&mut t, "java/util/ArrayList", &[
+        ("toArray", "()[Ljava/lang/Object;", al_to_array),
+        ("toArray", "([Ljava/lang/Object;)[Ljava/lang/Object;", al_to_array_typed),
+    ]);
+
+    // java.util.List.of overloads delegate to the immutable-list core.
+    add(&mut t, "java/util/ImmutableCollections$ListN", &[]);
+    add(&mut t, "java/util/List", &[
+        ("of", "()Ljava/util/List;", list_of_n),
+        ("of", "(Ljava/lang/Object;)Ljava/util/List;", list_of_n),
+        ("of", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;", list_of_n),
+        ("of", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;", list_of_n),
+        ("of", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;", list_of_n),
+        ("of", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;", list_of_n),
+        ("of", "([Ljava/lang/Object;)Ljava/util/List;", list_of_n),
+    ]);
+
+    add(&mut t, "java/util/Collections", &[
+        ("reverse", "(Ljava/util/List;)V", collections_reverse),
+        ("swap", "(Ljava/util/List;II)V", collections_swap),
+        ("shuffle", "(Ljava/util/List;Ljava/util/Random;)V", collections_shuffle),
+        ("sort", "(Ljava/util/List;)V", collections_sort),
+        ("sort", "(Ljava/util/List;Ljava/util/Comparator;)V", collections_sort_c),
+    ]);
+
+    // ---------- java/util/ArrayList$ArrayListSpliterator ----------
+    add(&mut t, "java/util/ArrayList$ArrayListSpliterator", &[
+        ("getFence", "()I", spli_get_fence),
+        ("estimateSize", "()J", spli_estimate_size),
+        ("tryAdvance", "(Ljava/util/function/Consumer;)Z", spli_try_advance),
+        ("forEachRemaining", "(Ljava/util/function/Consumer;)V", spli_for_each_remaining),
+        ("trySplit", "()Ljava/util/Spliterator;", spli_try_split),
+        ("characteristics", "()I", spli_characteristics),
+        ("getComparator", "()Ljava/util/Comparator;", spli_get_comparator),
+    ]);
+
+    // ---------- java/util/ArrayList$Itr ----------
+    add(&mut t, "java/util/ArrayList$Itr", &[
+        ("hasNext", "()Z", itr_has_next),
+        ("next", "()Ljava/lang/Object;", itr_next),
+        ("remove", "()V", itr_remove),
+    ]);
+
+    // ---------- java/util/HashMap ----------
+    add(&mut t, "java/util/HashMap", &[
+        ("<init>", "()V", hm_init),
+        ("<init>", "(I)V", hm_init),
+        ("<init>", "(IF)V", hm_init),
+        ("<init>", "(Ljava/util/Map;)V", hm_init_map),
+        ("put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", hm_put),
+        ("putAll", "(Ljava/util/Map;)V", hm_put_all),
+        ("get", "(Ljava/lang/Object;)Ljava/lang/Object;", hm_get),
+        ("getOrDefault", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", hm_get_or_default),
+        ("containsKey", "(Ljava/lang/Object;)Z", hm_contains_key),
+        ("containsValue", "(Ljava/lang/Object;)Z", hm_contains_value),
+        ("remove", "(Ljava/lang/Object;)Ljava/lang/Object;", hm_remove),
+        ("size", "()I", hm_size),
+        ("isEmpty", "()Z", hm_is_empty),
+        ("clear", "()V", hm_clear),
+        ("putIfAbsent", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", hm_put_if_absent),
+        ("putVal", "(Ljava/lang/Object;Ljava/lang/Object;Z)Ljava/lang/Object;", chm_put_val),
+        ("entrySet", "()Ljava/util/Set;", hm_entry_set),
+        ("keySet", "()Ljava/util/Set;", hm_key_set),
+        ("values", "()Ljava/util/Collection;", hm_values),
+        ("keysToArray", "([Ljava/lang/Object;)[Ljava/lang/Object;", hm_keys_to_array),
+        ("valuesToArray", "([Ljava/lang/Object;)[Ljava/lang/Object;", hm_values_to_array),
+        ("forEach", "(Ljava/util/function/BiConsumer;)V", hm_for_each),
+        ("merge", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;", hm_merge),
+        ("computeIfAbsent", "(Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;", hm_compute_if_absent),
+        ("compute", "(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;", hm_compute),
+        ("computeIfPresent", "(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;", hm_compute_if_present),
+        ("replaceAll", "(Ljava/util/function/BiFunction;)V", hm_replace_all),
+        ("replace", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", hm_replace_kv),
+        ("replace", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z", hm_replace_kov),
+    ]);
+
+    // ---------- java/util/LinkedHashMap (native core, HashMap semantics;
+    // bucket chains preserve insertion order = Java iteration order) ----------
+    add(&mut t, "java/util/LinkedHashMap", &[
+        ("<init>", "()V", hm_init),
+        ("<init>", "(I)V", hm_init),
+        ("<init>", "(IF)V", hm_init),
+        ("<init>", "(IZ)V", hm_init),
+        ("<init>", "(Ljava/util/Map;)V", hm_init_map),
+        ("put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", hm_put),
+        ("get", "(Ljava/lang/Object;)Ljava/lang/Object;", hm_get),
+        ("getOrDefault", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", hm_get_or_default),
+        ("containsKey", "(Ljava/lang/Object;)Z", hm_contains_key),
+        ("containsValue", "(Ljava/lang/Object;)Z", hm_contains_value),
+        ("remove", "(Ljava/lang/Object;)Ljava/lang/Object;", hm_remove),
+        ("size", "()I", hm_size),
+        ("isEmpty", "()Z", hm_is_empty),
+        ("clear", "()V", hm_clear),
+        ("putIfAbsent", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", hm_put_if_absent),
+        ("putVal", "(Ljava/lang/Object;Ljava/lang/Object;Z)Ljava/lang/Object;", chm_put_val),
+        ("entrySet", "()Ljava/util/Set;", lhm_entry_set),
+        ("keySet", "()Ljava/util/Set;", lhm_key_set),
+        ("values", "()Ljava/util/Collection;", lhm_values),
+        ("keysToArray", "([Ljava/lang/Object;)[Ljava/lang/Object;", hm_keys_to_array),
+        ("valuesToArray", "([Ljava/lang/Object;)[Ljava/lang/Object;", hm_values_to_array),
+        ("forEach", "(Ljava/util/function/BiConsumer;)V", hm_for_each),
+        ("computeIfAbsent", "(Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;", hm_compute_if_absent),
+    ]);
+
+    // ---------- java/util/LinkedHashMap$EntryIterator ----------
+    add(&mut t, "java/util/LinkedHashMap$LinkedHashIterator", &[
+        ("hasNext", "()Z", hmitr_has_next),
+    ]);
+    add(&mut t, "java/util/LinkedHashMap$LinkedEntryIterator", &[
+        ("hasNext", "()Z", hmitr_has_next),
+        ("next", "()Ljava/lang/Object;", hmitr_next),
+    ]);
+    add(&mut t, "java/util/LinkedHashMap$LinkedKeyIterator", &[
+        ("hasNext", "()Z", hmitr_has_next),
+        ("next", "()Ljava/lang/Object;", hmitr_next_key),
+    ]);
+
+    // ---------- java/util/HashMap$HashIterator (parent: hasNext inherited
+    // by Entry/Key/Value iterators) ----------
+    add(&mut t, "java/util/HashMap$HashIterator", &[
+        ("hasNext", "()Z", hmitr_has_next),
+    ]);
+
+    // ---------- java/util/HashMap$EntryIterator ----------
+    add(&mut t, "java/util/HashMap$EntryIterator", &[
+        ("hasNext", "()Z", hmitr_has_next),
+        ("next", "()Ljava/lang/Object;", hmitr_next),
+    ]);
+    add(&mut t, "java/util/HashMap$KeyIterator", &[
+        ("hasNext", "()Z", hmitr_has_next),
+        ("next", "()Ljava/lang/Object;", hmitr_next_key),
+    ]);
+    add(&mut t, "java/util/HashMap$ValueIterator", &[
+        ("hasNext", "()Z", hmitr_has_next),
+        ("next", "()Ljava/lang/Object;", hmitr_next_value),
+    ]);
+    add(&mut t, "java/util/LinkedHashMap$LinkedValueIterator", &[
+        ("hasNext", "()Z", hmitr_has_next),
+        ("next", "()Ljava/lang/Object;", hmitr_next_value),
+    ]);
+
+    // ---------- view classes: iterator() factories ----------
+    add(&mut t, "java/util/HashMap$EntrySet", &[
+        ("iterator", "()Ljava/util/Iterator;", hmitr_make_entry),
+        ("spliterator", "()Ljava/util/Spliterator;", mespl_make),
+    ]);
+    add(&mut t, "java/util/HashMap$KeySet", &[
+        ("iterator", "()Ljava/util/Iterator;", hmitr_make_key),
+    ]);
+    add(&mut t, "java/util/HashMap$Values", &[
+        ("iterator", "()Ljava/util/Iterator;", hmitr_make_value),
+    ]);
+    add(&mut t, "java/util/LinkedHashMap$LinkedValues", &[
+        ("iterator", "()Ljava/util/Iterator;", hmitr_make_value),
+    ]);
+    add(&mut t, "java/util/LinkedHashMap$LinkedEntrySet", &[
+        ("iterator", "()Ljava/util/Iterator;", hmitr_make_entry),
+        ("spliterator", "()Ljava/util/Spliterator;", mespl_make),
+    ]);
+    add(&mut t, "java/util/LinkedHashMap$LinkedKeySet", &[
+        ("iterator", "()Ljava/util/Iterator;", hmitr_make_key),
+    ]);
+
+    // ---------- java/util/ArrayList$ArrayListSpliterator ----------
+    add(&mut t, "java/util/ArrayList$ArrayListSpliterator", &[
+        ("tryAdvance", "(Ljava/util/function/Consumer;)Z", alspl_try_advance),
+        ("forEachRemaining", "(Ljava/util/function/Consumer;)V", alspl_for_each_remaining),
+        ("estimateSize", "()J", alspl_estimate_size),
+        ("characteristics", "()I", alspl_characteristics),
+        ("trySplit", "()Ljava/util/Spliterator;", alspl_try_split),
+    ]);
+    add(&mut t, "java/util/HashMap$EntrySpliterator", &[
+        ("tryAdvance", "(Ljava/util/function/Consumer;)Z", mespl_try_advance),
+        ("forEachRemaining", "(Ljava/util/function/Consumer;)V", mespl_for_each_remaining),
+        ("estimateSize", "()J", mespl_estimate_size),
+        ("characteristics", "()I", mespl_characteristics),
+        ("trySplit", "()Ljava/util/Spliterator;", mespl_try_split),
+    ]);
+
+    // ---------- java/util/Arrays ----------
+    add(&mut t, "java/util/Arrays", &[
+        ("copyOf", "([II)[I", arr_copy_of_i),
+        ("copyOf", "([JI)[J", arr_copy_of_j),
+        ("copyOf", "([Ljava/lang/Object;I)[Ljava/lang/Object;", arr_copy_of_obj),
+        ("copyOfRange", "([III)[I", arr_copy_of_range_i),
+        ("fill", "([II)V", arr_fill_i),
+        ("fill", "([JJ)V", arr_fill_j),
+        ("fill", "([Ljava/lang/Object;Ljava/lang/Object;)V", arr_fill_obj),
+        ("sort", "([I)V", arr_sort_i),
+        ("sort", "([J)V", arr_sort_j),
+        ("sort", "([Ljava/lang/Object;)V", arr_sort_obj),
+        ("toString", "([I)Ljava/lang/String;", arr_to_string_i),
+        ("toString", "([J)Ljava/lang/String;", arr_to_string_j),
+        ("toString", "([Ljava/lang/Object;)Ljava/lang/String;", arr_to_string_obj),
+        ("asList", "([Ljava/lang/Object;)Ljava/util/List;", arr_as_list),
+        ("equals", "([I[I)Z", arr_equals_i),
+        ("stream", "([I)Ljava/util/stream/IntStream;", arr_stream_i),
+        ("stream", "([J)Ljava/util/stream/LongStream;", arr_stream_j),
+    ]);
+
+    // ---------- java/lang/Integer ----------
+    add(&mut t, "java/lang/Integer", &[
+        ("<init>", "(I)V", boxed_init_i),
+        ("parseInt", "(Ljava/lang/String;)I", integer_parse_int),
+        ("parseInt", "(Ljava/lang/String;I)I", integer_parse_radix),
+        ("valueOf", "(I)Ljava/lang/Integer;", integer_value_of),
+        ("valueOf", "(Ljava/lang/String;)Ljava/lang/Integer;", integer_value_of_s),
+        ("valueOf", "(Ljava/lang/String;I)Ljava/lang/Integer;", integer_value_of_radix),
+        ("toString", "(I)Ljava/lang/String;", int_to_string_static),
+        ("toString", "()Ljava/lang/String;", boxed_int_to_string_n),
+        ("toString", "(II)Ljava/lang/String;", integer_to_string_radix),
+        ("toHexString", "(I)Ljava/lang/String;", integer_to_hex),
+        ("toOctalString", "(I)Ljava/lang/String;", integer_to_octal),
+        ("toBinaryString", "(I)Ljava/lang/String;", integer_to_binary),
+        ("compare", "(II)I", integer_compare_s),
+        ("max", "(II)I", integer_max),
+        ("min", "(II)I", integer_min),
+        ("sum", "(II)I", integer_sum),
+        ("bitCount", "(I)I", integer_bit_count),
+        ("numberOfLeadingZeros", "(I)I", integer_nlz),
+        ("numberOfTrailingZeros", "(I)I", integer_ntz),
+        ("signum", "(I)I", integer_signum),
+        ("reverse", "(I)I", integer_reverse),
+        ("rotateLeft", "(II)I", integer_rotate_left),
+        ("rotateRight", "(II)I", integer_rotate_right),
+        ("hashCode", "(I)I", int_hash_i),
+        ("stringSize", "(I)I", int_string_size),
+    ]);
+
+    // ---------- java/lang/Long ----------
+    add(&mut t, "java/lang/Long", &[
+        ("<init>", "(J)V", boxed_init_j),
+        ("valueOf", "(J)Ljava/lang/Long;", long_value_of),
+        ("parseLong", "(Ljava/lang/String;)J", long_parse),
+        ("parseLong", "(Ljava/lang/String;I)J", long_parse_radix),
+        ("toString", "(J)Ljava/lang/String;", long_to_string_s),
+        ("toString", "()Ljava/lang/String;", boxed_long_to_string_n),
+        ("toHexString", "(J)Ljava/lang/String;", long_to_hex),
+        ("toBinaryString", "(J)Ljava/lang/String;", long_to_binary),
+        ("compare", "(JJ)I", long_compare_s),
+        ("hashCode", "(J)I", long_hash_code_s),
+        ("numberOfLeadingZeros", "(J)I", long_nlz),
+        ("numberOfTrailingZeros", "(J)I", long_ntz),
+        ("bitCount", "(J)I", long_bit_count),
+        ("signum", "(J)I", long_signum),
+        ("max", "(JJ)J", long_max),
+        ("min", "(JJ)J", long_min),
+        ("sum", "(JJ)J", long_sum),
+    ]);
+
+    // ---------- java/lang/Double ----------
+    add(&mut t, "java/lang/Double", &[
+        ("<init>", "(D)V", boxed_init_d),
+        ("valueOf", "(D)Ljava/lang/Double;", double_value_of),
+        ("parseDouble", "(Ljava/lang/String;)D", double_parse),
+        ("toString", "(D)Ljava/lang/String;", double_to_string_s),
+        ("toString", "()Ljava/lang/String;", boxed_double_to_string_n),
+        ("compare", "(DD)I", double_compare_s),
+        ("isNaN", "(D)Z", double_is_nan),
+        ("isInfinite", "(D)Z", double_is_infinite),
+        ("doubleToLongBits", "(D)J", double_to_long_bits),
+        ("doubleToRawLongBits", "(D)J", double_to_long_bits),
+        ("longBitsToDouble", "(J)D", long_bits_to_double),
+        ("hashCode", "(D)I", double_hash_code),
+        ("max", "(DD)D", math_max_d),
+        ("min", "(DD)D", math_min_d),
+        ("sum", "(DD)D", double_sum),
+    ]);
+
+    // ---------- java/lang/Float ----------
+    add(&mut t, "java/lang/Float", &[
+        ("<init>", "(F)V", boxed_init_f),
+        ("valueOf", "(F)Ljava/lang/Float;", float_value_of),
+        ("parseFloat", "(Ljava/lang/String;)F", float_parse),
+        ("toString", "(F)Ljava/lang/String;", float_to_string_s),
+        ("toString", "()Ljava/lang/String;", float_to_string_instance),
+        ("compare", "(FF)I", float_compare_s),
+        ("isNaN", "(F)Z", float_is_nan),
+        ("isInfinite", "(F)Z", float_is_infinite),
+        ("floatToIntBits", "(F)I", float_to_int_bits),
+        ("floatToRawIntBits", "(F)I", float_to_int_bits),
+        ("intBitsToFloat", "(I)F", int_bits_to_float),
+        ("hashCode", "(F)I", float_hash_code),
+        ("max", "(FF)F", math_max_f),
+        ("min", "(FF)F", math_min_f),
+        ("sum", "(FF)F", float_sum),
+    ]);
+
+    // ---------- java/lang/Boolean ----------
+    add(&mut t, "java/lang/Boolean", &[
+        ("<init>", "(Z)V", boxed_init_z),
+        ("valueOf", "(Z)Ljava/lang/Boolean;", boolean_value_of),
+        ("parseBoolean", "(Ljava/lang/String;)Z", boolean_parse),
+        ("toString", "(Z)Ljava/lang/String;", boolean_to_string_s),
+        ("hashCode", "(Z)I", boolean_hash_code),
+        ("logicalAnd", "(ZZ)Z", boolean_and),
+        ("logicalOr", "(ZZ)Z", boolean_or),
+        ("logicalXor", "(ZZ)Z", boolean_xor),
+        ("compare", "(ZZ)I", boolean_compare),
+    ]);
+
+    // ---------- java/lang/Character ----------
+    add(&mut t, "java/lang/Character", &[
+        ("<init>", "(C)V", boxed_init_c),
+        ("valueOf", "(C)Ljava/lang/Character;", character_value_of),
+        ("toString", "(C)Ljava/lang/String;", char_to_string),
+        ("isDigit", "(C)Z", char_is_digit),
+        ("isLetter", "(C)Z", char_is_letter),
+        ("isLetterOrDigit", "(C)Z", char_is_letter_or_digit),
+        ("isWhitespace", "(C)Z", char_is_whitespace),
+        ("isUpperCase", "(C)Z", char_is_upper),
+        ("isLowerCase", "(C)Z", char_is_lower),
+        ("toUpperCase", "(C)C", char_to_upper),
+        ("toLowerCase", "(C)C", char_to_lower),
+        ("getNumericValue", "(C)I", char_numeric_value),
+    ]);
+
+    // ---------- java/lang/Short / Byte ----------
+    add(&mut t, "java/lang/Short", &[
+        ("<init>", "(S)V", boxed_init_s),
+        ("valueOf", "(S)Ljava/lang/Short;", short_value_of),
+        ("parseShort", "(Ljava/lang/String;)S", short_parse),
+        ("toString", "(S)Ljava/lang/String;", short_to_string_s),
+        ("compare", "(SS)I", short_compare),
+    ]);
+    add(&mut t, "java/lang/Byte", &[
+        ("<init>", "(B)V", boxed_init_b),
+        ("valueOf", "(B)Ljava/lang/Byte;", byte_value_of),
+        ("parseByte", "(Ljava/lang/String;)B", byte_parse),
+        ("toString", "(B)Ljava/lang/String;", byte_to_string_s),
+        ("compare", "(BB)I", byte_compare),
+    ]);
+
+    // ---------- java/lang/StringBuffer (thin: delegates like StringBuilder) ----------
+    add(&mut t, "java/lang/StringBuffer", &[
+        ("<init>", "()V", sb_init),
+        ("<init>", "(Ljava/lang/String;)V", sb_init_str),
+        ("append", "(Ljava/lang/String;)Ljava/lang/StringBuffer;", sb_append_str),
+        ("append", "(Ljava/lang/Object;)Ljava/lang/StringBuffer;", sb_append_obj),
+        ("append", "(I)Ljava/lang/StringBuffer;", sb_append_i),
+        ("append", "(J)Ljava/lang/StringBuffer;", sb_append_j),
+        ("append", "(C)Ljava/lang/StringBuffer;", sb_append_c),
+        ("append", "(Z)Ljava/lang/StringBuffer;", sb_append_z),
+        ("toString", "()Ljava/lang/String;", sb_to_string),
+        ("append", "(Ljava/lang/String;II)Ljava/lang/StringBuffer;", sb_append_str_range),
+        ("append", "([C)Ljava/lang/StringBuffer;", sb_append_chars_vm),
+        ("append", "([CII)Ljava/lang/StringBuffer;", sb_append_chars_range_vm),
+        ("append", "(Ljava/lang/CharSequence;)Ljava/lang/StringBuffer;", sb_append_seq),
+        ("append", "(Ljava/lang/CharSequence;II)Ljava/lang/StringBuffer;", sb_append_seq_range),
+        ("insert", "(ILjava/lang/String;)Ljava/lang/StringBuffer;", sb_insert_str),
+        ("deleteCharAt", "(I)Ljava/lang/StringBuffer;", sb_delete_char_at),
+        ("setLength", "(I)V", sb_set_length),
+    ]);
+
+    add(&mut t, "java/util/concurrent/atomic/AtomicLong", &[
+        ("compareAndSet", "(JJ)Z", atomic_long_cas),
+        ("getAndIncrement", "()J", atomic_long_get_inc),
+        ("getAndAdd", "(J)J", atomic_long_get_add),
+        ("set", "(J)V", atomic_long_set),
+        ("get", "()J", atomic_long_get),
+    ]);
+
+    // ---------- java/lang/AbstractStringBuilder splice ops ----------
+    for (cn, ret) in [
+        ("java/lang/AbstractStringBuilder", "Ljava/lang/AbstractStringBuilder;"),
+        ("java/lang/StringBuilder", "Ljava/lang/StringBuilder;"),
+        ("java/lang/StringBuffer", "Ljava/lang/StringBuffer;"),
+    ] {
+        let ret = ret.to_string();
+        add(&mut t, cn, &[
+            ("replace", &format!("(IILjava/lang/String;){ret}"), sb_replace),
+            ("delete", &format!("(II){ret}"), sb_delete),
+            ("setLength", "(I)V", sb_set_length),
+            ("insert", &format!("(IC){ret}"), sb_insert),
+            ("insert", &format!("(ILjava/lang/String;){ret}"), sb_insert),
+            ("insert", &format!("(II){ret}"), sb_insert),
+            ("insert", &format!("(IJ){ret}"), sb_insert),
+            ("insert", &format!("(ID){ret}"), sb_insert),
+            ("insert", &format!("(IF){ret}"), sb_insert),
+            ("insert", &format!("(IZ){ret}"), sb_insert),
+            ("insert", &format!("(IC){ret}"), sb_insert),
+            ("insert", &format!("(ILjava/lang/Object;){ret}"), sb_insert),
+        ]);
+    }
+
+    // ---------- java/lang/Thread (run-to-completion semantics) ----------
+    add(&mut t, "java/lang/Thread", &[
+        ("init", "(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;Ljava/lang/String;JLjava/security/AccessControlContext;Z)V", thread_init),
+        ("init", "(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;Ljava/lang/String;JLjava/security/AccessControlContext;ZI)V", thread_init),
+        ("init", "(Ljava/lang/Thread;Ljava/lang/ThreadGroup;Ljava/lang/Runnable;Ljava/lang/String;J)V", thread_init2),
+        ("<init>", "()V", thread_ctor),
+        ("<init>", "(Ljava/lang/Runnable;)V", thread_ctor),
+        ("<init>", "(Ljava/lang/Runnable;Ljava/lang/String;)V", thread_ctor),
+        ("<init>", "(Ljava/lang/Runnable;J)V", thread_ctor),
+        ("<init>", "(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;)V", thread_ctor),
+        ("<init>", "(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;Ljava/lang/String;)V", thread_ctor),
+        ("<init>", "(Ljava/lang/String;)V", thread_ctor),
+        ("<init>", "(Ljava/lang/ThreadGroup;Ljava/lang/String;ILjava/lang/Runnable;J)V", thread_ctor),
+        ("<init>", "(Ljava/lang/String;IZ)V", thread_ctor),
+        ("start", "()V", thread_start),
+        ("run", "()V", thread_run),
+        ("ensureMaterializedForStackWalk", "(Ljava/lang/Object;)V", thread_noop),
+        ("ensureMaterializedForStackWalk", "(Ljava/lang/Object;)Ljava/lang/Object;", thread_noop_obj),
+        ("join", "()V", thread_join),
+        ("join", "(J)V", thread_join),
+        ("sleep", "(J)V", thread_sleep),
+        ("currentThread", "()Ljava/lang/Thread;", thread_current),
+        ("isAlive", "()Z", thread_is_alive),
+        ("interrupt", "()V", thread_noop),
+        ("interrupted", "()Z", thread_interrupted),
+        ("isInterrupted", "()Z", thread_is_interrupted),
+        ("yield", "()V", thread_noop),
+        ("setName", "(Ljava/lang/String;)V", thread_set_name),
+        ("setDaemon", "(Z)V", thread_noop),
+        ("setPriority", "(I)V", thread_noop),
+        ("getState", "()Ljava/lang/Thread$State;", thread_get_state),
+        ("scopedValueCache", "()[Ljava/lang/Object;", thread_scoped_value_cache),
+        ("scopedValueCache", "([Ljava/lang/Object;)V", thread_noop),
+        ("findScopedValueBindings", "()Ljava/lang/Object;", thread_scoped_value_cache),
+    ]);
+
+    // ---------- java/util/concurrent/CountDownLatch ----------
+    add(&mut t, "java/util/concurrent/CountDownLatch", &[
+        ("<init>", "(I)V", latch_init),
+        ("countDown", "()V", latch_count_down),
+        ("await", "()V", latch_await),
+        ("await", "(JLjava/util/concurrent/TimeUnit;)Z", latch_await_t),
+        ("getCount", "()J", latch_get_count),
+    ]);
+
+    // ---------- org/apache/logging/log4j/spi (MC bootstrap hot path) ----------
+    add(&mut t, "org/apache/logging/log4j/spi/AbstractLoggerAdapter", &[
+        ("getLoggersInContext", "(Lorg/apache/logging/log4j/spi/LoggerContext;)Ljava/util/concurrent/ConcurrentMap;", log4j_loggers_in_context),
+    ]);
+
+    // ---------- java/util/concurrent/ConcurrentHashMap (HashMap core) ----------
+    add(&mut t, "java/util/concurrent/ConcurrentHashMap", &[
+        ("runtimeSetup", "()V", thread_noop),
+        ("put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", hm_put),
+        ("get", "(Ljava/lang/Object;)Ljava/lang/Object;", hm_get),
+        ("getOrDefault", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", hm_get_or_default),
+        ("containsKey", "(Ljava/lang/Object;)Z", hm_contains_key),
+        ("remove", "(Ljava/lang/Object;)Ljava/lang/Object;", hm_remove),
+        ("size", "()I", hm_size),
+        ("isEmpty", "()Z", hm_is_empty),
+        ("putIfAbsent", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", hm_put_if_absent),
+        ("putVal", "(Ljava/lang/Object;Ljava/lang/Object;Z)Ljava/lang/Object;", chm_put_val),
+        ("computeIfAbsent", "(Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;", hm_compute_if_absent),
+        ("forEach", "(Ljava/util/function/BiConsumer;)V", hm_for_each),
+    ]);
+
+    // ---------- java/util/concurrent/atomic/AtomicInteger ----------
+    add(&mut t, "java/util/concurrent/atomic/AtomicInteger", &[
+        ("get", "()I", atomic_int_get),
+        ("set", "(I)V", atomic_int_set),
+        ("compareAndSet", "(II)Z", atomic_int_cas),
+        ("incrementAndGet", "()I", atomic_int_inc),
+        ("decrementAndGet", "()I", atomic_int_dec),
+        ("getAndIncrement", "()I", atomic_int_get_inc),
+        ("addAndGet", "(I)I", atomic_int_add),
+    ]);
+
+    // ---------- ggava native primitive streams ----------
+    for (iface, arr_desc, ret_desc) in [
+        ("ggava/IntStream", "([I)", "Ljava/util/stream/IntStream;"),
+        ("ggava/LongStream", "([J)", "Ljava/util/stream/LongStream;"),
+    ] {
+        let _ = arr_desc;
+        let ret = ret_desc;
+        add(&mut t, iface, &[
+            ("map", &format!("(Ljava/util/function/IntUnaryOperator;){ret}"), istream_map),
+            ("filter", &format!("(Ljava/util/function/IntPredicate;){ret}"), istream_filter),
+            ("sum", "()I", istream_sum),
+            ("toArray", "()[I", istream_to_array),
+            ("boxed", "()Ljava/util/stream/Stream;", istream_boxed),
+            ("count", "()J", istream_count),
+            ("forEach", "(Ljava/util/function/IntConsumer;)V", istream_for_each),
+            ("limit", &format!("(J){ret}"), istream_limit),
+            ("skip", &format!("(J){ret}"), istream_skip),
+            ("sorted", &format!("(){ret}"), istream_sorted),
+            ("min", "()Ljava/util/OptionalInt;", istream_min),
+            ("max", "()Ljava/util/OptionalInt;", istream_max),
+        ]);
+    }
+
+    // ---------- java/util/Comparator chains (native kind) ----------
+    add(&mut t, "java/util/Comparator", &[
+        ("naturalOrder", "()Ljava/util/Comparator;", cmp_natural),
+        ("reverseOrder", "()Ljava/util/Comparator;", cmp_reverse),
+        ("comparing", "(Ljava/util/function/Function;)Ljava/util/Comparator;", cmp_comparing),
+        ("comparing", "(Ljava/util/function/Function;Ljava/util/Comparator;)Ljava/util/Comparator;", cmp_comparing_c),
+        ("comparingInt", "(Ljava/util/function/ToIntFunction;)Ljava/util/Comparator;", cmp_comparing_int),
+        ("comparingLong", "(Ljava/util/function/ToLongFunction;)Ljava/util/Comparator;", cmp_comparing_long),
+        ("comparingDouble", "(Ljava/util/function/ToDoubleFunction;)Ljava/util/Comparator;", cmp_comparing_double),
+        ("reversed", "()Ljava/util/Comparator;", cmp_reversed),
+        ("thenComparing", "(Ljava/util/Comparator;)Ljava/util/Comparator;", cmp_then),
+        ("thenComparing", "(Ljava/util/function/Function;)Ljava/util/Comparator;", cmp_then_f),
+        ("thenComparingInt", "(Ljava/util/function/ToIntFunction;)Ljava/util/Comparator;", cmp_then_int),
+    ]);
+
+    // ---------- java/util/regex (mini engine) ----------
+    add(&mut t, "java/util/regex/Pattern", &[
+        ("compile", "(Ljava/lang/String;)Ljava/util/regex/Pattern;", rx_pattern_compile),
+        ("matches", "(Ljava/lang/String;Ljava/lang/CharSequence;)Z", rx_pattern_matches),
+    ]);
+    add(&mut t, "java/util/regex/Matcher", &[
+        ("matches", "()Z", rx_matcher_matches),
+        ("find", "()Z", rx_matcher_find),
+        ("find", "(I)Z", rx_matcher_find_from),
+        ("group", "()Ljava/lang/String;", rx_matcher_group),
+        ("group", "(I)Ljava/lang/String;", rx_matcher_group),
+        ("groupCount", "()I", rx_matcher_group_count),
+        ("start", "()I", rx_matcher_start),
+        ("start", "(I)I", rx_matcher_start),
+        ("end", "()I", rx_matcher_end),
+        ("end", "(I)I", rx_matcher_end),
+        ("replaceAll", "(Ljava/lang/String;)Ljava/lang/String;", rx_matcher_replace_all),
+        ("reset", "()Ljava/util/regex/Matcher;", rx_matcher_reset),
+    ]);
+    add(&mut t, "java/lang/String", &[
+        // Real getBytes()/write paths read the internal representation.
+        ("lines", "()Ljava/util/stream/Stream;", str_lines),
+        ("indent", "(I)Ljava/lang/String;", str_indent),
+        ("coder", "()B", str_coder),
+        ("value", "()[B", str_value),
+        ("matches", "(Ljava/lang/String;)Z", rx_string_matches),
+        ("split", "(Ljava/lang/String;)[Ljava/lang/String;", rx_string_split),
+        ("split", "(Ljava/lang/String;I)[Ljava/lang/String;", rx_string_split),
+        ("replaceAll", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", rx_string_replace_all),
+        ("replaceFirst", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", rx_string_replace_first),
+    ]);
+
+    // ---------- JDK internal access seams ----------
+    add(&mut t, "jdk/internal/access/SharedSecrets", &[
+        ("getJavaLangAccess", "()Ljdk/internal/access/JavaLangAccess;", shared_access),
+        ("getJavaLangReflectAccess", "()Ljdk/internal/access/JavaLangReflectAccess;", shared_reflect_access),
+    ]);
+    add(&mut t, "sun/util/resources/Bundles", &[
+        ("of", "(Ljava/lang/String;Ljava/util/Locale;Lsun/util/resources/Bundles$Strategy;)Ljava/util/ResourceBundle;", bundles_of),
+    ]);
+    add(&mut t, "jdk/internal/access/JavaLangReflectAccess", &[
+        ("getExecutableSharedParameterTypes", "(Ljava/lang/reflect/Executable;)[Ljava/lang/Class;", jrla_shared_param_types),
+        ("getExecutableSharedExceptionTypes", "(Ljava/lang/reflect/Executable;)[Ljava/lang/Class;", jrla_shared_exception_types),
+        ("copyMethod", "(Ljava/lang/reflect/Method;)Ljava/lang/reflect/Method;", jrla_copy_method),
+        ("copyField", "(Ljava/lang/reflect/Field;)Ljava/lang/reflect/Field;", jrla_copy_field),
+        ("copyConstructor", "(Ljava/lang/reflect/Constructor;)Ljava/lang/reflect/Constructor;", jrla_copy_ctor),
+    ]);
+    add(&mut t, "jdk/internal/access/JavaLangAccess", &[
+        ("getEnumConstantsShared", "(Ljava/lang/Class;)[Ljava/lang/Enum;", jla_enum_constants),
+        ("join", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;I)Ljava/lang/String;", jla_join),
+    ]);
+
+    // ---------- java/lang/String: format ----------
+    add(&mut t, "java/lang/String", &[
+        ("format", "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;", str_format),
+    ]);
+
+    // ---------- java/io/PrintStream: printf/format ----------
+    add(&mut t, "java/io/PrintStream", &[
+        ("printf", "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/io/PrintStream;", ps_printf),
+        ("format", "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/io/PrintStream;", ps_printf),
+    ]);
+
+    // ---------- java/lang/Throwable ----------
+    add(&mut t, "java/lang/NullPointerException", &[
+        ("getExtendedNPEMessage", "()Ljava/lang/String;", cls_null),
+    ]);
+
+    add(&mut t, "java/lang/Throwable", &[
+        ("registerNatives", "()V", obj_register_natives),
+        ("fillInStackTrace", "(I)Ljava/lang/Throwable;", thr_fill_trace),
+        ("fillInStackTrace", "()Ljava/lang/Throwable;", thr_fill_trace0),
+    ]);
+
+    // ---------- java/lang/invoke/MethodHandle (record indy target) ----------
+    add(&mut t, "java/lang/invoke/MethodHandle", &[
+        ("invoke", "([Ljava/lang/Object;)Ljava/lang/Object;", mh_unreachable),
+        ("invokeExact", "([Ljava/lang/Object;)Ljava/lang/Object;", mh_unreachable),
+    ]);
+
+    // ---------- jdk.internal misc ----------
+    // ---------- java/util/Random ----------
+    add(&mut t, "java/util/Random", &[
+        ("<init>", "(J)V", random_init),
+        ("<init>", "()V", random_init_default),
+        ("setSeed", "(J)V", random_set_seed),
+        ("next", "(I)I", random_next_raw),
+        ("nextInt", "()I", random_next_int),
+        ("nextInt", "(I)I", random_next_bound),
+        ("nextLong", "()J", random_next_long),
+        ("nextDouble", "()D", random_next_double),
+        ("nextFloat", "()F", random_next_float),
+        ("nextBoolean", "()Z", random_next_boolean),
+        ("nextGaussian", "()D", random_next_gaussian),
+    ]);
+
+    add(&mut t, "java/lang/Character", &[
+        ("getName", "(I)Ljava/lang/String;", char_get_name),
+    ]);
+    add(&mut t, "java/lang/Runtime", &[
+        ("availableProcessors", "()I", rt_available_processors),
+        ("maxMemory", "()J", rt_max_memory),
+        ("totalMemory", "()J", rt_total_memory),
+        ("freeMemory", "()J", rt_free_memory),
+    ]);
+    add(&mut t, "java/util/TimeZone", &[
+        ("getSystemTimeZoneID", "(Ljava/lang/String;)Ljava/lang/String;", tz_system_zone_id),
+    ]);
+    add(&mut t, "java/lang/reflect/Array", &[
+        ("newInstance", "(Ljava/lang/Class;I)Ljava/lang/Object;", arr_ref_new_instance),
+        ("newInstance", "(Ljava/lang/Class;[I)Ljava/lang/Object;", arr_ref_new_instance_multi),
+        ("getLength", "(Ljava/lang/Object;)I", arr_ref_length),
+        ("get", "(Ljava/lang/Object;I)Ljava/lang/Object;", arr_ref_get),
+        ("set", "(Ljava/lang/Object;ILjava/lang/Object;)V", arr_ref_set),
+    ]);
+    add(&mut t, "java/nio/file/spi/FileSystemProvider", &[
+        ("installedProviders", "()Ljava/util/List;", fsp_installed_providers),
+    ]);
+    add(&mut t, "java/util/UUID", &[
+        ("randomUUID", "()Ljava/util/UUID;", uuid_random_uuid),
+    ]);
+    add(&mut t, "java/lang/ref/Reference", &[
+        ("reachabilityFence", "(Ljava/lang/Object;)V", thread_noop),
+        // GGava has no concurrent GC clearing: while a referent is reachable
+        // refersTo is plain identity comparison on the referent field.
+        ("refersTo0", "(Ljava/lang/Object;)Z", reference_refers_to0),
+    ]);
+    add(&mut t, "jdk/internal/misc/Unsafe", &[
+        ("registerNatives", "()V", obj_register_natives),
+        // Offset/scale constants suffice: real String internals only use
+        // these to index byte arrays, which our natives already handle.
+        ("arrayBaseOffset", "(Ljava/lang/Class;)J", unsafe_base_offset),
+        ("arrayIndexScale", "(Ljava/lang/Class;)I", unsafe_scale_i),
+        // Field offsets are opaque to the native core: (Class, name) calls
+        // register the real field descriptor under a fake offset so the
+        // volatile / CAS family can access fields at runtime.
+        ("objectFieldOffset1", "(Ljava/lang/Class;Ljava/lang/String;)J", unsafe_field_offset_named),
+        ("objectFieldOffset", "(Ljava/lang/Class;Ljava/lang/String;)J", unsafe_field_offset_named),
+        ("objectFieldOffset", "(Ljava/lang/reflect/Field;)J", unsafe_base_offset),
+        ("staticFieldOffset0", "(Ljava/lang/reflect/Field;)J", unsafe_base_offset),
+        ("staticFieldBase0", "(Ljava/lang/reflect/Field;)Ljava/lang/Object;", cls_null),
+        ("addressingModeName", "()Ljava/lang/String;", vm_str_const),
+        ("getUnsafe", "()Ljdk/internal/misc/Unsafe;", unsafe_get_unsafe),
+        ("storeFence", "()V", thread_noop),
+        ("loadFence", "()V", thread_noop),
+        ("fullFence", "()V", thread_noop),
+        ("ensureClassInitialized0", "(Ljava/lang/Class;)V", unsafe_ensure_class_initialized),
+        ("addressSize0", "()I", unsafe_address_size),
+        ("getFloat", "(Ljava/lang/Object;J)F", unsafe_get_float_volatile),
+        ("getFloatVolatile", "(Ljava/lang/Object;J)F", unsafe_get_float_volatile),
+        ("putFloat", "(Ljava/lang/Object;JF)V", unsafe_put_float_volatile),
+        ("putFloatVolatile", "(Ljava/lang/Object;JF)V", unsafe_put_float_volatile),
+        ("putOrderedFloat", "(Ljava/lang/Object;JF)V", unsafe_put_float_volatile),
+        ("getDouble", "(Ljava/lang/Object;J)D", unsafe_get_double_volatile),
+        ("getDoubleVolatile", "(Ljava/lang/Object;J)D", unsafe_get_double_volatile),
+        ("putDouble", "(Ljava/lang/Object;JD)V", unsafe_put_double_volatile),
+        ("putDoubleVolatile", "(Ljava/lang/Object;JD)V", unsafe_put_double_volatile),
+        ("putOrderedDouble", "(Ljava/lang/Object;JD)V", unsafe_put_double_volatile),
+        ("getByte", "(Ljava/lang/Object;J)B", unsafe_get_byte),
+        ("putByte", "(Ljava/lang/Object;JB)V", unsafe_put_byte),
+        ("getShort", "(Ljava/lang/Object;J)S", unsafe_get_short),
+        ("putShort", "(Ljava/lang/Object;JS)V", unsafe_put_short),
+        ("getChar", "(Ljava/lang/Object;J)C", unsafe_get_short),
+        ("putChar", "(Ljava/lang/Object;JC)V", unsafe_put_short),
+        ("getInt", "(Ljava/lang/Object;J)I", unsafe_get_int_volatile),
+        ("putInt", "(Ljava/lang/Object;JI)V", unsafe_put_int_volatile),
+        ("getIntVolatile", "(Ljava/lang/Object;J)I", unsafe_get_int_volatile),
+        ("putIntVolatile", "(Ljava/lang/Object;JI)V", unsafe_put_int_volatile),
+        ("putOrderedInt", "(Ljava/lang/Object;JI)V", unsafe_put_int_volatile),
+        ("getAndAddInt", "(Ljava/lang/Object;JI)I", unsafe_get_and_add_int),
+        ("getAndSetInt", "(Ljava/lang/Object;JI)I", unsafe_get_and_set_int),
+        ("compareAndSwapInt", "(Ljava/lang/Object;JII)Z", unsafe_cas_int),
+        ("compareAndSetInt", "(Ljava/lang/Object;JII)Z", unsafe_cas_int),
+        ("compareAndSetReference", "(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Z", unsafe_cas_reference),
+        ("compareAndExchangeInt", "(Ljava/lang/Object;JII)I", unsafe_cas_x_int),
+        ("getLong", "(Ljava/lang/Object;J)J", unsafe_get_long_volatile),
+        ("putLong", "(Ljava/lang/Object;JJ)V", unsafe_put_long_volatile),
+        ("getLongVolatile", "(Ljava/lang/Object;J)J", unsafe_get_long_volatile),
+        ("putLongVolatile", "(Ljava/lang/Object;JJ)V", unsafe_put_long_volatile),
+        ("putOrderedLong", "(Ljava/lang/Object;JJ)V", unsafe_put_long_volatile),
+        ("getAndAddLong", "(Ljava/lang/Object;JJ)J", unsafe_get_and_add_long),
+        ("getAndSetLong", "(Ljava/lang/Object;JJ)J", unsafe_get_and_set_long),
+        ("compareAndSwapLong", "(Ljava/lang/Object;JJJ)Z", unsafe_cas_long),
+        ("compareAndSetLong", "(Ljava/lang/Object;JJJ)Z", unsafe_cas_long),
+        ("compareAndExchangeLong", "(Ljava/lang/Object;JJJ)J", unsafe_cas_x_long),
+        ("getObject", "(Ljava/lang/Object;J)Ljava/lang/Object;", unsafe_get_obj_volatile),
+        ("putObject", "(Ljava/lang/Object;JLjava/lang/Object;)V", unsafe_put_obj_volatile),
+        ("getObjectVolatile", "(Ljava/lang/Object;J)Ljava/lang/Object;", unsafe_get_obj_volatile),
+        ("getReferenceVolatile", "(Ljava/lang/Object;J)Ljava/lang/Object;", unsafe_get_obj_volatile),
+        ("putObjectVolatile", "(Ljava/lang/Object;JLjava/lang/Object;)V", unsafe_put_obj_volatile),
+        ("putReferenceVolatile", "(Ljava/lang/Object;JLjava/lang/Object;)V", unsafe_put_obj_volatile),
+        ("putOrderedObject", "(Ljava/lang/Object;JLjava/lang/Object;)V", unsafe_put_obj_volatile),
+        ("compareAndSwapObject", "(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Z", unsafe_cas_obj),
+        ("compareAndSetObject", "(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Z", unsafe_cas_obj),
+        ("compareAndExchangeObject", "(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", unsafe_cas_x_obj),
+    ]);
+    add(&mut t, "jdk/internal/misc/CDS", &[
+        // 0 == NO_CDS_STATUS: GGava never uses Class Data Sharing, which is
+        // also the standard no-CDS HotSpot path. The dump predicates are all
+        // false and the archive salt is 0, matching a live no-CDS run.
+        ("getCDSConfigStatus", "()I", cds_config_status),
+        ("getRandomSeedForDumping", "()J", cds_zero_long),
+        ("isDumpingArchive", "()Z", cds_false),
+        ("isDumpingClassList", "()Z", cds_false),
+        ("isRuntimeImage", "()Z", cds_false),
+        // No archive exists in a no-CDS runtime: initializing from one is a
+        // no-op, exactly like HotSpot's fallback path.
+        ("initializeFromArchive", "(Ljava/lang/Class;)V", thread_noop),
+    ]);
+    add(&mut t, "jdk/internal/access/JavaLangAccess", &[
+        ("defineUnnamedModule", "(Ljava/lang/ClassLoader;)Ljava/lang/Module;", jla_define_unnamed_module),
+        // Native-access flag on the unnamed module: no-op, module unchanged.
+        ("addEnableNativeAccess", "(Ljava/lang/Module;)Ljava/lang/Module;", thread_noop_obj),
+        ("findBootstrapClassOrNull", "(Ljava/lang/String;)Ljava/lang/Class;", jla_find_bootstrap_class_or_null),
+        // Loader-private value map (AbstractClassLoaderValue backing store).
+        ("createOrGetClassLoaderValueMap", "(Ljava/lang/ClassLoader;)Ljava/util/concurrent/ConcurrentHashMap;", jla_create_or_get_clvm),
+        ("uncheckedDecodeASCII", "([BI[CII)I", jla_unchecked_decode_ascii),
+        ("uncheckedEncodeASCII", "([CI[BII)I", jla_unchecked_encode_ascii),
+        ("uncheckedGetBytesNoRepl", "(Ljava/lang/String;Ljava/nio/charset/Charset;)[B", jla_unchecked_get_bytes_no_repl),
+        ("uncheckedCountPositives", "([BII)I", jla_count_positives),
+        ("uncheckedNewStringNoRepl", "([BLjava/nio/charset/Charset;)Ljava/lang/String;", jla_new_string_no_repl),
+        ("newStringNoRepl", "([BLjava/nio/charset/Charset;)Ljava/lang/String;", jla_new_string_no_repl),
+        ("uncheckedNewStringFor", "([B)Ljava/lang/String;", jla_new_string_no_repl),
+        ("concat", "(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;", jla_concat),
+    ]);
+    add(&mut t, "jdk/internal/reflect/Reflection", &[
+        ("getCallerClass", "()Ljava/lang/Class;", reflection_get_caller_class),
+        ("getClassAccessFlags", "(Ljava/lang/Class;)I", reflection_get_class_access_flags),
+        // Field-filter registration is irrelevant without field reflection;
+        // the real path needs Map statics that never initialize here.
+        ("registerFilter", "(Ljava/util/Map;Ljava/lang/Class;Ljava/util/Set;)Ljava/util/Map;", reflection_register_filter_noop),
+        ("registerFieldsToFilter", "(Ljava/lang/Class;Ljava/util/Set;)V", thread_noop),
+        ("registerFieldsToFilter", "(Ljava/lang/Class;Ljava/lang/String;)V", thread_noop),
+    ]);
+    add(&mut t, "java/lang/ClassLoader", &[
+        ("registerNatives", "()V", thread_noop),
+    ]);
+    add(&mut t, "java/io/UnixFileSystem", &[
+        ("initIDs", "()V", unixfs_init_ids),
+        ("normalize", "(Ljava/lang/String;)Ljava/lang/String;", unixfs_normalize),
+        ("canonicalize", "(Ljava/lang/String;)Ljava/lang/String;", unixfs_canonicalize),
+        ("getBooleanProperty", "(Ljava/lang/String;)Z", unixfs_get_boolean_property),
+        ("canRead", "(Ljava/io/File;)Z", unixfs_can_read),
+        ("canWrite", "(Ljava/io/File;)Z", unixfs_can_write),
+        ("canExecute", "(Ljava/io/File;)Z", unixfs_can_execute),
+        ("exists", "(Ljava/io/File;)Z", unixfs_exists),
+        ("createDirectory", "(Ljava/io/File;)Z", unixfs_create_directory),
+        ("createFileExclusively", "(Ljava/io/File;)Z", unixfs_create_file_exclusively),
+        ("delete", "(Ljava/io/File;)Z", unixfs_delete),
+        ("rename", "(Ljava/io/File;Ljava/io/File;)Z", unixfs_rename),
+        ("getLastModifiedTime", "(Ljava/io/File;)J", unixfs_last_modified),
+        ("setLastModifiedTime", "(Ljava/io/File;J)Z", unixfs_set_last_modified),
+        ("getLength", "(Ljava/io/File;)J", unixfs_get_length),
+        ("list", "(Ljava/io/File;)[Ljava/lang/String;", unixfs_list),
+        ("setReadOnly", "(Ljava/io/File;)Z", unixfs_set_read_only),
+        // Attribute bitmask: BA_EXISTS=0x01 BA_REGULAR=0x02 BA_DIRECTORY=0x04
+        // BA_HIDDEN=0x08 (java.io.FileSystem constants).
+        ("getBooleanAttributes0", "(Ljava/io/File;)I", unixfs_get_boolean_attributes),
+    ]);
+    add(&mut t, "jdk/internal/loader/BuiltinClassLoader", &[
+        ("findMiscResource", "(Ljava/lang/String;)Ljava/util/List;", bcl_find_misc_resource),
+        ("getResources", "(Ljava/lang/String;)Ljava/util/Enumeration;", cl_resource_enumeration),
+    ]);
+    add(&mut t, "java/lang/ClassLoader", &[
+        ("getSystemResources", "(Ljava/lang/String;)Ljava/util/Enumeration;", cl_resource_enumeration),
+        ("getResources", "(Ljava/lang/String;)Ljava/util/Enumeration;", cl_resource_enumeration),
+    ]);
+    add(&mut t, "java/lang/invoke/VarHandles", &[
+        ("makeArrayElementHandle", "(Ljava/lang/Class;)Ljava/lang/invoke/VarHandle;", lookup_array_vh),
+        ("byteArrayViewHandle", "([BIjava/nio/ByteOrder;Ljava/lang/Class;Ljava/lang/Class;)Ljava/lang/invoke/VarHandle;", lookup_array_vh),
+        ("byteArrayViewHandle", "([BIjava/nio/ByteOrder;Ljava/lang/Class;)Ljava/lang/invoke/VarHandle;", lookup_array_vh),
+    ]);
+    add(&mut t, "java/lang/invoke/MethodHandles", &[
+        ("arrayElementVarHandle", "(Ljava/lang/Class;)Ljava/lang/invoke/VarHandle;", lookup_array_vh),
+        // JDK 25 public API: (arrayClass, byteOrder) 2-arg shape (the
+        // 5-arg internal shape is kept for VarHandles.byteArrayViewHandle).
+        ("byteArrayViewVarHandle", "(Ljava/lang/Class;Ljava/nio/ByteOrder;)Ljava/lang/invoke/VarHandle;", lookup_array_vh),
+        ("byteArrayViewVarHandle", "([BIjava/nio/ByteOrder;Ljava/lang/Class;Ljava/lang/Class;)Ljava/lang/invoke/VarHandle;", lookup_array_vh),
+    ]);
+    add(&mut t, "java/lang/invoke/MethodHandles", &[
+        ("arrayElementVarHandle", "(Ljava/lang/Class;)Ljava/lang/invoke/VarHandle;", lookup_array_vh),
+    ]);
+    add(&mut t, "java/lang/invoke/MethodHandles$Lookup", &[
+        ("findVarHandle", "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/invoke/VarHandle;", lookup_find_var_handle),
+    ]);
+    // VarHandle access modes: all shapes funnel into the four native impls
+    // (mode semantics beyond plain get/set are unreachable single-threaded).
+    let vh_get_modes: &[&str] = &["get", "getOpaque", "getAcquire", "getVolatile"];
+    let vh_set_modes: &[&str] = &["set", "setOpaque", "setRelease", "setVolatile"];
+    let vh_gas_modes: &[&str] = &["getAndSet", "getAndSetAcquire", "getAndSetRelease"];
+    let vh_cas_modes: &[&str] = &["compareAndSet", "compareAndExchange", "compareAndExchangeAcquire", "compareAndExchangeRelease"];
+    {
+        let e = t.entry("java/lang/invoke/VarHandle".to_string()).or_default();
+        for m in vh_get_modes {
+            e.insert((m.to_string(), "(Ljava/lang/Object;)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get));
+            e.insert((m.to_string(), "([Ljava/lang/Object;I)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get));
+        }
+        for m in vh_set_modes {
+            e.insert((m.to_string(), "(Ljava/lang/Object;Ljava/lang/Object;)V".to_string()), MethodKind::Native(vh_set));
+            e.insert((m.to_string(), "([Ljava/lang/Object;ILjava/lang/Object;)V".to_string()), MethodKind::Native(vh_set));
+        }
+        for m in vh_gas_modes {
+            e.insert((m.to_string(), "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get_and_set));
+            e.insert((m.to_string(), "([Ljava/lang/Object;ILjava/lang/Object;)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get_and_set));
+        }
+        for m in vh_cas_modes {
+            e.insert((m.to_string(), "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z".to_string()), MethodKind::Native(vh_compare_and_set));
+            e.insert((m.to_string(), "([Ljava/lang/Object;ILjava/lang/Object;Ljava/lang/Object;)Z".to_string()), MethodKind::Native(vh_compare_and_set));
+            // compareAndExchange returns the witnessed value (Object).
+            e.insert((m.to_string(), "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_compare_and_exchange));
+            e.insert((m.to_string(), "([Ljava/lang/Object;ILjava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_compare_and_exchange));
+        }
+        // Typed byte-view shapes (signature-polymorphic call sites resolve
+        // by exact desc; width/endian live on the handle, not the shape).
+        for ret in ["B", "C", "S", "I", "F", "J"] {
+            for m in vh_get_modes {
+                e.insert((m.to_string(), format!("([BI){ret}")), MethodKind::Native(vh_view_get));
+            }
+            for m in vh_set_modes {
+                e.insert((m.to_string(), format!("([BI{ret})V")), MethodKind::Native(vh_view_set));
+            }
+            for m in vh_gas_modes {
+                e.insert((m.to_string(), format!("([BI{ret}){ret}")), MethodKind::Native(vh_view_get_and_set));
+            }
+            e.insert((format!("getAndAdd"), format!("([BI{ret}){ret}")), MethodKind::Native(vh_view_get_and_add));
+            e.insert((format!("addAndGet"), format!("([BI{ret}){ret}")), MethodKind::Native(vh_view_get_and_add));
+        }
+    }
+    add(&mut t, "java/lang/invoke/MethodHandleNatives", &[
+        ("registerNatives", "()V", obj_register_natives),
+    ]);
+    add(&mut t, "sun/nio/fs/UnixNativeDispatcher", &[
+        ("init", "()I", unixnd_init),
+        ("getcwd", "()[B", unixnd_getcwd),
+    ]);
+    add(&mut t, "jdk/internal/loader/BootLoader", &[
+        ("loadLibrary", "(Ljava/lang/String;)V", load_library_noop),
+    ]);
+    add(&mut t, "sun/nio/fs/Util", &[
+        ("toBytes", "(Ljava/lang/String;)[B", fs_util_to_bytes),
+        ("toChars", "([B)Ljava/lang/String;", fs_util_to_chars),
+    ]);
+    add(&mut t, "java/lang/ProcessImpl", &[
+        ("init", "()V", thread_noop),
+    ]);
+    add(&mut t, "java/io/FileInputStream", &[
+        ("initIDs", "()V", load_library_noop),
+        ("open0", "(Ljava/lang/String;)V", fis_open0),
+        ("read0", "()I", fis_read0),
+        ("readBytes", "([BII)I", fis_read_bytes),
+        ("skip0", "(J)J", fis_skip),
+        ("available0", "()I", fis_available),
+        ("close0", "()V", fis_close),
+    ]);
+    add(&mut t, "java/io/FileOutputStream", &[
+        ("initIDs", "()V", load_library_noop),
+        ("open0", "(Ljava/lang/String;Z)V", fos_open0),
+        ("writeBytes", "([BIIZ)V", fos_write_bytes),
+        ("close0", "()V", fis_close),
+    ]);
+    add(&mut t, "java/io/FileDescriptor", &[
+        ("close0", "()V", thread_noop),
+        ("sync0", "()V", thread_noop),
+        ("init", "(J)V", thread_noop),
+        ("initIDs", "()V", thread_noop),
+        // Windows handle probe: unused on Unix, must return something long.
+        ("getHandle", "(I)J", fd_get_handle),
+        ("getAppend", "(I)Z", fd_get_append),
+    ]);
+    add(&mut t, "java/lang/ProcessEnvironment", &[
+        ("environ", "()[[B", pe_environ),
+    ]);
+    add(&mut t, "java/lang/reflect/Method", &[
+        ("invoke", "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;", method_invoke),
+        ("getModifiers", "()I", method_get_modifiers),
+        ("getParameterTypes", "()[Ljava/lang/Class;", method_get_param_types),
+        ("getReturnType", "()Ljava/lang/Class;", method_get_return_type),
+    ]);
+    add(&mut t, "java/lang/reflect/Constructor", &[
+        ("newInstance", "([Ljava/lang/Object;)Ljava/lang/Object;", ctor_new_instance),
+    ]);
+    add(&mut t, "java/lang/Runtime", &[
+        ("availableProcessors", "()I", rt_available_processors),
+        ("maxMemory", "()J", rt_max_memory),
+        ("totalMemory", "()J", rt_total_memory),
+        ("freeMemory", "()J", rt_free_memory),
+    ]);
+    add(&mut t, "java/util/TimeZone", &[
+        ("getSystemTimeZoneID", "(Ljava/lang/String;)Ljava/lang/String;", tz_system_zone_id),
+    ]);
+    add(&mut t, "java/lang/reflect/Array", &[
+        ("newInstance", "(Ljava/lang/Class;I)Ljava/lang/Object;", arr_ref_new_instance),
+        ("newInstance", "(Ljava/lang/Class;[I)Ljava/lang/Object;", arr_ref_new_instance_multi),
+        ("getLength", "(Ljava/lang/Object;)I", arr_ref_length),
+        ("get", "(Ljava/lang/Object;I)Ljava/lang/Object;", arr_ref_get),
+        ("set", "(Ljava/lang/Object;ILjava/lang/Object;)V", arr_ref_set),
+    ]);
+    add(&mut t, "java/nio/file/spi/FileSystemProvider", &[
+        ("installedProviders", "()Ljava/util/List;", fsp_installed_providers),
+    ]);
+    add(&mut t, "java/util/UUID", &[
+        ("randomUUID", "()Ljava/util/UUID;", uuid_random_uuid),
+    ]);
+    add(&mut t, "java/lang/ref/Reference", &[
+        ("get0", "()Ljava/lang/Object;", ref_get0),
+        // GGava has no concurrent GC: clearing just nulls the referent.
+        ("clear0", "()V", ref_clear0),
+    ]);
+    add(&mut t, "java/net/URL", &[
+        ("openConnection", "()Ljava/net/URLConnection;", url_open_connection),
+        ("openStream", "()Ljava/io/InputStream;", url_open_stream),
+    ]);
+    add(&mut t, "java/net/URLConnection", &[
+        ("getInputStream", "()Ljava/io/InputStream;", urlconn_get_input_stream),
+    ]);
+    add(&mut t, "org/apache/logging/log4j/util/ServiceLoaderUtil", &[
+        // Stream the ServiceLoader directly (the OSGi-aware dedup path is a
+        // no-op outside OSGi; HotSpot also yields just the loader's services).
+        ("safeStream", "(Ljava/lang/Class;Ljava/util/ServiceLoader;Lorg/apache/logging/log4j/Logger;)Ljava/util/stream/Stream;", log4j_safe_stream),
+    ]);
+    add(&mut t, "org/apache/logging/log4j/util/OsgiServiceLocator", &[
+        // OSGi container probe: false outside OSGi (same as HotSpot here).
+        ("isAvailable", "()Z", cls_false),
+    ]);
+    add(&mut t, "java/lang/StackWalker", &[
+        ("getCallerClass", "()Ljava/lang/Class;", reflection_get_caller_class),
+    ]);
+    add(&mut t, "java/lang/StackStreamFactory", &[
+        ("checkStackWalkModes", "()Z", stackwalk_check_modes),
+    ]);
+    add(&mut t, "jdk/internal/misc/ScopedMemoryAccess", &[
+        ("registerNatives", "()V", obj_register_natives),
+    ]);
+    add(&mut t, "jdk/internal/loader/BootLoader", &[
+        // VM-injected bookkeeping of the boot unnamed module: no external
+        // state in GGava, the Module object itself already exists.
+        ("setBootLoaderUnnamedModule0", "(Ljava/lang/Module;)V", thread_noop),
+    ]);
+    add(&mut t, "jdk/internal/misc/VM", &[
+        ("initialize", "()V", obj_register_natives),
+        ("getSavedProperty", "(Ljava/lang/String;)Ljava/lang/String;", vm_get_saved_property),
+        ("getNanoTimeAdjustment", "(J)J", vm_nano_adjust),
+        ("latestUserDefinedLoader", "()Ljava/lang/Class;", cls_null),
+    ]);
+    add(&mut t, "jdk/internal/util/StaticProperty", &[
+        // The boot Properties object is a VM-injected static we do not build;
+        // serve the standard values by key instead.
+        ("getProperty", "(Ljava/util/Properties;Ljava/lang/String;)Ljava/lang/String;", static_prop_get),
+        ("getProperty", "(Ljava/util/Properties;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", static_prop_get_def),
+    ]);
+    add(&mut t, "jdk/internal/util/Preconditions", &[
+        ("checkIndex", "(IILjava/util/function/BiFunction;)I", precond_check_index),
+    ]);
+
+    t
+}
+
+// ==================== boot + install ====================
+
+/// Boots java25 mode: real classfiles from `jdk_dir`, the override table,
+/// and System bootstrap (out/err PrintStreams + line separator).
+pub fn install(vm: &mut Vm, jdk_dir: &std::path::Path) -> Result<(), ggava_runtime::error::VmError> {
+    vm.jdk_dir = Some(jdk_dir.to_path_buf());
+    vm.native_overrides = overrides();
+    // Boot java.lang.System: its overridden <clinit> builds the real
+    // PrintStream instances and stores them into the real static fields.
+    let sys = vm.resolve_class("java/lang/System")?;
+    vm.ensure_init(sys)
+        .map_err(|_| ggava_runtime::error::VmError::NoClassDefFound("java/lang/System <clinit>".into()))?;
+    Ok(())
+}
+
+// ==================== PrintStream ====================
+
+fn ps_fd(vm: &Vm, this: Ref) -> u32 {
+    *vm.print_streams.get(&this).unwrap_or(&1)
+}
+
+fn ps_write_s(vm: &mut Vm, this: Ref, s: &str) {
+    match ps_fd(vm, this) {
+        2 => vm.write_err(&s.encode_utf16().collect::<Vec<u16>>()),
+        _ => vm.write_out(&s.encode_utf16().collect::<Vec<u16>>()),
+    }
+}
+
+fn ps_print_impl2(vm: &mut Vm, args: &[Value], newline: bool, mode: u8) -> Result<Value, Throw> {
+    // mode: 0 = generic (Object/String), 1 = boolean, 2 = char
+    let this = args[0].as_ref();
+    if this == NULL {
+        return Err(throw_npe(vm, None));
+    }
+    let mut s = String::new();
+    if let Some(v) = args.get(1).copied() {
+        match (v, mode) {
+            (Value::Int(i), 1) => s = if i != 0 { "true".to_string() } else { "false".to_string() },
+            (Value::Int(i), 2) => s = char::from_u32(i as u32).unwrap_or('\u{fffd}').to_string(),
+            (Value::Ref(r), _) if r != NULL && matches!(vm.heap.get(r), Some(Obj::CharArray(_))) => {
+                if let Some(Obj::CharArray(units)) = vm.heap.get(r) {
+                    s = String::from_utf16_lossy(units);
+                }
+            }
+            (other, _) => {
+                let u = ps_units(vm, &[Value::Ref(this), other])?;
+                s = String::from_utf16_lossy(&u);
+            }
+        }
+    }
+    if newline {
+        s.push('\n');
+    }
+    ps_write_s(vm, this, &s);
+    Ok(Value::null())
+}
+
+fn ps_units(vm: &mut Vm, args: &[Value]) -> Result<Vec<u16>, ggava_runtime::throw::Throw> {
+    let this = args[0].as_ref();
+    if this == NULL {
+        return Err(throw_npe(vm, None));
+    }
+    let arg = args[1];
+    let s = match arg {
+        Value::Int(i) => i.to_string(),
+        Value::Long(l) => l.to_string(),
+        Value::Float(f) => ggava_runtime::format::java_float_to_string(f),
+        Value::Double(d) => ggava_runtime::format::java_double_to_string(d),
+        Value::Ref(r) if r != NULL && vm.heap.is_string(r) => vm.str_to_string(r),
+        Value::Ref(r) if r == NULL => "null".to_string(),
+        other => value_to_java_string(vm, other)?,
+    };
+    Ok(s.encode_utf16().collect())
+}
+
+fn ps_print_impl(vm: &mut Vm, args: &[Value], newline: bool) -> Result<Value, ggava_runtime::throw::Throw> {
+    ps_print_impl2(vm, args, newline, 0)
+}
+
+pub(crate) fn ps_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    if this == NULL {
+        return Err(throw_npe(vm, None));
+    }
+    // Real PrintStream fields exist (out, autoFlush); set what the real
+    // bytecode would set. Writes go through the fd table, not the stream.
+    let cls_idx = match vm.heap.get(this) {
+        Some(Obj::Instance { class, .. }) => *class,
+        _ => return Ok(Value::null()),
+    };
+    let out_key = (vm.sid("out"), vm.sid("Ljava/io/OutputStream;"));
+    let off = vm.classes.get(cls_idx).inst_idx.get(&out_key).copied();
+    if let Some(off) = off {
+        if let Some(Obj::Instance { fields, .. }) = vm.heap.get_mut(this) {
+            fields[off as usize] = args.get(1).copied().unwrap_or(Value::null());
+        }
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn ps_println_void(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    ps_print_impl(vm, args, true)
+}
+pub(crate) fn ps_println_s(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    ps_print_impl(vm, args, true)
+}
+pub(crate) fn ps_println_obj(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    ps_print_impl(vm, args, true)
+}
+pub(crate) fn ps_println_i(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    ps_print_impl(vm, args, true)
+}
+pub(crate) fn ps_println_j(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    ps_print_impl(vm, args, true)
+}
+pub(crate) fn ps_println_f(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    ps_print_impl(vm, args, true)
+}
+pub(crate) fn ps_println_d(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    ps_print_impl(vm, args, true)
+}
+pub(crate) fn ps_println_z(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    ps_print_impl2(vm, args, true, 1)
+}
+pub(crate) fn ps_println_c(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    ps_print_impl2(vm, args, true, 2)
+}
+pub(crate) fn ps_println_carr(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    ps_print_impl(vm, args, true)
+}
+pub(crate) fn ps_print_s(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    ps_print_impl(vm, args, false)
+}
+pub(crate) fn ps_print_obj(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    ps_print_impl(vm, args, false)
+}
+pub(crate) fn ps_print_i(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    ps_print_impl(vm, args, false)
+}
+pub(crate) fn ps_print_j(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    ps_print_impl(vm, args, false)
+}
+pub(crate) fn ps_print_f(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    ps_print_impl(vm, args, false)
+}
+pub(crate) fn ps_print_d(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    ps_print_impl(vm, args, false)
+}
+pub(crate) fn ps_print_z(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    ps_print_impl2(vm, args, false, 1)
+}
+pub(crate) fn ps_print_c(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    ps_print_impl2(vm, args, false, 2)
+}
+pub(crate) fn ps_print_carr(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    ps_print_impl(vm, args, false)
+}
+pub(crate) fn ps_write_i(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let b = args[1].as_int() as u8 as char;
+    ps_write_s(vm, this, &b.to_string());
+    Ok(Value::null())
+}
+pub(crate) fn ps_write_bytes(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let fd = ps_fd(vm, this);
+    let arr = args[1].as_ref();
+    let off = args[2].as_int() as usize;
+    let len = args[3].as_int() as usize;
+    let bytes = match vm.heap.get(arr) {
+        Some(Obj::ByteArray(a)) => a[off..off + len].to_vec(),
+        _ => return Err(throw_npe(vm, None)),
+    };
+    let s = bytes.iter().map(|&b| b as u8 as char).collect::<String>();
+    match fd {
+        2 => vm.err.extend_from_slice(s.as_bytes()),
+        _ => vm.out.extend_from_slice(s.as_bytes()),
+    }
+    Ok(Value::null())
+}
+pub(crate) fn ps_write_bytes_all(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    ps_write_bytes(vm, args)
+}
+pub(crate) fn ps_flush(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    vm.flush_out();
+    vm.flush_err();
+    Ok(Value::null())
+}
+pub(crate) fn ps_newline(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    ps_write_s(vm, this, "\n");
+    Ok(Value::null())
+}
+
+// ==================== Object ====================
+
+pub(crate) fn obj_register_natives(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let _ = vm;
+    Ok(Value::null())
+}
+
+pub(crate) fn obj_hash(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    Ok(Value::Int(vm.identity_hash(this)))
+}
+
+pub(crate) fn obj_get_class(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    if this == NULL {
+        return Err(throw_npe(vm, None));
+    }
+    let c = interp::runtime_class_of_ref(vm, this)?;
+    Ok(Value::Ref(vm.class_object(c)))
+}
+
+pub(crate) fn obj_clone(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    if this == NULL {
+        return Err(throw_npe(vm, None));
+    }
+    let cloneable = interp::is_instance_of_name(vm, this, "java/lang/Cloneable");
+    if !cloneable {
+        return Err(throw_new(vm, "java/lang/CloneNotSupportedException", None));
+    }
+    let r = match vm.heap.get(this).cloned() {
+        Some(Obj::Instance { class, fields }) => vm.alloc(Obj::Instance { class, fields }),
+        Some(Obj::BoolArray(a)) => vm.alloc(Obj::BoolArray(a)),
+        Some(Obj::ByteArray(a)) => vm.alloc(Obj::ByteArray(a)),
+        Some(Obj::ShortArray(a)) => vm.alloc(Obj::ShortArray(a)),
+        Some(Obj::CharArray(a)) => vm.alloc(Obj::CharArray(a)),
+        Some(Obj::IntArray(a)) => vm.alloc(Obj::IntArray(a)),
+        Some(Obj::LongArray(a)) => vm.alloc(Obj::LongArray(a)),
+        Some(Obj::FloatArray(a)) => vm.alloc(Obj::FloatArray(a)),
+        Some(Obj::DoubleArray(a)) => vm.alloc(Obj::DoubleArray(a)),
+        Some(Obj::RefArray { elems, comp }) => vm.alloc(Obj::RefArray { elems, comp }),
+        _ => return Err(throw_new(vm, "java/lang/CloneNotSupportedException", None)),
+    };
+    Ok(Value::Ref(r))
+}
+
+pub(crate) fn obj_notify(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let _ = args;
+    Ok(Value::null())
+}
+
+pub(crate) fn obj_wait(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Err(throw_new(vm, "java/lang/IllegalMonitorStateException", Some("wait without owning monitor")))
+}
+
+pub(crate) fn obj_identity_equals(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int((args[0].as_ref() == args[1].as_ref()) as i32))
+}
+
+// ==================== Class ====================
+
+fn cls_idx_of(vm: &mut Vm, args: &[Value]) -> Result<u32, Throw> {
+    let this = args[0].as_ref();
+    match vm.heap.get(this) {
+        Some(Obj::Class(c)) => Ok(*c),
+        _ => Err(throw_npe(vm, None)),
+    }
+}
+
+pub(crate) fn cls_get_name(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = cls_idx_of(vm, args)?;
+    let name = vm.classes.get(c).name.to_string();
+    Ok(Value::Ref(vm.jstring_utf8(&name.replace('/', "."))))
+}
+
+pub(crate) fn cls_get_simple_name(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = cls_idx_of(vm, args)?;
+    let name = vm.classes.get(c).name.to_string();
+    let simple = if name.starts_with('[') {
+        name.clone()
+    } else {
+        name.rsplit('/').next().unwrap_or(&name).rsplit('$').next().unwrap_or(&name).to_string()
+    };
+    Ok(Value::Ref(vm.jstring_utf8(&simple)))
+}
+
+pub(crate) fn cls_canonical_name(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    cls_get_name(vm, args)
+}
+
+pub(crate) fn cls_to_string(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = cls_idx_of(vm, args)?;
+    let cls = vm.classes.get(c);
+    let name = cls.name.replace('/', ".");
+    let prefix = if cls.access & ggava_classfile::acc::INTERFACE != 0 {
+        "interface"
+    } else if cls.access & ggava_classfile::acc::ENUM != 0 {
+        "enum"
+    } else {
+        "class"
+    };
+    Ok(Value::Ref(vm.jstring_utf8(&format!("{prefix} {name}"))))
+}
+
+pub(crate) fn cls_is_interface(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = cls_idx_of(vm, args)?;
+    Ok(Value::Int(
+        (vm.classes.get(c).access & ggava_classfile::acc::INTERFACE != 0) as i32,
+    ))
+}
+
+pub(crate) fn cls_is_enum(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = cls_idx_of(vm, args)?;
+    Ok(Value::Int(
+        (vm.classes.get(c).access & ggava_classfile::acc::ENUM != 0) as i32,
+    ))
+}
+
+pub(crate) fn cls_is_primitive(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = cls_idx_of(vm, args)?;
+    let name = vm.classes.get(c).name.to_string();
+    let prim = matches!(
+        name.as_str(),
+        "int" | "long" | "double" | "float" | "boolean" | "char" | "byte" | "short" | "void"
+    );
+    Ok(Value::Int(prim as i32))
+}
+
+pub(crate) fn cls_is_record(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(0))
+}
+
+pub(crate) fn cls_is_instance(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = cls_idx_of(vm, args)?;
+    let name = vm.classes.get(c).name.to_string();
+    let obj = args[1].as_ref();
+    Ok(Value::Int(interp::is_instance_of_name(vm, obj, &name) as i32))
+}
+
+pub(crate) fn cls_is_assignable(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = cls_idx_of(vm, args)?;
+    let from = match vm.heap.get(args[1].as_ref()) {
+        Some(Obj::Class(c2)) => *c2,
+        _ => return Ok(Value::Int(0)),
+    };
+    let is = if c == from {
+        true
+    } else {
+        vm.subtype_of(from, c)
+    };
+    Ok(Value::Int(is as i32))
+}
+
+pub(crate) fn cls_is_array(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = cls_idx_of(vm, args)?;
+    let name = vm.classes.get(c).name.to_string();
+    Ok(Value::Int(name.starts_with('[') as i32))
+}
+
+pub(crate) fn cls_get_component_type(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = cls_idx_of(vm, args)?;
+    let name = vm.classes.get(c).name.to_string();
+    if !name.starts_with('[') {
+        return Ok(Value::null());
+    }
+    let comp = &name[1..];
+    let comp = comp.strip_prefix('L').unwrap_or(comp);
+    let comp = comp.strip_suffix(';').unwrap_or(comp);
+    let idx = rcls(vm, comp)?;
+    Ok(Value::Ref(vm.class_object(idx)))
+}
+
+pub(crate) fn cls_get_superclass(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = cls_idx_of(vm, args)?;
+    match vm.classes.get(c).super_idx {
+        Some(s) => Ok(Value::Ref(vm.class_object(s))),
+        None => Ok(Value::null()),
+    }
+}
+
+pub(crate) fn cls_get_interfaces(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = cls_idx_of(vm, args)?;
+    let ifaces = vm.classes.get(c).iface_idx.clone();
+    let elems = ifaces.iter().map(|&i| vm.class_object(i)).collect();
+    Ok(Value::Ref(vm.alloc(Obj::RefArray { elems, comp: "Ljava/lang/Class;".to_string() })))
+}
+
+// Single-threaded sequential semantics are exact for the CAS natives.
+pub(crate) fn atomic_long_cas(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let expect = args[1].as_long();
+    let update = args[2].as_long();
+    let cur = get_field_value_local(vm, this, "value", "J").as_long();
+    if cur == expect {
+        set_inst_field(vm, this, "value", "J", Value::Long(update));
+        return Ok(Value::Int(1));
+    }
+    Ok(Value::Int(0))
+}
+
+pub(crate) fn atomic_long_get_inc(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let cur = get_field_value_local(vm, this, "value", "J").as_long();
+    set_inst_field(vm, this, "value", "J", Value::Long(cur.wrapping_add(1)));
+    Ok(Value::Long(cur))
+}
+
+pub(crate) fn atomic_long_get_add(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let cur = get_field_value_local(vm, this, "value", "J").as_long();
+    let delta = args[1].as_long();
+    set_inst_field(vm, this, "value", "J", Value::Long(cur.wrapping_add(delta)));
+    Ok(Value::Long(cur))
+}
+
+pub(crate) fn atomic_long_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    set_inst_field(vm, args[0].as_ref(), "value", "J", Value::Long(args[1].as_long()));
+    Ok(Value::null())
+}
+
+pub(crate) fn atomic_long_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Long(get_field_value_local(vm, args[0].as_ref(), "value", "J").as_long()))
+}
+
+fn list_get_set(vm: &mut Vm, list: Ref) -> Result<Vec<Value>, Throw> {
+    // Works for the ArrayList native core; other Lists fall back to
+    // get/set virtual calls.
+    match vm.heap.get(list) {
+        Some(Obj::ArrayList { elems }) => Ok(elems.iter().map(|&r| Value::Ref(r)).collect()),
+        _ => {
+            let n = match interp::call_virtual_general(vm, list, "size", "()I", &[Value::Ref(list)])? {
+                Value::Int(n) => n.max(0) as usize,
+                _ => 0,
+            };
+            let mut v = Vec::with_capacity(n);
+            for i in 0..n {
+                let e = interp::call_virtual_general(vm, list, "get", "(I)Ljava/lang/Object;", &[Value::Ref(list), Value::Int(i as i32)])?;
+                v.push(e);
+            }
+            Ok(v)
+        }
+    }
+}
+
+fn list_write_back(vm: &mut Vm, list: Ref, elems: &[Value]) -> Result<(), Throw> {
+    let is_al = matches!(vm.heap.get(list), Some(Obj::ArrayList { .. }));
+    if is_al {
+        if let Some(Obj::ArrayList { elems: e }) = vm.heap.get_mut(list) {
+            *e = elems.iter().map(|v| v.as_ref()).collect();
+        }
+        return Ok(());
+    }
+    for (i, v) in elems.iter().enumerate() {
+        interp::call_virtual_general(vm, list, "set", "(ILjava/lang/Object;)Ljava/lang/Object;",
+            &[Value::Ref(list), Value::Int(i as i32), *v])?;
+    }
+    Ok(())
+}
+
+pub(crate) fn collections_reverse(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let list = args[1].as_ref();
+    let mut elems = list_get_set(vm, list)?;
+    elems.reverse();
+    list_write_back(vm, list, &elems)?;
+    Ok(Value::null())
+}
+
+pub(crate) fn collections_swap(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let list = args[1].as_ref();
+    let i = args[2].as_int() as usize;
+    let j = args[3].as_int() as usize;
+    let mut elems = list_get_set(vm, list)?;
+    if i < elems.len() && j < elems.len() {
+        elems.swap(i, j);
+    }
+    list_write_back(vm, list, &elems)?;
+    Ok(Value::null())
+}
+
+pub(crate) fn collections_shuffle(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let list = args[1].as_ref();
+    let rnd = args[2].as_ref();
+    let mut elems = list_get_set(vm, list)?;
+    // HotSpot: for (int i=size; i>1; i--) swap(list, i-1, rnd.nextInt(i));
+    let n = elems.len();
+    for i in (1..=n).rev() {
+        let idx = interp::call_virtual_general(vm, rnd, "nextInt", "(I)I",
+            &[Value::Ref(rnd), Value::Int(i as i32)])?;
+        let j = idx.as_int() as usize;
+        elems.swap(i - 1, j.min(i - 1));
+    }
+    list_write_back(vm, list, &elems)?;
+    Ok(Value::null())
+}
+
+fn compare_with(vm: &mut Vm, cmp: Ref, a: Value, b: Value) -> Result<i32, Throw> {
+    let v = interp::call_virtual_general(vm, cmp, "compare",
+        "(Ljava/lang/Object;Ljava/lang/Object;)I", &[Value::Ref(cmp), a, b])?;
+    Ok(v.as_int())
+}
+
+pub(crate) fn collections_sort(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let list = args[1].as_ref();
+    let mut elems = list_get_set(vm, list)?;
+    // Stable merge sort via Java compareTo (Java sort semantics).
+    let sorted = sort_by_java(vm, &mut elems, None)?;
+    list_write_back(vm, list, &sorted)?;
+    Ok(Value::null())
+}
+
+pub(crate) fn collections_sort_c(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let list = args[1].as_ref();
+    let cmp = args[2].as_ref();
+    let mut elems = list_get_set(vm, list)?;
+    let sorted = sort_by_java(vm, &mut elems, Some(cmp))?;
+    list_write_back(vm, list, &sorted)?;
+    Ok(Value::null())
+}
+
+/// Stable sort calling the Java compareTo/compare through the interpreter.
+fn sort_by_java(vm: &mut Vm, elems: &mut [Value], cmp: Option<Ref>) -> Result<Vec<Value>, Throw> {
+    let mut idx: Vec<usize> = (0..elems.len()).collect();
+    // Insertion sort keeps stability and bounds the number of Java calls
+    // the same way TimSort does for the small inputs in tests.
+    for i in 1..idx.len() {
+        let mut j = i;
+        while j > 0 {
+            let before = if let Some(c) = cmp {
+                compare_with(vm, c, elems[idx[j]], elems[idx[j - 1]])? < 0
+            } else {
+                let recv = elems[idx[j]].as_ref();
+                let v = interp::call_virtual_general(vm, recv, "compareTo",
+                    "(Ljava/lang/Object;)I",
+                    &[Value::Ref(recv), elems[idx[j - 1]]])?;
+                v.as_int() < 0
+            };
+            if before {
+                idx.swap(j, j - 1);
+                j -= 1;
+            } else {
+                break;
+            }
+        }
+    }
+    Ok(idx.into_iter().map(|i| elems[i]).collect())
+}
+
+fn next_thread_name(vm: &mut Vm) -> String {
+    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let _ = vm;
+    format!("Thread-{}", n)
+}
+
+/// Common Thread init: target + name (+ a runnable status default).
+pub(crate) fn thread_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    // arg positions vary by overload; Runnable is arg 2 when a group is
+    // present, arg 1 when not (ctor path below normalizes).
+    Ok(Value::null())
+}
+
+pub(crate) fn thread_init2(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let target = args.get(3).copied().unwrap_or(Value::null());
+    set_inst_field(vm, this, "target", "Ljava/lang/Runnable;", target);
+    Ok(Value::null())
+}
+
+pub(crate) fn thread_ctor(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let mut target = Value::null();
+    let mut name: Option<Value> = None;
+    for a in args.iter().skip(1) {
+        match a {
+            Value::Ref(r) if *r != ggava_runtime::NULL && !vm.heap.is_string(*r) => target = *a,
+            Value::Ref(r) if *r != ggava_runtime::NULL && vm.heap.is_string(*r) => name = Some(*a),
+            _ => {}
+        }
+    }
+    let name_v: Value = match name {
+        Some(n) => n,
+        None => {
+            let n = next_thread_name(vm);
+            Value::Ref(vm.jstring_utf8(&n))
+        }
+    };
+    set_inst_field(vm, this, "name", "Ljava/lang/String;", name_v);
+    // The runnable lives in our thread table (JDK 25 Thread has no target
+    // field we can rely on).
+    vm.thread_recs.insert(this, (target.as_ref(), false, false));
+    Ok(Value::null())
+}
+
+pub(crate) fn thread_get_state(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    // NEW (never started), TERMINATED (done), RUNNABLE (current/running).
+    let state_name = if vm.current_thread == this {
+        "RUNNABLE"
+    } else {
+        match vm.thread_recs.get(&this) {
+            Some((_, started, done)) => {
+                if *done {
+                    "TERMINATED"
+                } else if *started {
+                    "RUNNABLE"
+                } else {
+                    "NEW"
+                }
+            }
+            None => "NEW",
+        }
+    };
+    let cls = rcls(vm, "java/lang/Thread$State")?;
+    vm.ensure_init(cls)?;
+    let want = state_name.to_string();
+    let slot = {
+        let cls_data = vm.classes.get(cls);
+        cls_data
+            .statics
+            .iter()
+            .position(|sf| vm.name_int(sf.name_id) == want)
+    };
+    if let Some(s) = slot {
+        let v = vm.classes.get(cls).statics[s].value;
+        return Ok(v);
+    }
+    Ok(Value::null())
+}
+
+// ==================== java/lang/Thread run-to-completion core ====================
+// Single logical thread at a time: start() registers, join()/latch.await()
+// run pending bodies inline, so post-join state is deterministic and
+// byte-equal to HotSpot.
+
+pub(crate) fn thread_scoped_value_cache(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    // ScopedValue cache: null on a plain thread (no bindings). ScopedValue
+    // treats null as "no binding", the correct default for code that only
+    // probes isBound and never enters ScopedValue.where(...).run(...).
+    Ok(Value::null())
+}
+
+pub(crate) fn thread_noop(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::null())
+}
+
+pub(crate) fn thread_noop_obj(_vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(args[1])
+}
+
+/// Thread.run: dispatch the registered runnable (bypasses the JDK's
+/// task/restraint machinery our native core does not model).
+pub(crate) fn thread_run(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let target = get_field_value_local(vm, this, "target", "Ljava/lang/Runnable;");
+    if let Value::Ref(r) = target {
+        if r != ggava_runtime::NULL {
+            interp::call_virtual_general(vm, r, "run", "()V", &[Value::Ref(r)])?;
+        }
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn thread_start(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    // The ctor registered the runnable; subclasses overriding run() run
+    // their own body (registered here with self).
+    let e = vm.thread_recs.entry(this).or_insert((this, false, false));
+    e.1 = true;
+    Ok(Value::null())
+}
+
+fn run_thread_body(vm: &mut Vm, runnable: Ref) -> Result<(), Throw> {
+    interp::call_virtual_general(vm, runnable, "run", "()V", &[Value::Ref(runnable)])?;
+    Ok(())
+}
+
+pub(crate) fn thread_join(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    if let Some((runnable, started, done)) = vm.thread_recs.get(&this).copied() {
+        if started && !done {
+            run_thread_body(vm, runnable)?;
+            vm.thread_recs.insert(this, (runnable, true, true));
+        }
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn thread_sleep(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::null())
+}
+
+pub(crate) fn thread_current(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    if vm.current_thread != 0 {
+        return Ok(Value::Ref(vm.current_thread));
+    }
+    let idx = rcls(vm, "java/lang/Thread")?;
+    let fields = default_instance(vm, idx);
+    let r = vm.alloc(Obj::Instance { class: idx, fields });
+    let name_r = vm.jstring_utf8("main");
+    set_inst_field(vm, r, "name", "Ljava/lang/String;", Value::Ref(name_r));
+    vm.current_thread = r;
+    Ok(Value::Ref(r))
+}
+
+pub(crate) fn thread_is_alive(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let alive = match vm.thread_recs.get(&this) {
+        Some((_, started, done)) => *started && !*done,
+        None => false,
+    };
+    Ok(Value::Int(alive as i32))
+}
+
+pub(crate) fn thread_interrupted(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(0))
+}
+
+pub(crate) fn thread_is_interrupted(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(0))
+}
+
+pub(crate) fn thread_set_name(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    set_inst_field(vm, args[0].as_ref(), "name", "Ljava/lang/String;", args[1]);
+    Ok(Value::null())
+}
+
+// ==================== CountDownLatch ====================
+
+fn latch_count(vm: &mut Vm, this: Ref) -> i64 {
+    *vm.latch_counts.get(&this).unwrap_or(&0)
+}
+
+pub(crate) fn latch_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    vm.latch_counts.insert(args[0].as_ref(), args[1].as_int() as i64);
+    Ok(Value::null())
+}
+
+pub(crate) fn latch_count_down(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let c = latch_count(vm, this) - 1;
+    vm.latch_counts.insert(this, c);
+    Ok(Value::null())
+}
+
+pub(crate) fn latch_await(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    if latch_count(vm, this) <= 0 {
+        return Ok(Value::null());
+    }
+    // Run every registered, unfinished thread to completion (they own the
+    // countDowns), then re-check.
+    let recs: Vec<(Ref, Ref)> = vm
+        .thread_recs
+        .iter()
+        .filter(|(_, (_, _, done))| !*done)
+        .map(|(t, (r, _, _))| (*t, *r))
+        .collect();
+    for (t, r) in recs {
+        run_thread_body(vm, r)?;
+        vm.thread_recs.insert(t, (r, true, true));
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn latch_await_t(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    latch_await(vm, args)?;
+    Ok(Value::Int(1))
+}
+
+pub(crate) fn latch_get_count(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Long(latch_count(vm, args[0].as_ref())))
+}
+
+// ==================== AtomicInteger ====================
+
+pub(crate) fn atomic_int_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(get_field_value_local(vm, args[0].as_ref(), "value", "I").as_int()))
+}
+
+pub(crate) fn atomic_int_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    set_inst_field(vm, args[0].as_ref(), "value", "I", Value::Int(args[1].as_int()));
+    Ok(Value::null())
+}
+
+pub(crate) fn atomic_int_cas(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let cur = get_field_value_local(vm, this, "value", "I").as_int();
+    if cur == args[1].as_int() {
+        set_inst_field(vm, this, "value", "I", Value::Int(args[2].as_int()));
+        return Ok(Value::Int(1));
+    }
+    Ok(Value::Int(0))
+}
+
+pub(crate) fn atomic_int_inc(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let v = get_field_value_local(vm, this, "value", "I").as_int() + 1;
+    set_inst_field(vm, this, "value", "I", Value::Int(v));
+    Ok(Value::Int(v))
+}
+
+pub(crate) fn atomic_int_dec(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let v = get_field_value_local(vm, this, "value", "I").as_int() - 1;
+    set_inst_field(vm, this, "value", "I", Value::Int(v));
+    Ok(Value::Int(v))
+}
+
+pub(crate) fn atomic_int_get_inc(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let v = get_field_value_local(vm, this, "value", "I").as_int();
+    set_inst_field(vm, this, "value", "I", Value::Int(v + 1));
+    Ok(Value::Int(v))
+}
+
+pub(crate) fn atomic_int_add(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let v = get_field_value_local(vm, this, "value", "I").as_int() + args[1].as_int();
+    set_inst_field(vm, this, "value", "I", Value::Int(v));
+    Ok(Value::Int(v))
+}
+
+fn alloc_comparator(vm: &mut Vm, kind: CompKind, primary: Ref, secondary: Ref) -> Ref {
+    vm.alloc(Obj::Comparator { kind, primary, secondary })
+}
+
+pub(crate) fn cmp_natural(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Ref(alloc_comparator(vm, CompKind::Natural, NULL, NULL)))
+}
+
+pub(crate) fn cmp_reverse(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Ref(alloc_comparator(vm, CompKind::Reverse, NULL, NULL)))
+}
+
+pub(crate) fn cmp_comparing(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let f = args[1].as_ref();
+    if f == NULL {
+        return Err(throw_npe(vm, None));
+    }
+    Ok(Value::Ref(alloc_comparator(vm, CompKind::Comparing, f, NULL)))
+}
+
+pub(crate) fn cmp_comparing_c(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // comparing(f, keyComparator) == comparing(f).thenComparing(keyComparator)
+    let f = args[1].as_ref();
+    let kc = args[2].as_ref();
+    let main = alloc_comparator(vm, CompKind::Comparing, f, NULL);
+    Ok(Value::Ref(alloc_comparator(vm, CompKind::Then, main, kc)))
+}
+
+pub(crate) fn cmp_comparing_int(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Ref(alloc_comparator(vm, CompKind::ComparingInt, args[1].as_ref(), NULL)))
+}
+
+pub(crate) fn cmp_comparing_long(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Ref(alloc_comparator(vm, CompKind::ComparingLong, args[1].as_ref(), NULL)))
+}
+
+pub(crate) fn cmp_comparing_double(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Ref(alloc_comparator(vm, CompKind::ComparingDouble, args[1].as_ref(), NULL)))
+}
+
+pub(crate) fn cmp_reversed(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    Ok(Value::Ref(alloc_comparator(vm, CompKind::Reversed, this, NULL)))
+}
+
+pub(crate) fn cmp_then(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    Ok(Value::Ref(alloc_comparator(vm, CompKind::Then, this, args[1].as_ref())))
+}
+
+pub(crate) fn cmp_then_f(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let key = alloc_comparator(vm, CompKind::Comparing, args[1].as_ref(), NULL);
+    Ok(Value::Ref(alloc_comparator(vm, CompKind::Then, this, key)))
+}
+
+pub(crate) fn cmp_then_int(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let key = alloc_comparator(vm, CompKind::ComparingInt, args[1].as_ref(), NULL);
+    Ok(Value::Ref(alloc_comparator(vm, CompKind::Then, this, key)))
+}
+
+/// List.of overloads: elements from args[1..] into an ArrayList.
+pub(crate) fn list_of_n(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // Varargs: javac passes an existing Object[]-compatible array straight
+    // through (EnumProperty.create(name, cls, Axis.values()) shape), so a
+    // single array argument SPREADS into its elements.
+    if args.len() == 2 {
+        if let Some(Obj::RefArray { elems: inner, .. }) = vm.heap.get(args[1].as_ref()) {
+            let elems = inner.clone();
+            return Ok(Value::Ref(vm.alloc(Obj::ArrayList { elems })));
+        }
+    }
+    let mut elems: Vec<Ref> = Vec::with_capacity(args.len() - 1);
+    for a in args.iter().skip(1) {
+        elems.push(a.as_ref());
+    }
+    Ok(Value::Ref(vm.alloc(Obj::ArrayList { elems })))
+}
+
+/// Arrays.stream(int[]) -> native IntStream carrying the array.
+pub(crate) fn arr_stream_i(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let arr = args[1].as_ref();
+    let s = vm.alloc(Obj::NativeIface { ifname: Box::from("ggava/IntStream") });
+    vm.streams.insert(s, arr);
+    Ok(Value::Ref(s))
+}
+
+pub(crate) fn arr_stream_j(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let arr = args[1].as_ref();
+    let s = vm.alloc(Obj::NativeIface { ifname: Box::from("ggava/LongStream") });
+    vm.streams.insert(s, arr);
+    Ok(Value::Ref(s))
+}
+
+fn stream_elems(vm: &mut Vm, s: Ref) -> Vec<i64> {
+    match vm.streams.get(&s).and_then(|&a| vm.heap.get(a)) {
+        Some(Obj::IntArray(v)) => v.iter().map(|&x| x as i64).collect(),
+        Some(Obj::LongArray(v)) => v.iter().map(|&x| x as i64).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn make_stream(vm: &mut Vm, elems: Vec<i64>, is_long: bool) -> Ref {
+    let arr = if is_long {
+        vm.alloc(Obj::LongArray(elems.iter().map(|&x| x as i64).collect()))
+    } else {
+        vm.alloc(Obj::IntArray(elems.iter().map(|&x| x as i32).collect()))
+    };
+    let ifname: Box<str> = if is_long { Box::from("ggava/LongStream") } else { Box::from("ggava/IntStream") };
+    let s = vm.alloc(Obj::NativeIface { ifname });
+    vm.streams.insert(s, arr);
+    s
+}
+
+pub(crate) fn istream_map(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = args[0].as_ref();
+    let op = args[1].as_ref();
+    let is_long = matches!(vm.heap.get(s), Some(Obj::NativeIface { ifname }) if ifname.as_ref() == "ggava/LongStream");
+    let mut out = Vec::with_capacity(stream_elems(vm, s).len());
+    for x in stream_elems(vm, s) {
+        let v = interp::call_virtual_general(vm, op, "applyAsInt", "(I)I",
+            &[Value::Ref(op), Value::Int(x as i32)])?;
+        out.push(if is_long { v.as_long() } else { v.as_int() as i64 });
+    }
+    Ok(Value::Ref(make_stream(vm, out, is_long)))
+}
+
+pub(crate) fn istream_filter(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = args[0].as_ref();
+    let pred = args[1].as_ref();
+    let is_long = matches!(vm.heap.get(s), Some(Obj::NativeIface { ifname }) if ifname.as_ref() == "ggava/LongStream");
+    let mut out = Vec::new();
+    for x in stream_elems(vm, s) {
+        let v = interp::call_virtual_general(vm, pred, "test", "(I)Z",
+            &[Value::Ref(pred), Value::Int(x as i32)])?;
+        if v.as_int() != 0 {
+            out.push(x);
+        }
+    }
+    Ok(Value::Ref(make_stream(vm, out, is_long)))
+}
+
+pub(crate) fn istream_sum(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = args[0].as_ref();
+    let total: i64 = stream_elems(vm, s).iter().sum();
+    Ok(Value::Int(total as i32))
+}
+
+pub(crate) fn istream_to_array(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = args[0].as_ref();
+    if matches!(vm.heap.get(s), Some(Obj::NativeIface { ifname }) if ifname.as_ref() == "ggava/LongStream") {
+        let arr = *vm.streams.get(&s).unwrap_or(&NULL);
+        return Ok(Value::Ref(arr));
+    }
+    let elems = stream_elems(vm, s);
+    Ok(Value::Ref(vm.alloc(Obj::IntArray(elems.iter().map(|&x| x as i32).collect()))))
+}
+
+pub(crate) fn istream_count(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = args[0].as_ref();
+    Ok(Value::Long(stream_elems(vm, s).len() as i64))
+}
+
+pub(crate) fn istream_for_each(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = args[0].as_ref();
+    let consumer = args[1].as_ref();
+    for x in stream_elems(vm, s) {
+        interp::call_virtual_general(vm, consumer, "accept", "(I)V",
+            &[Value::Ref(consumer), Value::Int(x as i32)])?;
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn istream_limit(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = args[0].as_ref();
+    let n = args[1].as_long().max(0) as usize;
+    let is_long = matches!(vm.heap.get(s), Some(Obj::NativeIface { ifname }) if ifname.as_ref() == "ggava/LongStream");
+    let out: Vec<i64> = stream_elems(vm, s).into_iter().take(n).collect();
+    Ok(Value::Ref(make_stream(vm, out, is_long)))
+}
+
+pub(crate) fn istream_skip(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = args[0].as_ref();
+    let n = args[1].as_long().max(0) as usize;
+    let is_long = matches!(vm.heap.get(s), Some(Obj::NativeIface { ifname }) if ifname.as_ref() == "ggava/LongStream");
+    let out: Vec<i64> = stream_elems(vm, s).into_iter().skip(n).collect();
+    Ok(Value::Ref(make_stream(vm, out, is_long)))
+}
+
+pub(crate) fn istream_sorted(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = args[0].as_ref();
+    let mut out = stream_elems(vm, s);
+    out.sort();
+    let is_long = matches!(vm.heap.get(s), Some(Obj::NativeIface { ifname }) if ifname.as_ref() == "ggava/LongStream");
+    Ok(Value::Ref(make_stream(vm, out, is_long)))
+}
+
+fn make_optional_int(vm: &mut Vm, v: i32, present: bool) -> Result<Ref, Throw> {
+    let idx = rcls(vm, "java/util/OptionalInt")?;
+    let fields = default_instance(vm, idx);
+    let r = vm.alloc(Obj::Instance { class: idx, fields });
+    set_inst_field(vm, r, "value", "I", Value::Int(v));
+    set_inst_field(vm, r, "isPresent", "Z", Value::Int(present as i32));
+    Ok(r)
+}
+
+pub(crate) fn istream_min(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = args[0].as_ref();
+    let elems = stream_elems(vm, s);
+    match elems.iter().min() {
+        Some(v) => make_optional_int(vm, *v as i32, true).map(Value::Ref),
+        None => make_optional_int(vm, 0, false).map(Value::Ref),
+    }
+}
+
+pub(crate) fn istream_max(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = args[0].as_ref();
+    let elems = stream_elems(vm, s);
+    match elems.iter().max() {
+        Some(v) => make_optional_int(vm, *v as i32, true).map(Value::Ref),
+        None => make_optional_int(vm, 0, false).map(Value::Ref),
+    }
+}
+
+pub(crate) fn istream_boxed(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = args[0].as_ref();
+    let mut elems: Vec<Ref> = Vec::new();
+    for x in stream_elems(vm, s) {
+        let idx = rcls(vm, "java/lang/Integer")?;
+        let fields = default_instance(vm, idx);
+        let r = vm.alloc(Obj::Instance { class: idx, fields });
+        set_inst_field(vm, r, "value", "I", Value::Int(x as i32));
+        elems.push(r);
+    }
+    let list = vm.alloc(Obj::ArrayList { elems });
+    interp::call_virtual_general(vm, list, "stream", "()Ljava/util/stream/Stream;",
+        &[Value::Ref(list)])
+}
+
+pub(crate) fn al_to_array_typed(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let given = args[1].as_ref();
+    let elems = al_elems(vm, this);
+    let (given_len, comp) = match vm.heap.get(given) {
+        Some(Obj::RefArray { elems, comp }) => (elems.len(), comp.clone()),
+        _ => return Ok(args[1]),
+    };
+    let out = if elems.len() <= given_len {
+        let mut v = elems.clone();
+        if elems.len() < given_len {
+            v.resize(given_len, NULL);
+        }
+        v
+    } else {
+        elems.clone()
+    };
+    Ok(Value::Ref(vm.alloc(Obj::RefArray { elems: out, comp })))
+}
+
+fn native_iface(vm: &mut Vm, ifname: &str) -> Result<Value, Throw> {
+    if let Some(&r) = vm.native_ifaces.get(ifname) {
+        return Ok(Value::Ref(r));
+    }
+    let r = vm.alloc(Obj::NativeIface { ifname: Box::from(ifname) });
+    vm.native_ifaces.insert(ifname.to_string(), r);
+    Ok(Value::Ref(r))
+}
+
+pub(crate) fn shared_access(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        eprintln!("[seam] SharedSecrets.getJavaLangAccess called");
+    }
+    native_iface(vm, "jdk/internal/access/JavaLangAccess")
+}
+
+pub(crate) fn shared_reflect_access(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    native_iface(vm, "jdk/internal/access/JavaLangReflectAccess")
+}
+
+/// JavaLangReflectAccess.getExecutableSharedParameterTypes: the shared
+/// parameterTypes field of the Constructor/Method reflection object.
+pub(crate) fn jrla_shared_param_types(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(get_field_value_local(vm, args[1].as_ref(), "parameterTypes", "[Ljava/lang/Class;"))
+}
+
+pub(crate) fn jrla_shared_exception_types(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(get_field_value_local(vm, args[1].as_ref(), "exceptionTypes", "[Ljava/lang/Class;"))
+}
+
+/// JavaLangReflectAccess.copy{Method,Field,Constructor}: field-wise copy
+/// of the reflection object with `root` set to the source (JDK contract).
+fn copy_reflect_object(vm: &mut Vm, src: Ref, root_desc: &str) -> Result<Ref, Throw> {
+    let (class_idx, fields) = match vm.heap.get(src) {
+        Some(Obj::Instance { class, fields }) => (*class, fields.clone()),
+        _ => return Err(throw_new(vm, "java/lang/InternalError", Some("copy of non-instance"))),
+    };
+    let r = vm.alloc(Obj::Instance { class: class_idx, fields });
+    set_inst_field(vm, r, "root", root_desc, Value::Ref(src));
+    // Copies of registered Method mirrors dispatch identically. One lock
+    // scope: a second lock inside `if let` would self-deadlock (the
+    // scrutinee guard lives through the block).
+    {
+        let mut reg = method_slots().lock().unwrap();
+        if let Some(slot) = reg.get(&(src as u64)).copied() {
+            reg.insert(r as u64, slot);
+        }
+    }
+    Ok(r)
+}
+
+pub(crate) fn jrla_copy_method(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Ref(copy_reflect_object(vm, args[1].as_ref(), "Ljava/lang/reflect/Method;")?))
+}
+
+pub(crate) fn jrla_copy_field(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Ref(copy_reflect_object(vm, args[1].as_ref(), "Ljava/lang/reflect/Field;")?))
+}
+
+pub(crate) fn jrla_copy_ctor(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Ref(copy_reflect_object(vm, args[1].as_ref(), "Ljava/lang/reflect/Constructor;")?))
+}
+
+/// JavaLangAccess.join: String.join with prefix/suffix used by StringJoiner.
+pub(crate) fn jla_join(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // instance: [recv, prefix, suffix, delimiter, elems, count] — order as
+    // observed from the real StringJoiner call site.
+    let delim = vm.str_to_string(args[3].as_ref());
+    let prefix = vm.str_to_string(args[1].as_ref());
+    let suffix = vm.str_to_string(args[2].as_ref());
+    let count = args[5].as_int() as usize;
+    let mut parts = Vec::new();
+    if let Some(Obj::RefArray { elems, .. }) = vm.heap.get(args[4].as_ref()).cloned() {
+        for e in elems.iter().take(count) {
+            parts.push(if *e == NULL {
+                "null".to_string()
+            } else if vm.heap.is_string(*e) {
+                vm.str_to_string(*e)
+            } else {
+                let r = call_to_string(vm, *e)?;
+                String::from_utf16_lossy(vm.str_units(r))
+            });
+        }
+    }
+    Ok(Value::Ref(vm.jstring_utf8(&format!("{prefix}{}{suffix}", parts.join(&delim)))))
+}
+
+pub(crate) fn jla_enum_constants(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // instance dispatch: [receiver, Class] — cls_enum_constants wants [Class].
+    cls_enum_constants(vm, &[args[1]])
+}
+
+/// Class.getDeclaredField: build a real Field instance (name + type) from
+/// the class layout; miss returns null (mirrors NoSuchFieldException paths
+/// that check for null).
+pub(crate) fn cls_get_declared_field(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = cls_idx_of(vm, args)?;
+    let want = vm.str_to_string(args[1].as_ref());
+    let mut has_field = false;
+    {
+        let cls = vm.classes.get(c);
+        for (nid, _did, _desc) in cls.inst_layout.iter() {
+            if vm.name_int(*nid) == want {
+                has_field = true;
+                break;
+            }
+        }
+        if !has_field {
+            for ((nid, _did), (_ci, _s)) in cls.static_idx.iter() {
+                if vm.name_int(*nid) == want {
+                    has_field = true;
+                    break;
+                }
+            }
+        }
+    }
+    let found: Option<Value> = if has_field {
+        Some(Value::Ref(vm.class_object(c)))
+    } else {
+        None
+    };
+    let cls_r = match found {
+        Some(v) => v.as_ref(),
+        None => return Ok(Value::null()),
+    };
+    let f_idx = rcls(vm, "java/lang/reflect/Field")?;
+    let fields = default_instance(vm, f_idx);
+    let fr = vm.alloc(Obj::Instance { class: f_idx, fields });
+    let name_r = vm.jstring_utf8(&want);
+    set_inst_field(vm, fr, "name", "Ljava/lang/String;", Value::Ref(name_r));
+    set_inst_field(vm, fr, "type", "Ljava/lang/Class;", Value::Ref(cls_r));
+    set_inst_field(vm, fr, "clazz", "Ljava/lang/Class;", Value::Ref(cls_r));
+    Ok(Value::Ref(fr))
+}
+
+pub(crate) fn cls_enum_constants(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = cls_idx_of(vm, args)?;
+    vm.ensure_init(c)
+        .map_err(|_| throw_new(vm, "java/lang/ExceptionInInitializerError", None))?;
+    // Enum classes carry their constants in the synthetic static $VALUES.
+    let (sidx, arr) = {
+        let cls = vm.classes.get(c);
+        let mut found = None;
+        for ((n, _d), (_ci, s)) in cls.static_idx.iter() {
+            if vm.name_int(*n) == "$VALUES" {
+                found = Some(*s as usize);
+                break;
+            }
+        }
+        if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+            eprintln!("[enum] {} statics={} found={}", cls.name, cls.statics.len(), found.is_some());
+        }
+        match found {
+            Some(s) => {
+                let v = cls.statics[s].value;
+                if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                    eprintln!("[enum] $VALUES = {:?}", v);
+                }
+                (s, v)
+            }
+            None => {
+                if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                    let n = cls.name.to_string();
+                    eprintln!("[enum] {} no $VALUES ({} statics)", n, cls.statics.len());
+                }
+                return Ok(Value::null());
+            }
+        }
+    };
+    let _ = sidx;
+    let clone = match vm.heap.get(arr.as_ref()) {
+        Some(Obj::RefArray { elems, comp }) => {
+            vm.alloc(Obj::RefArray { elems: elems.clone(), comp: comp.clone() })
+        }
+        _ => return Ok(Value::null()),
+    };
+    Ok(Value::Ref(clone))
+}
+
+pub(crate) fn cls_primitive(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let name = vm.str_to_string(args[1].as_ref());
+    let idx = rcls(vm, &name)?;
+    Ok(Value::Ref(vm.class_object(idx)))
+}
+
+pub(crate) fn cls_false(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(0))
+}
+
+pub(crate) fn cls_null(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::null())
+}
+
+pub(crate) fn cls_null_sys(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::null())
+}
+
+pub(crate) fn cls_self(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(args[0])
+}
+
+pub(crate) fn cls_empty_fields(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Ref(vm.alloc(Obj::RefArray { elems: Vec::new(), comp: "Ljava/lang/reflect/Field;".to_string() })))
+}
+
+pub(crate) fn cls_empty_methods(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Ref(vm.alloc(Obj::RefArray { elems: Vec::new(), comp: "Ljava/lang/reflect/Method;".to_string() })))
+}
+
+/// Descriptor param -> the Class object reflection metadata uses
+/// (primitive mirrors, array classes, real classes).
+fn class_obj_for_desc(vm: &mut Vm, desc: &str) -> Result<Value, Throw> {
+    let name: String = match desc {
+        "I" => "int".into(),
+        "J" => "long".into(),
+        "D" => "double".into(),
+        "F" => "float".into(),
+        "Z" => "boolean".into(),
+        "B" => "byte".into(),
+        "C" => "char".into(),
+        "S" => "short".into(),
+        "V" => "void".into(),
+        d if d.starts_with('[') => d.to_string(),
+        d if d.starts_with('L') => d[1..d.len() - 1].to_string(),
+        _ => return Ok(Value::null()),
+    };
+    match vm.resolve_class(&name) {
+        Ok(idx) => Ok(Value::Ref(vm.class_object(idx))),
+        Err(_) => Ok(Value::null()),
+    }
+}
+
+/// Class.getDeclaredConstructors0 / privateGetDeclaredConstructors:
+/// build REAL java.lang.reflect.Constructor objects from the class's
+/// actual classfile <init> methods (fields per the JDK 25 layout). This
+/// powers getDeclaredConstructor/getConstructor + newInstance on boot
+/// classes (CLDRLocaleProviderAdapter etc.), which the empty-array stub
+/// made impossible.
+pub(crate) fn cls_real_ctors(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let idx = match vm.heap.get(args[0].as_ref()) {
+        Some(Obj::Class(i)) => *i,
+        _ => return cls_empty_ctors(vm, args), // primitives/arrays: empty like HotSpot
+    };
+    let ctor_cls = rcls(vm, "java/lang/reflect/Constructor")?;
+    vm.ensure_init(ctor_cls)?;
+    let class_obj = args[0].clone();
+    // Snapshot <init> slots (name_id, desc_id, flags, method index).
+    let inits: Vec<(u32, u32, u16, usize)> = {
+        let cls = vm.classes.get(idx);
+        cls.methods
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| vm.name_int(m.name_id) == "<init>")
+            .map(|(i, m)| (m.name_id, m.desc_id, m.flags, i))
+            .collect()
+    };
+    let empty_class_arr = vm.alloc(Obj::RefArray {
+        elems: Vec::new(),
+        comp: "[Ljava/lang/Class;".to_string(),
+    });
+    let mut elems = Vec::with_capacity(inits.len());
+    for (name_id, desc_id, flags, m_idx) in inits {
+        let desc = vm.name_int(desc_id).to_string();
+        let params = Descriptor::parse(&desc).params;
+        let fields = default_instance(vm, ctor_cls);
+        let r = vm.alloc(Obj::Instance { class: ctor_cls, fields });
+        // parameterTypes: real Class[] from the descriptor.
+        let mut pt: Vec<Ref> = Vec::with_capacity(params.len());
+        for p in &params {
+            pt.push(class_obj_for_desc(vm, p)?.as_ref());
+        }
+        let pt_arr = vm.alloc(Obj::RefArray {
+            elems: pt,
+            comp: "[Ljava/lang/Class;".to_string(),
+        });
+        set_inst_field(vm, r, "clazz", "Ljava/lang/Class;", class_obj.clone());
+        set_inst_field(vm, r, "slot", "I", Value::Int(m_idx as i32));
+        set_inst_field(vm, r, "parameterTypes", "[Ljava/lang/Class;", Value::Ref(pt_arr));
+        set_inst_field(vm, r, "exceptionTypes", "[Ljava/lang/Class;", Value::Ref(empty_class_arr));
+        set_inst_field(vm, r, "modifiers", "I", Value::Int(flags as i32));
+        set_inst_field(vm, r, "signature", "Ljava/lang/String;", Value::null());
+        set_inst_field(vm, r, "annotations", "[B", Value::null());
+        set_inst_field(vm, r, "parameterAnnotations", "[B", Value::null());
+        set_inst_field(vm, r, "root", "Ljava/lang/reflect/Constructor;", Value::null());
+        let _ = name_id;
+        elems.push(r);
+    }
+    Ok(Value::Ref(vm.alloc(Obj::RefArray {
+        elems,
+        comp: "Ljava/lang/reflect/Constructor;".to_string(),
+    })))
+}
+
+/// Class.getDeclaredMethods0 / privateGetDeclaredMethods: REAL Method
+/// objects from the class's classfile (excluding <init>/<clinit>), each
+/// registered in METHOD_SLOTS so Method.invoke dispatches. Needed by real
+/// JDK internals (JOML Runtime probes Float.floatToRawIntBits etc.).
+pub(crate) fn cls_real_methods(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let idx = match vm.heap.get(args[0].as_ref()) {
+        Some(Obj::Class(i)) => *i,
+        _ => return cls_empty_methods(vm, args),
+    };
+    let method_cls = rcls(vm, "java/lang/reflect/Method")?;
+    vm.ensure_init(method_cls)?;
+    let class_obj = args[0].clone();
+    let methods: Vec<(String, u32, u16, u32)> = {
+        let cls = vm.classes.get(idx);
+        cls.methods
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| {
+                let n = vm.name_int(m.name_id);
+                n != "<init>" && n != "<clinit>"
+            })
+            .map(|(i, m)| (vm.name_int(m.name_id).to_string(), m.name_id, m.flags, m.desc_id))
+            .collect()
+    };
+    let empty_class_arr = vm.alloc(Obj::RefArray {
+        elems: Vec::new(),
+        comp: "[Ljava/lang/Class;".to_string(),
+    });
+    let mut elems = Vec::with_capacity(methods.len());
+    for (mname, _nid, flags, desc_id) in methods {
+        let desc = vm.name_int(desc_id).to_string();
+        let d = Descriptor::parse(&desc);
+        let fields = default_instance(vm, method_cls);
+        let r = vm.alloc(Obj::Instance { class: method_cls, fields });
+        let mut pt: Vec<Ref> = Vec::with_capacity(d.params.len());
+        for pm in &d.params {
+            pt.push(class_obj_for_desc(vm, pm)?.as_ref());
+        }
+        let pt_arr = vm.alloc(Obj::RefArray { elems: pt, comp: "[Ljava/lang/Class;".to_string() });
+        let ret = class_obj_for_desc(vm, &d.ret)?;
+        let name_ref = vm.jstring_utf8(&mname);
+        set_inst_field(vm, r, "clazz", "Ljava/lang/Class;", class_obj.clone());
+        set_inst_field(vm, r, "slot", "I", Value::Int(0));
+        set_inst_field(vm, r, "name", "Ljava/lang/String;", Value::Ref(name_ref));
+        set_inst_field(vm, r, "returnType", "Ljava/lang/Class;", ret);
+        set_inst_field(vm, r, "parameterTypes", "[Ljava/lang/Class;", Value::Ref(pt_arr));
+        set_inst_field(vm, r, "exceptionTypes", "[Ljava/lang/Class;", Value::Ref(empty_class_arr));
+        set_inst_field(vm, r, "modifiers", "I", Value::Int(flags as i32));
+        set_inst_field(vm, r, "signature", "Ljava/lang/String;", Value::null());
+        set_inst_field(vm, r, "annotations", "[B", Value::null());
+        set_inst_field(vm, r, "parameterAnnotations", "[B", Value::null());
+        set_inst_field(vm, r, "annotationDefault", "[B", Value::null());
+        set_inst_field(vm, r, "root", "Ljava/lang/reflect/Method;", Value::null());
+        // Register for Method.invoke dispatch: mirror ref -> impl slot.
+        let key = (vm.sid(&mname), vm.sid(&desc));
+        let slot = {
+            let cls = vm.classes.get(idx);
+            cls.method_index.get(&key).map(|&mi| cls.methods[mi as usize])
+        };
+        if let Some(slot) = slot {
+            method_slots().lock().unwrap().insert(r as u64, slot);
+        }
+        elems.push(r);
+    }
+    Ok(Value::Ref(vm.alloc(Obj::RefArray { elems, comp: "Ljava/lang/reflect/Method;".to_string() })))
+}
+
+pub(crate) fn cls_empty_ctors(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Ref(vm.alloc(Obj::RefArray { elems: Vec::new(), comp: "Ljava/lang/reflect/Constructor;".to_string() })))
+}
+
+pub(crate) fn cls_cast(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = cls_idx_of(vm, args)?;
+    let name = vm.classes.get(c).name.to_string();
+    let obj = args[1].as_ref();
+    if obj != NULL && !interp::is_instance_of_name(vm, obj, &name) {
+        let from = interp::class_display_name(vm, obj);
+        if std::env::var("GGAVA_CAST_DBG").ok().as_deref() == Some("1") {
+            let caller = vm.frames.iter().rev().take(4).map(|f| format!("{}::{}", vm.classes.get(f.slot.class_idx).name, vm.name_int(f.slot.name_id))).collect::<Vec<_>>();
+            eprintln!("[cast] {} as {} caller={:?}", from, name, caller);
+        }
+        return Err(throw_class_cast(vm, &from, &name.replace('/', ".")));
+    }
+    Ok(args[1])
+}
+
+// ==================== System ====================
+
+/// The java25 System.<clinit>: builds real PrintStream instances for
+/// out/err (fd 1/2), sets lineSeparator. Charset/StreamEncoder machinery
+/// is bypassed by the PrintStream native shell.
+pub(crate) fn sys_clinit(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let ps_idx = rcls(vm, "java/io/PrintStream")?;
+    let mut outs = Vec::new();
+    for fd in [1u32, 2] {
+        let fields = default_instance(vm, ps_idx);
+        let r = vm.alloc(Obj::Instance { class: ps_idx, fields });
+        vm.print_streams.insert(r, fd);
+        outs.push(r);
+    }
+    let sys = rcls(vm, "java/lang/System")?;
+    let key_out = (vm.sid("out"), vm.sid("Ljava/io/PrintStream;"));
+    let key_err = (vm.sid("err"), vm.sid("Ljava/io/PrintStream;"));
+    let key_ls = (vm.sid("lineSeparator"), vm.sid("Ljava/lang/String;"));
+    let cls = vm.classes.get(sys);
+    let io = cls.static_idx.get(&key_out).map(|&(_, s)| s as usize);
+    let ie = cls.static_idx.get(&key_err).map(|&(_, s)| s as usize);
+    let il = cls.static_idx.get(&key_ls).map(|&(_, s)| s as usize);
+    let ls = vm.jstring_utf8("\n");
+    let (io, ie, il) = (io, ie, il);
+    if let Some(s) = io {
+        vm.classes.get_mut(sys).statics[s].value = Value::Ref(outs[0]);
+    }
+    if let Some(s) = ie {
+        vm.classes.get_mut(sys).statics[s].value = Value::Ref(outs[1]);
+    }
+    if let Some(s) = il {
+        vm.classes.get_mut(sys).statics[s].value = Value::Ref(ls);
+    }
+    vm.stdout_ref = outs[0];
+    vm.stderr_ref = outs[1];
+    Ok(Value::null())
+}
+
+/// System.getProperties: build a real java/util/Properties instance and
+/// populate it through its own put() logic, mirroring HotSpot's defaults.
+/// The live system-properties table (built once by sys_props2).
+pub(crate) static SYS_PROPS_REF: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn sys_props2(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    use std::sync::atomic::Ordering;
+    if std::env::var("GGAVA_NPE_DBG").ok().as_deref() == Some("1") {
+        eprintln!("[npe-dbg] sys_props2 entered");
+    }
+    // Singleton: the real System.getProperty reads the `props` static
+    // field, so the built table must be installed there once and reused.
+    let cached = SYS_PROPS_REF.load(Ordering::Relaxed);
+    if cached != 0 {
+        return Ok(Value::Ref(cached as u32));
+    }
+    let idx = vm.resolve_class("java/util/Properties").map_err(|_| {
+        throw_new(vm, "java/lang/UnsupportedOperationException", Some("no java/util/Properties classfile"))
+    })?;
+    let nfields = vm.classes.get(idx).inst_layout.len();
+    let props = vm.alloc(Obj::Instance { class: idx, fields: vec![Value::null(); nfields] });
+    // Run the real Properties.<init> so its internal map field exists;
+    // put() delegates to it and would NPE on a null map otherwise.
+    vm.ensure_init(idx)?;
+    let ctor_key = (vm.sid("<init>"), vm.sid("()V"));
+    let ctor = vm.classes.get(idx).method_index.get(&ctor_key).map(|&mi| vm.classes.get(idx).methods[mi as usize]);
+    if let Some(ctor) = ctor {
+        ggava_runtime::interp::call_slot(vm, ctor, &[Value::Ref(props)])?;
+    }
+    const KEYS: &[(&str, &str)] = &[
+        ("java.version", "25.0.5.1"),
+        ("java.vendor", "GGava"),
+        ("java.vm.name", "GGava VM"),
+        ("java.vm.vendor", "GGava"),
+        ("java.vm.version", "25"),
+        ("os.name", "Linux"),
+        ("os.arch", "amd64"),
+        ("os.version", "generic"),
+        ("file.encoding", "UTF-8"),
+        ("sun.jnu.encoding", "UTF-8"),
+        ("native.encoding", "UTF-8"),
+        ("java.home", "/home/z/my-project/tools/jdk-25.0.5.1+2"),
+        ("java.io.tmpdir", "/tmp"),
+        ("user.home", "/home/z"),
+        ("user.dir", "/home/z/my-project/GGava"),
+        ("user.name", "ggava"),
+        ("file.separator", "/"),
+        ("path.separator", ":"),
+        ("line.separator", "\n"),
+    ];
+    for (k, v) in KEYS {
+        let kr = vm.jstring_utf8(k);
+        let vr = vm.jstring_utf8(v);
+        ggava_runtime::interp::call_virtual_general(
+            vm,
+            props,
+            "put",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            // call_virtual_general passes args straight to the callee: the
+            // receiver must be the first argument.
+            &[Value::Ref(props), Value::Ref(kr), Value::Ref(vr)],
+        )?;
+    }
+    // Install into System.props (the static the real getProperty reads).
+    let sys_idx = vm.resolve_class("java/lang/System").map_err(|_| {
+        throw_new(vm, "java/lang/UnsupportedOperationException", Some("no System classfile"))
+    })?;
+    let pkey = (vm.sid("props"), vm.sid("Ljava/util/Properties;"));
+    if let Some(&(_, sidx)) = vm.classes.get(sys_idx).static_idx.get(&pkey) {
+        if let Some(slot) = vm.classes.get_mut(sys_idx).statics.get_mut(sidx as usize) {
+            slot.value = Value::Ref(props);
+        }
+    }
+    SYS_PROPS_REF.store(props as u64, Ordering::Relaxed);
+    Ok(Value::Ref(props))
+}
+
+pub(crate) fn sys_get_prop_null(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let mut props = SYS_PROPS_REF.load(std::sync::atomic::Ordering::Relaxed);
+    if props == 0 {
+        // Lazy build: getProperty may run before getProperties ever does.
+        sys_props2(vm, &[])?;
+        props = SYS_PROPS_REF.load(std::sync::atomic::Ordering::Relaxed);
+    }
+    if props != 0 {
+        return ggava_runtime::interp::call_virtual_general(
+            vm,
+            props as u32,
+            "getProperty",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            &[Value::Ref(props as u32), args[1]],
+        );
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn sys_get_prop_def(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let v = sys_get_prop_null(vm, &[Value::null(), args[1]])?;
+    if v.is_null() {
+        Ok(args[2])
+    } else {
+        Ok(v)
+    }
+}
+
+pub(crate) fn sys_set_prop(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::null())
+}
+
+/// System.mapLibraryName: Linux convention lib<prefix><name>.so.
+pub(crate) fn sys_map_library_name(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let name = if args[1].as_ref() != NULL { vm.str_to_string(args[1].as_ref()) } else { String::new() };
+    let mapped = if name.ends_with(".so") { name } else { format!("lib{name}.so") };
+    Ok(Value::Ref(vm.jstring_utf8(&mapped)))
+}
+
+/// BootLoader.loadLibrary / System.loadLibrary: pretend success — the
+/// unixdispatcher native calls are not reached during the boot ladder.
+pub(crate) fn load_library_noop(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::null())
+}
+
+/// sun.nio.fs.UnixNativeDispatcher.init: capability bits (no extras).
+pub(crate) fn unixnd_init(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(0))
+}
+
+/// UnixNativeDispatcher.getcwd(): current directory as UTF-8 bytes.
+pub(crate) fn unixnd_getcwd(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let dir = std::env::current_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| "/".to_string());
+    Ok(Value::Ref(vm.alloc(Obj::ByteArray(dir.into_bytes().into_iter().map(|b| b as i8).collect()))))
+}
+
+// ==================== Thread ====================
+
+pub(crate) fn thr_current(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    if vm.boot_thread == NULL {
+        let t_idx = rcls(vm, "java/lang/Thread")?;
+        let fields = default_instance(vm, t_idx);
+        let r = vm.alloc(Obj::Instance { class: t_idx, fields });
+        // name = "main"
+        let key = (vm.sid("name"), vm.sid("Ljava/lang/String;"));
+        let off = vm.classes.get(t_idx).inst_idx.get(&key).copied();
+        let main_name = vm.jstring_utf8("main");
+        if let Some(off) = off {
+            if let Some(Obj::Instance { fields, .. }) = vm.heap.get_mut(r) {
+                fields[off as usize] = Value::Ref(main_name);
+            }
+        }
+        vm.boot_thread = r;
+    }
+    Ok(Value::Ref(vm.boot_thread))
+}
+
+pub(crate) fn thr_sleep(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let _ = vm;
+    Ok(Value::null())
+}
+
+pub(crate) fn thr_start(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // Single-threaded: run() inline (documented GGava semantics).
+    let this = args[0].as_ref();
+    let slot = lookup_virtual(vm, this, "run", "()V")?;
+    interp::call_slot(vm, slot, &[Value::Ref(this)])?;
+    Ok(Value::null())
+}
+
+pub(crate) fn thr_join(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::null())
+}
+
+// ==================== Throwable ====================
+
+pub(crate) fn thr_fill_trace0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    thr_fill_trace(vm, args)
+}
+
+/// fillInStackTrace: captures the GGava interpreter frames into a real
+/// StackTraceElement[] (real classfiles, real fields) so printStackTrace
+/// and friends run as real bytecode afterwards.
+pub(crate) fn thr_fill_trace(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let ste_idx = rcls(vm, "java/lang/StackTraceElement")?;
+    let key_class = (vm.sid("declaringClass"), vm.sid("Ljava/lang/String;"));
+    let key_method = (vm.sid("methodName"), vm.sid("Ljava/lang/String;"));
+    let key_file = (vm.sid("fileName"), vm.sid("Ljava/lang/String;"));
+    let key_line = (vm.sid("lineNumber"), vm.sid("I"));
+    let key_fmt = (vm.sid("format"), vm.sid("B"));
+    let key_clo = (vm.sid("classLoaderName"), vm.sid("Ljava/lang/String;"));
+    let key_mod = (vm.sid("moduleName"), vm.sid("Ljava/lang/String;"));
+    let key_ver = (vm.sid("moduleVersion"), vm.sid("Ljava/lang/String;"));
+    let key_dcobj = (vm.sid("declaringClassObject"), vm.sid("Ljava/lang/Class;"));
+    let (o_class, o_method, o_file, o_line, o_fmt, o_clo, o_mod, o_ver, o_dcobj) = {
+        let ste_cls = vm.classes.get(ste_idx);
+        let off = |k: &(ggava_runtime::class::Sid, ggava_runtime::class::Sid)| {
+            ste_cls.inst_idx.get(k).map(|&o| o as usize)
+        };
+        (off(&key_class), off(&key_method), off(&key_file), off(&key_line), off(&key_fmt), off(&key_clo), off(&key_mod), off(&key_ver), off(&key_dcobj))
+    };
+
+    let frames = vm.capture_frames_structured();
+    let mut elems = Vec::with_capacity(frames.len());
+    for (class_name, method_name, file, line, class_idx) in frames {
+        let fields = default_instance(vm, ste_idx);
+        let r = vm.alloc(Obj::Instance { class: ste_idx, fields });
+        let cn = vm.jstring_utf8(&class_name);
+        let mn = vm.jstring_utf8(&method_name);
+        let fn_ = vm.jstring_utf8(&file);
+        let cobj = vm.class_object(class_idx);
+        for (off, v) in [
+            (o_class, Value::Ref(cn)),
+            (o_method, Value::Ref(mn)),
+            (o_file, Value::Ref(fn_)),
+            (o_line, Value::Int(line)),
+            (o_fmt, Value::Int(1)), // BUILTIN_CLASS_LOADER
+            (o_dcobj, Value::Ref(cobj)),
+        ] {
+            if let Some(off) = off {
+                if let Some(Obj::Instance { fields, .. }) = vm.heap.get_mut(r) {
+                    fields[off] = v;
+                }
+            }
+        }
+        elems.push(r);
+    }
+    let arr = vm.alloc(Obj::RefArray { elems, comp: "Ljava/lang/StackTraceElement;".to_string() });
+    // set this.stackTrace = arr (only when writableStackTrace)
+    let thr_idx = vm
+        .classes
+        .get(vmc_of(vm, this))
+        .clone();
+    let _ = thr_idx;
+    set_inst_field(vm, this, "stackTrace", "[Ljava/lang/StackTraceElement;", Value::Ref(arr));
+    Ok(Value::Ref(this))
+}
+
+fn vmc_of(vm: &Vm, r: Ref) -> u32 {
+    match vm.heap.get(r) {
+        Some(Obj::Instance { class, .. }) => *class,
+        _ => 0,
+    }
+}
+
+fn set_inst_field(vm: &mut Vm, r: Ref, name: &str, desc: &str, v: Value) {
+    let key = (vm.sid(name), vm.sid(desc));
+    let cls_idx = vmc_of(vm, r);
+    // walk superclasses for the field
+    let mut cur = Some(cls_idx);
+    while let Some(c) = cur {
+        let cls = vm.classes.get(c);
+        if let Some(&off) = cls.inst_idx.get(&key) {
+            if let Some(Obj::Instance { fields, .. }) = vm.heap.get_mut(r) {
+                fields[off as usize] = v;
+            }
+            return;
+        }
+        cur = cls.super_idx;
+    }
+}
+
+// ==================== Math ====================
+
+pub(crate) fn math_sin(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Double(args[1].as_double().sin()))
+}
+pub(crate) fn math_cos(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Double(args[1].as_double().cos()))
+}
+pub(crate) fn math_tan(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Double(args[1].as_double().tan()))
+}
+pub(crate) fn math_asin(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Double(args[1].as_double().asin()))
+}
+pub(crate) fn math_acos(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Double(args[1].as_double().acos()))
+}
+pub(crate) fn math_atan(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Double(args[1].as_double().atan()))
+}
+pub(crate) fn math_atan2(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Double(args[1].as_double().atan2(args[2].as_double())))
+}
+pub(crate) fn math_log(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Double(args[1].as_double().ln()))
+}
+pub(crate) fn math_log10(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Double(args[1].as_double().log10()))
+}
+pub(crate) fn math_exp(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Double(args[1].as_double().exp()))
+}
+pub(crate) fn math_floor(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Double(args[1].as_double().floor()))
+}
+pub(crate) fn math_ceil(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Double(args[1].as_double().ceil()))
+}
+pub(crate) fn math_rint(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // Java rint: round half to even — f64::round_ties_even matches.
+    Ok(Value::Double(args[1].as_double().round_ties_even()))
+}
+pub(crate) fn math_ieee_rem(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Double(args[1].as_double() % args[2].as_double()))
+}
+pub(crate) fn math_random(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    // java.lang.Math.random delegates to a shared Random in HotSpot; GGava
+    // keeps a private LCG keyed by an internal Random object.
+    if vm.math_random_state == NULL {
+        let r_idx = rcls(vm, "java/util/Random")?;
+        let obj = vm.alloc(Obj::Random { seed: 0, have_gaussian: false, gaussian: 0.0 });
+        vm.math_random_state = obj;
+        let _ = r_idx;
+        random_set_seed(vm, &[Value::Ref(obj), Value::Long(vm.start_time.elapsed().subsec_nanos() as i64 ^ std::process::id() as i64)])?;
+    }
+    let r = vm.math_random_state;
+    let d = random_next_double(vm, &[Value::Ref(r), Value::null()])?;
+    Ok(d)
+}
+pub(crate) fn math_multiply_high(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let x = args[1].as_long() as i128;
+    let y = args[2].as_long() as i128;
+    Ok(Value::Long(((x * y) >> 64) as i64))
+}
+pub(crate) fn math_floor_div_i(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let x = args[1].as_int();
+    let y = args[2].as_int();
+    if y == 0 {
+        return Err(throw_arith(vm, "/ by zero"));
+    }
+    let mut q = x.wrapping_div(y);
+    if (x ^ y) < 0 && q.wrapping_mul(y) != x {
+        q -= 1;
+    }
+    Ok(Value::Int(q))
+}
+pub(crate) fn math_floor_div_j(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let x = args[1].as_long();
+    let y = args[2].as_long();
+    if y == 0 {
+        return Err(throw_arith(vm, "/ by zero"));
+    }
+    let mut q = x.wrapping_div(y);
+    if (x ^ y) < 0 && q.wrapping_mul(y) != x {
+        q -= 1;
+    }
+    Ok(Value::Long(q))
+}
+pub(crate) fn math_floor_mod_i(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let r = math_floor_div_i(vm, args)?.as_int();
+    Ok(Value::Int(args[1].as_int().wrapping_sub(r.wrapping_mul(args[2].as_int()))))
+}
+pub(crate) fn math_floor_mod_j(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let r = math_floor_div_j(vm, args)?.as_long();
+    Ok(Value::Long(args[1].as_long().wrapping_sub(r.wrapping_mul(args[2].as_long()))))
+}
+pub(crate) fn math_round_f(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let v = args[1].as_float();
+    Ok(Value::Int((v + 0.5f32).floor() as i32))
+}
+pub(crate) fn math_round_d(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let v = args[1].as_double();
+    Ok(Value::Long((v + 0.5f64).floor() as i64))
+}
+pub(crate) fn math_add_exact_i(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let (x, y) = (args[1].as_int(), args[2].as_int());
+    match x.checked_add(y) {
+        Some(v) => Ok(Value::Int(v)),
+        None => Err(throw_arith(vm, "integer overflow")),
+    }
+}
+pub(crate) fn math_add_exact_j(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let (x, y) = (args[1].as_long(), args[2].as_long());
+    match x.checked_add(y) {
+        Some(v) => Ok(Value::Long(v)),
+        None => Err(throw_arith(vm, "long overflow")),
+    }
+}
+pub(crate) fn math_sub_exact_i(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let (x, y) = (args[1].as_int(), args[2].as_int());
+    match x.checked_sub(y) {
+        Some(v) => Ok(Value::Int(v)),
+        None => Err(throw_arith(vm, "integer overflow")),
+    }
+}
+pub(crate) fn math_sub_exact_j(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let (x, y) = (args[1].as_long(), args[2].as_long());
+    match x.checked_sub(y) {
+        Some(v) => Ok(Value::Long(v)),
+        None => Err(throw_arith(vm, "long overflow")),
+    }
+}
+pub(crate) fn math_mul_exact_i(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let (x, y) = (args[1].as_int(), args[2].as_int());
+    match x.checked_mul(y) {
+        Some(v) => Ok(Value::Int(v)),
+        None => Err(throw_arith(vm, "integer overflow")),
+    }
+}
+pub(crate) fn math_mul_exact_j(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let (x, y) = (args[1].as_long(), args[2].as_long());
+    match x.checked_mul(y) {
+        Some(v) => Ok(Value::Long(v)),
+        None => Err(throw_arith(vm, "long overflow")),
+    }
+}
+pub(crate) fn math_to_int_exact(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let x = args[1].as_long();
+    match i32::try_from(x) {
+        Ok(v) => Ok(Value::Int(v)),
+        Err(_) => Err(throw_arith(vm, "integer overflow")),
+    }
+}
+pub(crate) fn math_neg_exact_i(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let x = args[1].as_int();
+    match x.checked_neg() {
+        Some(v) => Ok(Value::Int(v)),
+        None => Err(throw_arith(vm, "integer overflow")),
+    }
+}
+pub(crate) fn math_neg_exact_j(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let x = args[1].as_long();
+    match x.checked_neg() {
+        Some(v) => Ok(Value::Long(v)),
+        None => Err(throw_arith(vm, "long overflow")),
+    }
+}
+pub(crate) fn math_signum_f(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let v = args[1].as_float();
+    Ok(Value::Float(if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { v }))
+}
+pub(crate) fn math_signum_d(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let v = args[1].as_double();
+    Ok(Value::Double(if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { v }))
+}
+pub(crate) fn math_copy_sign_f(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Float(args[1].as_float().copysign(args[2].as_float())))
+}
+pub(crate) fn math_copy_sign_d(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Double(args[1].as_double().copysign(args[2].as_double())))
+}
+pub(crate) fn math_get_exponent_f(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(ggava_runtime::format::f32_exponent(args[1].as_float())))
+}
+pub(crate) fn math_get_exponent_d(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(ggava_runtime::format::f64_exponent(args[1].as_double())))
+}
+pub(crate) fn math_ulp_f(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let v = args[1].as_float();
+    Ok(Value::Float(if v.is_nan() || v.is_infinite() { f32::INFINITY } else if v == 0.0 { f32::MIN_POSITIVE } else { (v.abs() - f32::from_bits(v.to_bits() - 1)).abs().max(f32::MIN_POSITIVE) }))
+}
+pub(crate) fn math_ulp_d(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let v = args[1].as_double();
+    Ok(Value::Double(if v.is_nan() || v.is_infinite() { f64::INFINITY } else if v == 0.0 { f64::MIN_POSITIVE } else { (v.abs() - f64::from_bits(v.to_bits() - 1)).abs().max(f64::MIN_POSITIVE) }))
+}
+pub(crate) fn math_next_up_f(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let v = args[1].as_float();
+    Ok(Value::Float(if v.is_nan() || v == f32::INFINITY { v } else if v == 0.0 { f32::MIN_POSITIVE } else if v > 0.0 { f32::from_bits(v.to_bits() + 1) } else { f32::from_bits(v.to_bits() - 1) }))
+}
+pub(crate) fn math_next_up_d(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let v = args[1].as_double();
+    Ok(Value::Double(if v.is_nan() || v == f64::INFINITY { v } else if v == 0.0 { f64::MIN_POSITIVE } else if v > 0.0 { f64::from_bits(v.to_bits() + 1) } else { f64::from_bits(v.to_bits() - 1) }))
+}
+pub(crate) fn math_next_down_f(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let v = args[1].as_float();
+    // static dispatch prepends a placeholder — keep the shape consistent.
+    Ok(Value::Float(-math_next_up_f(vm, &[Value::null(), Value::Float(-v)])?.as_float()))
+}
+pub(crate) fn math_next_down_d(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let v = args[1].as_double();
+    Ok(Value::Double(-math_next_up_d(vm, &[Value::null(), Value::Double(-v)])?.as_double()))
+}
+
+/// Boot property values for the java25 mode (charset, user, tmp).
+fn sb_units(vm: &mut Vm, this: Ref) -> Vec<u16> {
+    match vm.heap.get(this) {
+        Some(Obj::StrBuilder(u)) => u.clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn sb_put(vm: &mut Vm, this: Ref, u: Vec<u16>) {
+    if let Some(Obj::StrBuilder(old)) = vm.heap.get_mut(this) {
+        *old = u;
+    }
+}
+
+pub(crate) fn sb_insert(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let off = args[1].as_int().max(0) as usize;
+    let text = match args[2] {
+        Value::Int(i) => {
+            // char or numeric — the desc disambiguates; for C it is a char.
+            char::from_u32(i as u32).map(|c| c.to_string()).unwrap_or(i.to_string())
+        }
+        Value::Long(l) => l.to_string(),
+        Value::Float(f) => ggava_runtime::format::java_float_to_string(f),
+        Value::Double(d) => ggava_runtime::format::java_double_to_string(d),
+        Value::Ref(r) if r == NULL => "null".to_string(),
+        Value::Ref(r) => {
+            if vm.heap.is_string(r) {
+                vm.str_to_string(r)
+            } else {
+                let tr = call_to_string(vm, r)?;
+                String::from_utf16_lossy(vm.str_units(tr))
+            }
+        }
+        _ => String::new(),
+    };
+    let mut u = sb_units(vm, this);
+    let off = off.min(u.len());
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let mut new_u: Vec<u16> = u[..off].to_vec();
+    new_u.extend(units);
+    new_u.extend(u[off..].to_vec());
+    sb_put(vm, this, new_u);
+    Ok(args[0])
+}
+
+pub(crate) fn sb_replace(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let start = args[1].as_int().max(0) as usize;
+    let end = args[2].as_int().max(0) as usize;
+    let s = vm.str_to_string(args[3].as_ref());
+    let mut u = sb_units(vm, this);
+    let len = u.len();
+    let start = start.min(len);
+    let end = end.min(len).max(start);
+    let units: Vec<u16> = s.encode_utf16().collect();
+    let mut new_u: Vec<u16> = u[..start].to_vec();
+    new_u.extend(units);
+    new_u.extend(u[end..].to_vec());
+    sb_put(vm, this, new_u);
+    Ok(args[0])
+}
+
+pub(crate) fn sb_delete(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let start = args[1].as_int().max(0) as usize;
+    let end = args[2].as_int().max(0) as usize;
+    let mut u = sb_units(vm, this);
+    let len = u.len();
+    let start = start.min(len);
+    let end = end.min(len).max(start);
+    u.drain(start..end);
+    sb_put(vm, this, u);
+    Ok(args[0])
+}
+
+pub(crate) fn sb_set_length(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let n = args[1].as_int().max(0) as usize;
+    let mut u = sb_units(vm, this);
+    u.resize(n, 0);
+    sb_put(vm, this, u);
+    Ok(Value::null())
+}
+
+/// Character.getName: full Unicode names need the JDK name table; serve the
+/// common ASCII/latin ranges by rule, null (unnamed) otherwise.
+pub(crate) fn char_get_name(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = args[1].as_int() as u32;
+    let name = match char::from_u32(c) {
+        Some(ch) if ch.is_ascii_uppercase() => format!("LATIN CAPITAL LETTER {ch}"),
+        Some(ch) if ch.is_ascii_lowercase() => format!("LATIN SMALL LETTER {ch}"),
+        Some(ch) if ch.is_ascii_digit() => format!("DIGIT {ch}"),
+        Some(' ') => "SPACE".to_string(),
+        _ => return Ok(Value::null()),
+    };
+    Ok(Value::Ref(vm.jstring_utf8(&name)))
+}
+
+/// Reflection.getCallerClass(): class of the caller of the invoking method.
+/// Native frame (none) + invoking frame are skipped, matching the JDK
+/// contract ServiceLoader.load relies on.
+/// JavaLangAccess.defineUnnamedModule: allocate an opaque java/lang/Module
+/// instance for the boot loader. GGava has no JPMS archive machinery; the
+/// unnamed module is a valid Module-shaped object with no exported packages.
+pub(crate) fn jla_define_unnamed_module(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let idx = vm.resolve_class("java/lang/Module").map_err(|_| {
+        throw_new(vm, "java/lang/UnsupportedOperationException", Some("no java/lang/Module classfile"))
+    })?;
+    let nfields = vm.classes.get(idx).inst_layout.len();
+    Ok(Value::Ref(vm.alloc(Obj::Instance { class: idx, fields: vec![Value::null(); nfields] })))
+}
+
+pub(crate) fn jla_find_bootstrap_class_or_null(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let name = match vm.heap.get(args[1].as_ref()) {
+        Some(Obj::Str(_)) => vm.str_to_string(args[1].as_ref()),
+        _ => return Ok(Value::null()),
+    };
+    match vm.resolve_class(&name) {
+        Ok(idx) => Ok(Value::Ref(vm.class_object(idx))),
+        Err(_) => Ok(Value::null()),
+    }
+}
+
+/// Unsafe.getUnsafe: return a stable Unsafe instance. GGava interprets all
+/// memory access through safe natives, so the singleton is just an identity.
+/// Class.getPackageName: package of the binary name. Arrays take the
+/// component's package; primitives report "java.lang"; default-package
+/// classes report "" (JVM spec).
+/// Class.getConstructor(Class...): native-backed no-arg Constructor. The
+/// real JDK accessor machinery is bypassed: newInstance is a GGava native.
+pub(crate) fn cls_get_ctor_n_args(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let idx = match vm.heap.get(recv) {
+        Some(Obj::Class(i)) => *i,
+        _ => return Ok(Value::null()),
+    };
+    let key = (vm.sid("<init>"), vm.sid("()V"));
+    let has = vm.classes.get(idx).method_index.get(&key).is_some();
+    if !has {
+        return Ok(Value::null());
+    }
+    let ctor_idx = rcls(vm, "java/lang/reflect/Constructor")?;
+    let fields = default_instance(vm, ctor_idx);
+    let r = vm.alloc(Obj::Instance { class: ctor_idx, fields });
+    set_inst_field(vm, r, "clazz", "Ljava/lang/Class;", Value::Ref(recv));
+    let parr = vm.alloc(Obj::RefArray {
+        elems: Vec::new(),
+        comp: "Ljava/lang/Class;".to_string(),
+    });
+    set_inst_field(vm, r, "parameterTypes", "[Ljava/lang/Class;", Value::Ref(parr));
+    Ok(Value::Ref(r))
+}
+
+/// Constructor.newInstance: run the target class's real no-arg <init>.
+pub(crate) fn ctor_new_instance(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let cls_r = get_field_value_local(vm, this, "clazz", "Ljava/lang/Class;").as_ref();
+    let idx = match vm.heap.get(cls_r) {
+        Some(Obj::Class(i)) => *i,
+        _ => {
+            return Err(throw_new(vm, "java/lang/InstantiationException", Some("no target class")));
+        }
+    };
+    // Match the <init> by the Constructor's declared parameterTypes.
+    let pt_r = get_field_value_local(vm, this, "parameterTypes", "[Ljava/lang/Class;").as_ref();
+    let param_names: Vec<String> = match vm.heap.get(pt_r) {
+        Some(Obj::RefArray { elems, .. }) => {
+            let mut out = Vec::with_capacity(elems.len());
+            for e in elems {
+                let nm = match vm.heap.get(*e) {
+                    Some(Obj::Class(i)) => vm.classes.get(*i).name.to_string(),
+                    _ => {
+                        return Err(throw_new(vm, "java/lang/IllegalArgumentException", Some("bad parameterTypes")))
+                    }
+                };
+                out.push(nm);
+            }
+            out
+        }
+        _ => Vec::new(),
+    };
+    let prim_desc = |n: &str| match n {
+        "int" => "I", "long" => "J", "double" => "D", "float" => "F",
+        "boolean" => "Z", "byte" => "B", "char" => "C", "short" => "S",
+        "void" => "V",
+        _ => "",
+    };
+    let mut wanted = String::from("(");
+    for n in &param_names {
+        if let Some(p) = prim_desc(n.as_str()).chars().next() {
+            wanted.push(p);
+        } else if n.starts_with('[') {
+            wanted.push_str(n);
+        } else {
+            wanted.push('L');
+            wanted.push_str(n);
+            wanted.push(';');
+        }
+    }
+    wanted.push_str(")V");
+    let key = (vm.sid("<init>"), vm.sid(&wanted));
+    let slot = vm
+        .classes
+        .get(idx)
+        .method_index
+        .get(&key)
+        .map(|&mi| vm.classes.get(idx).methods[mi as usize]);
+    match slot {
+        Some(slot) => {
+            // Unpack the Object[] of initargs (null = no-arg).
+            let initargs: Vec<Value> = match args[1].as_ref() {
+                r if r == NULL => Vec::new(),
+                r => match vm.heap.get(r) {
+                    Some(Obj::RefArray { elems, .. }) => elems.iter().map(|&e| Value::Ref(e)).collect(),
+                    _ => Vec::new(),
+                },
+            };
+            if initargs.len() != param_names.len() {
+                return Err(throw_new(vm, "java/lang/IllegalArgumentException", Some("wrong number of arguments")));
+            }
+            // Boxed args for primitive parameters must be unboxed to raw
+            // values the descriptor expects.
+            let mut call_args = Vec::with_capacity(initargs.len() + 1);
+            call_args.push(Value::Ref(ggava_runtime::interp::alloc_special(vm, idx)));
+            vm.ensure_init(idx)?;
+            let descs = Descriptor::parse(&wanted).params;
+            for (i, a) in initargs.iter().enumerate() {
+                if matches!(descs.get(i).map(|s| s.as_str()), Some("I" | "J" | "D" | "F" | "Z" | "B" | "C" | "S")) {
+                    call_args.push(unbox_num(vm, a.clone()));
+                } else {
+                    call_args.push(a.clone());
+                }
+            }
+            ggava_runtime::interp::call_slot(vm, slot, &call_args)?;
+            let inst = call_args[0];
+            Ok(inst)
+        }
+        None => Err(throw_new(vm, "java/lang/NoSuchMethodException", Some(&format!("{}.{}", vm.classes.get(idx).name, wanted)))),
+    }
+}
+
+/// Reflection.registerFilter(Map,Class,Set): pass the map through.
+pub(crate) fn reflection_register_filter_noop(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(args[0])
+}
+
+/// Reflection.getClassAccessFlags: raw JVM access flags of the class.
+pub(crate) fn reflection_get_class_access_flags(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let r = args[1].as_ref();
+    match vm.heap.get(r) {
+        Some(Obj::Class(idx)) => Ok(Value::Int(vm.classes.get(*idx).access as i32)),
+        _ => Ok(Value::Int(0)),
+    }
+}
+
+/// Unsafe.ensureClassInitialized0: run the class's <clinit> now.
+pub(crate) fn unsafe_ensure_class_initialized(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let r = args[1].as_ref();
+    if let Some(Obj::Class(idx)) = vm.heap.get(r) {
+        vm.ensure_init(*idx)?;
+    }
+    Ok(Value::null())
+}
+
+/// java.io.UnixFileSystem natives backed by std::fs. Paths come from the
+/// real java.io.File classfile's `path` field.
+fn unixfs_path(vm: &mut Vm, file: Ref) -> String {
+    let p = get_field_value_local(vm, file, "path", "Ljava/lang/String;");
+    match p {
+        Value::Ref(r) if r != NULL => vm.str_to_string(r),
+        _ => String::new(),
+    }
+}
+fn unixfs_bool(vm: &mut Vm, v: bool) -> Result<Value, Throw> {
+    Ok(Value::Int(if v { 1 } else { 0 }))
+}
+
+/// JavaLangAccess.createOrGetClassLoaderValueMap: one shared loader-value
+/// map for the boot/app loaders (single process, no GC recycling).
+pub(crate) fn jla_create_or_get_clvm(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CLVM: AtomicU64 = AtomicU64::new(0);
+    let cached = CLVM.load(Ordering::Relaxed);
+    if cached != 0 {
+        return Ok(Value::Ref(cached as u32));
+    }
+    let idx = vm.resolve_class("java/util/concurrent/ConcurrentHashMap").map_err(|_| {
+        throw_new(vm, "java/lang/UnsupportedOperationException", Some("no CHM classfile"))
+    })?;
+    let r = ggava_runtime::interp::alloc_special(vm, idx);
+    CLVM.store(r as u64, Ordering::Relaxed);
+    Ok(Value::Ref(r))
+}
+
+pub(crate) fn log4j_loggers_in_context(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    // Intrinsic for the MC bootstrap hot path: getLoggersInContext takes
+    // and releases a ReentrantReadWriteLock on EVERY slf4j logger lookup;
+    // interpreted AQL CAS loops made this ~60% of all dispatches
+    // (profiler evidence, session 20). Native core: registry map get via
+    // the native HashMap core; miss path allocates the per-context
+    // registry without the write lock (racy create duplicates at worst,
+    // and putIfAbsent in getLogger keeps the outer cache coherent).
+    let this = a[0].as_ref();
+    let ctx = a[1].as_ref();
+    let map = get_field_value_local(vm, this, "registry", "Ljava/util/Map;");
+    if !map.is_null() {
+        let hit = hm_get(vm, &[map, Value::Ref(ctx)])?;
+        if !hit.is_null() {
+            return Ok(hit);
+        }
+    }
+    let idx = vm.resolve_class("java/util/concurrent/ConcurrentHashMap").map_err(|_| {
+        throw_new(vm, "java/lang/UnsupportedOperationException", Some("no CHM classfile"))
+    })?;
+    let fresh = ggava_runtime::interp::alloc_special(vm, idx);
+    hm_init(vm, &[Value::Ref(fresh)])?;
+    if !map.is_null() {
+        hm_put(vm, &[map, Value::Ref(ctx), Value::Ref(fresh)])?;
+    }
+    Ok(Value::Ref(fresh))
+}
+
+pub(crate) fn unixfs_init_ids(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::null())
+}
+
+pub(crate) fn unixfs_normalize(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = vm.str_to_string(args[1].as_ref());
+    let mut out = String::new();
+    for part in s.split('/') {
+        match part {
+            "." | "" => {}
+            ".." => {
+                if let Some(pos) = out.rfind('/') {
+                    out.truncate(pos);
+                }
+            }
+            p => {
+                if !out.is_empty() {
+                    out.push('/');
+                }
+                out.push_str(p);
+            }
+        }
+    }
+    if s.starts_with('/') && !out.starts_with('/') {
+        out.insert(0, '/');
+    }
+    if out.is_empty() {
+        out.push_str(".");
+    }
+    Ok(Value::Ref(vm.jstring_utf8(&out)))
+}
+
+pub(crate) fn unixfs_canonicalize(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = vm.str_to_string(args[1].as_ref());
+    let canon = std::fs::canonicalize(&s).map(|p| p.to_string_lossy().to_string()).unwrap_or(s);
+    Ok(Value::Ref(vm.jstring_utf8(&canon)))
+}
+
+pub(crate) fn unixfs_get_boolean_property(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let _ = vm.str_to_string(args[1].as_ref());
+    Ok(Value::null())
+}
+
+pub(crate) fn unixfs_can_read(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let p = unixfs_path(vm, a[1].as_ref());
+    unixfs_bool(vm, std::fs::metadata(p).is_ok())
+}
+pub(crate) fn unixfs_can_write(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let p = unixfs_path(vm, a[1].as_ref());
+    unixfs_bool(vm, std::fs::metadata(&p).map(|m| !m.permissions().readonly()).unwrap_or(false))
+}
+pub(crate) fn unixfs_can_execute(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    unixfs_bool(vm, false)
+}
+pub(crate) fn unixfs_exists(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let p = unixfs_path(vm, a[1].as_ref());
+    unixfs_bool(vm, std::fs::symlink_metadata(p).is_ok())
+}
+pub(crate) fn unixfs_create_directory(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let p = unixfs_path(vm, a[1].as_ref());
+    unixfs_bool(vm, std::fs::create_dir(&p).is_ok())
+}
+pub(crate) fn unixfs_create_file_exclusively(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let p = unixfs_path(vm, a[1].as_ref());
+    unixfs_bool(vm, std::fs::OpenOptions::new().create_new(true).write(true).open(&p).is_ok())
+}
+pub(crate) fn unixfs_delete(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let p = unixfs_path(vm, a[1].as_ref());
+    unixfs_bool(vm, std::fs::remove_file(&p).or_else(|_| std::fs::remove_dir(&p)).is_ok())
+}
+pub(crate) fn unixfs_rename(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let from = unixfs_path(vm, a[1].as_ref());
+    let to = unixfs_path(vm, a[2].as_ref());
+    unixfs_bool(vm, std::fs::rename(&from, &to).is_ok())
+}
+pub(crate) fn unixfs_last_modified(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let p = unixfs_path(vm, a[1].as_ref());
+    let ms = std::fs::metadata(&p).and_then(|m| m.modified()).ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    Ok(Value::Long(ms))
+}
+pub(crate) fn unixfs_set_last_modified(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    unixfs_bool(vm, false)
+}
+pub(crate) fn unixfs_get_length(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let p = unixfs_path(vm, a[1].as_ref());
+    let len = std::fs::metadata(p).map(|m| m.len() as i64).unwrap_or(0);
+    Ok(Value::Long(len))
+}
+pub(crate) fn unixfs_list(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let p = unixfs_path(vm, a[1].as_ref());
+    let mut names: Vec<Ref> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&p) {
+        for e in rd.flatten() {
+            if let Some(n) = e.file_name().to_str() {
+                names.push(vm.jstring_utf8(n));
+            }
+        }
+    }
+    let elems = names;
+    let comp = "Ljava/lang/String;".to_string();
+    Ok(Value::Ref(vm.alloc(Obj::RefArray { elems, comp })))
+}
+pub(crate) fn unixfs_set_read_only(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    unixfs_bool(vm, false)
+}
+pub(crate) fn unixfs_get_boolean_attributes(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let p = unixfs_path(vm, a[1].as_ref());
+    match std::fs::symlink_metadata(p) {
+        Ok(m) => {
+            let mut bits = 0x01;
+            if m.is_file() {
+                bits |= 0x02;
+            }
+            if m.is_dir() {
+                bits |= 0x04;
+            }
+            Ok(Value::Int(bits))
+        }
+        Err(_) => Ok(Value::Int(0)),
+    }
+}
+
+pub(crate) fn unsafe_address_size(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(8))
+}
+
+/// set_field mirror: writes an instance field walking the superclass chain.
+fn put_inst_field(vm: &mut Vm, r: Ref, name: &str, desc: &str, v: Value) {
+    let key = (vm.sid(name), vm.sid(desc));
+    let cls_idx = match vm.heap.get(r) {
+        Some(Obj::Instance { class, .. }) => *class,
+        _ => return,
+    };
+    let mut cur = Some(cls_idx);
+    while let Some(c) = cur {
+        let cls = vm.classes.get(c);
+        if let Some(&off) = cls.inst_idx.get(&key) {
+            if let Some(Obj::Instance { fields, .. }) = vm.heap.get_mut(r) {
+                fields[off as usize] = v;
+            }
+            return;
+        }
+        cur = cls.super_idx;
+    }
+}
+
+/// Resource search: jdk image dirs first, then the runtime classpath.
+fn resource_bytes(vm: &mut Vm, name: &str) -> Option<Vec<u8>> {
+    if let Some(d) = vm.jdk_dir.clone() {
+        if let Ok(b) = std::fs::read(d.join(name)) {
+            return Some(b);
+        }
+    }
+    vm.classpath.read_resource(name)
+}
+
+/// Builds a bare java/net/URL instance for a found resource (no real
+/// <init>: no handler machinery is needed because openStream /
+/// URLConnection.getInputStream are GGava natives).
+fn make_url(vm: &mut Vm, res: &str) -> Result<Value, Throw> {
+    let idx = vm.resolve_class("java/net/URL").map_err(|_| {
+        throw_new(vm, "java/lang/UnsupportedOperationException", Some("no URL classfile"))
+    })?;
+    let nfields = vm.classes.get(idx).inst_layout.len();
+    let r = vm.alloc(Obj::Instance { class: idx, fields: vec![Value::null(); nfields] });
+    let proto = Value::Ref(vm.jstring_utf8("file"));
+    let file = Value::Ref(vm.jstring_utf8(res));
+    put_inst_field(vm, r, "protocol", "Ljava/lang/String;", proto);
+    put_inst_field(vm, r, "file", "Ljava/lang/String;", file);
+    put_inst_field(vm, r, "port", "I", Value::Int(-1));
+    Ok(Value::Ref(r))
+}
+
+/// ByteArrayInputStream over raw bytes: real classfile, real <init>.
+fn make_bais(vm: &mut Vm, bytes: Vec<u8>) -> Result<Value, Throw> {
+    let barr = vm.alloc(Obj::ByteArray(bytes.into_iter().map(|b| b as i8).collect()));
+    let idx = vm.resolve_class("java/io/ByteArrayInputStream").map_err(|_| {
+        throw_new(vm, "java/lang/UnsupportedOperationException", Some("no ByteArrayInputStream classfile"))
+    })?;
+    let nfields = vm.classes.get(idx).inst_layout.len();
+    let r = vm.alloc(Obj::Instance { class: idx, fields: vec![Value::null(); nfields] });
+    vm.ensure_init(idx)?;
+    let ctor_key = (vm.sid("<init>"), vm.sid("([B)V"));
+    let ctor = vm
+        .classes
+        .get(idx)
+        .method_index
+        .get(&ctor_key)
+        .map(|&mi| vm.classes.get(idx).methods[mi as usize]);
+    if let Some(ctor) = ctor {
+        ggava_runtime::interp::call_slot(vm, ctor, &[Value::Ref(r), Value::Ref(barr)])?;
+    }
+    Ok(Value::Ref(r))
+}
+
+fn stream_resource(vm: &mut Vm, name: String) -> Result<Value, Throw> {
+    match resource_bytes(vm, &name) {
+        Some(bytes) => make_bais(vm, bytes),
+        None => Err(throw_new(
+            vm,
+            "java/io/FileNotFoundException",
+            Some(&format!("resource not found: {name}")),
+        )),
+    }
+}
+
+/// BuiltinClassLoader.findMiscResource(String) List: URL list over the
+/// runtime classpath / jdk image (first match only).
+pub(crate) fn bcl_find_misc_resource(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let name = if args[1].as_ref() != NULL {
+        vm.str_to_string(args[1].as_ref())
+    } else {
+        String::new()
+    };
+    let al_idx = vm.resolve_class("java/util/ArrayList").map_err(|_| {
+        throw_new(vm, "java/lang/UnsupportedOperationException", Some("no ArrayList classfile"))
+    })?;
+    let list = ggava_runtime::interp::alloc_special(vm, al_idx);
+    if resource_bytes(vm, &name).is_some() {
+        let url = make_url(vm, &name)?;
+        let add_key = (vm.sid("add"), vm.sid("(Ljava/lang/Object;)Z"));
+        let slot = vm
+            .classes
+            .get(al_idx)
+            .method_index
+            .get(&add_key)
+            .map(|&mi| vm.classes.get(al_idx).methods[mi as usize]);
+        if let Some(slot) = slot {
+            ggava_runtime::interp::call_slot(vm, slot, &[Value::Ref(list), url])?;
+        }
+    }
+    Ok(Value::Ref(list))
+}
+
+pub(crate) fn url_open_connection(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let u = args[0].as_ref();
+    let idx = vm.resolve_class("java/net/URLConnection").map_err(|_| {
+        throw_new(vm, "java/lang/UnsupportedOperationException", Some("no URLConnection classfile"))
+    })?;
+    let nfields = vm.classes.get(idx).inst_layout.len();
+    let r = vm.alloc(Obj::Instance { class: idx, fields: vec![Value::null(); nfields] });
+    put_inst_field(vm, r, "url", "Ljava/net/URL;", Value::Ref(u));
+    // Primitives the real classfile touches must not read as null refs.
+    put_inst_field(vm, r, "connected", "Z", Value::Int(0));
+    put_inst_field(vm, r, "doInput", "Z", Value::Int(1));
+    put_inst_field(vm, r, "doOutput", "Z", Value::Int(0));
+    put_inst_field(vm, r, "useCaches", "Z", Value::Int(1));
+    put_inst_field(vm, r, "connectTimeout", "I", Value::Int(0));
+    put_inst_field(vm, r, "readTimeout", "I", Value::Int(0));
+    Ok(Value::Ref(r))
+}
+
+pub(crate) fn url_open_stream(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let u = args[0].as_ref();
+    let file = get_field_value_local(vm, u, "file", "Ljava/lang/String;");
+    let name = if file.as_ref() != NULL { vm.str_to_string(file.as_ref()) } else { String::new() };
+    stream_resource(vm, name)
+}
+
+pub(crate) fn urlconn_get_input_stream(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = args[0].as_ref();
+    let u = get_field_value_local(vm, c, "url", "Ljava/net/URL;").as_ref();
+    let file = get_field_value_local(vm, u, "file", "Ljava/lang/String;");
+    let name = if file.as_ref() != NULL { vm.str_to_string(file.as_ref()) } else { String::new() };
+    stream_resource(vm, name)
+}
+
+/// JavaLangAccess.uncheckedDecodeASCII([BI[CII)I: fast ASCII decode.
+/// JDK contract: decode ASCII bytes until the first non-ASCII byte and
+/// return the COUNT of decoded bytes — the caller does `sp += n; dp += n`
+/// and re-enters the byte-wise loop at the non-ASCII byte. Returning the
+/// new dp or a sentinel breaks both counters (sp/dp went to -1 on the
+/// first non-ASCII byte, crashing the UTF-8 decoder mid-stream).
+pub(crate) fn jla_unchecked_decode_ascii(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let src = args[1].as_ref();
+    let sp = args[2].as_int() as usize;
+    let dst = args[3].as_ref();
+    let mut dp = args[4].as_int() as usize;
+    let len = args[5].as_int() as usize;
+    let bytes: Vec<i8> = match vm.heap.get(src) {
+        Some(Obj::ByteArray(a)) => {
+            if sp + len <= a.len() {
+                a[sp..sp + len].to_vec()
+            } else {
+                Vec::new()
+            }
+        }
+        _ => Vec::new(),
+    };
+    let mut n = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        let u = b as u8;
+        if u >= 0x80 {
+            break;
+        }
+        if let Some(Obj::CharArray(a)) = vm.heap.get_mut(dst) {
+            if dp < a.len() {
+                a[dp] = u as u16;
+            }
+        }
+        dp += 1;
+        n += 1;
+    }
+    Ok(Value::Int(n as i32))
+}
+
+/// JavaLangAccess.uncheckedEncodeASCII([CI[BII)I: fast ASCII encode.
+/// Same contract as the decode side: encode chars until the first one
+/// >= 0x80, write them as bytes, return the COUNT (caller does
+/// `sp += n; dp += n` and re-enters the slow loop at the non-ASCII char).
+pub(crate) fn jla_unchecked_encode_ascii(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let src = args[1].as_ref();
+    let sp = args[2].as_int() as usize;
+    let dst = args[3].as_ref();
+    let dp = args[4].as_int() as usize;
+    let len = args[5].as_int() as usize;
+    let chars: Vec<u16> = match vm.heap.get(src) {
+        Some(Obj::CharArray(a)) => {
+            if sp + len <= a.len() {
+                a[sp..sp + len].to_vec()
+            } else {
+                Vec::new()
+            }
+        }
+        _ => Vec::new(),
+    };
+    let mut n = 0usize;
+    for &c in &chars {
+        if c >= 0x80 {
+            break;
+        }
+        if let Some(Obj::ByteArray(a)) = vm.heap.get_mut(dst) {
+            if dp + n < a.len() {
+                a[dp + n] = c as i8;
+            }
+        }
+        n += 1;
+    }
+    Ok(Value::Int(n as i32))
+}
+
+/// Class.getMethod(name, paramTypes): find a static or instance method
+/// matching name and (erased) parameter descriptors; null when absent.
+pub(crate) fn cls_get_method_n_args(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let name = if args[1].as_ref() != NULL { vm.str_to_string(args[1].as_ref()) } else { String::new() };
+    let idx = match vm.heap.get(recv) {
+        Some(Obj::Class(i)) => *i,
+        _ => return Ok(Value::null()),
+    };
+    // Build the erased descriptor from the parameter-type mirror list.
+    let mut desc = String::from("(");
+    if args[2].as_ref() != NULL {
+        if let Some(Obj::RefArray { elems, .. }) = vm.heap.get(args[2].as_ref()) {
+            for &e in elems {
+                let tn: String = match vm.heap.get(e) {
+                    Some(Obj::Class(ci)) => match vm.classes.get(*ci).name.as_ref() {
+                        n if n.starts_with('[') => n.to_string(),
+                        n => format!("L{n};"),
+                    },
+                    _ => String::new(),
+                };
+                desc.push_str(&tn);
+            }
+        }
+    }
+    desc.push_str(")");
+    let key_n = vm.sid(&name);
+    // Match by name + parameter-descriptor PREFIX (the return type varies
+    // per overload, so exact (name, full-desc) keys don't fit here).
+    let hit = {
+        let cls = vm.classes.get(idx);
+        let mut picked: Option<ggava_runtime::MSlot> = None;
+        for ((nid, did), _mi) in cls.method_index.iter() {
+            if *nid != key_n {
+                continue;
+            }
+            let full = vm.name_int(*did).to_string();
+            if full.starts_with(&desc) {
+                let is_static = cls.smap.contains_key(&(*nid, *did));
+                let slot = cls.methods[*_mi as usize];
+                picked = Some(match picked {
+                    Some(prev) if !prev.is_static() && is_static => slot,
+                    Some(prev) => prev,
+                    None => slot,
+                });
+                if is_static {
+                    break;
+                }
+            }
+        }
+        picked
+    };
+    let slot = match hit {
+        Some(s) => s,
+        None => return Ok(Value::null()),
+    };
+    let method_idx = rcls(vm, "java/lang/reflect/Method")?;
+    let fields = default_instance(vm, method_idx);
+    let r = vm.alloc(Obj::Instance { class: method_idx, fields });
+    let name_r = vm.jstring_utf8(&name);
+    set_inst_field(vm, r, "name", "Ljava/lang/String;", Value::Ref(name_r));
+    set_inst_field(vm, r, "clazz", "Ljava/lang/Class;", Value::Ref(recv));
+    // Stash the dispatch slot in the side registry (ref -> slot parts).
+    METHOD_SLOTS().lock().unwrap().insert(r as u64, slot);
+    Ok(Value::Ref(r))
+}
+
+/// Reads one descriptor head: (desc, bytes consumed). 0 = malformed.
+fn read_desc_head(s: &str) -> (String, usize) {
+    let b = s.as_bytes();
+    if b.is_empty() {
+        return (String::new(), 0);
+    }
+    match b[0] {
+        b'L' => match s.find(';') {
+            Some(e) => (s[..=e].to_string(), e + 1),
+            None => (String::new(), 0),
+        },
+        b'[' => {
+            let (inner, used) = read_desc_head(&s[1..]);
+            if used == 0 {
+                (String::new(), 0)
+            } else {
+                (format!("[{inner}"), used + 1)
+            }
+        }
+        _ => (s[..1].to_string(), 1),
+    }
+}
+
+/// Method.getModifiers: the stashed slot's flags.
+pub(crate) fn method_get_modifiers(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let m = args[0].as_ref();
+    let mods = METHOD_SLOTS()
+        .lock()
+        .unwrap()
+        .get(&(m as u64))
+        .map(|s| s.flags)
+        .unwrap_or(0);
+    Ok(Value::Int(mods as i32))
+}
+
+/// Method.getParameterTypes: Class[] of erased parameter descriptors.
+pub(crate) fn method_get_param_types(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let m = args[0].as_ref();
+    let slot = METHOD_SLOTS().lock().unwrap().get(&(m as u64)).copied();
+    let mut elems: Vec<Ref> = Vec::new();
+    if let Some(s) = slot {
+        let desc = vm.name_int(s.desc_id).to_string();
+        if let Some(params) = desc.split('(').nth(1) {
+            let params = params.split(')').next().unwrap_or("");
+            let mut rest = params;
+            while !rest.is_empty() {
+                let (tdesc, used) = read_desc_head(rest);
+                if used == 0 {
+                    break;
+                }
+                let cname: String = if tdesc.starts_with('L') {
+                    tdesc.trim_start_matches('L').trim_end_matches(';').to_string()
+                } else if tdesc.starts_with('[') {
+                    match &tdesc[1..] {
+                        "Z" => "[Z".into(), "B" => "[B".into(), "C" => "[C".into(),
+                        "S" => "[S".into(), "I" => "[I".into(), "J" => "[J".into(),
+                        "F" => "[F".into(), "D" => "[D".into(),
+                        _ => tdesc.clone(),
+                    }
+                } else {
+                    match tdesc.as_str() {
+                        "Z" => "java/lang/Boolean".into(), "B" => "java/lang/Byte".into(),
+                        "C" => "java/lang/Character".into(), "S" => "java/lang/Short".into(),
+                        "I" => "java/lang/Integer".into(), "J" => "java/lang/Long".into(),
+                        "F" => "java/lang/Float".into(), "D" => "java/lang/Double".into(),
+                        _ => tdesc.clone(),
+                    }
+                };
+                if let Ok(ci) = vm.resolve_class(&cname) {
+                    elems.push(vm.class_object(ci));
+                }
+                rest = &rest[used..];
+            }
+        }
+    }
+    Ok(Value::Ref(vm.alloc(Obj::RefArray { elems, comp: "Ljava/lang/Class;".to_string() })))
+}
+
+/// Method.getReturnType: Class mirror of the return descriptor.
+pub(crate) fn method_get_return_type(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let m = args[0].as_ref();
+    let slot = METHOD_SLOTS().lock().unwrap().get(&(m as u64)).copied();
+    let ret_owned: String = match slot {
+        Some(s) => {
+            let desc = vm.name_int(s.desc_id).to_string();
+            desc.split(')').nth(1).unwrap_or("V").to_string()
+        }
+        None => "V".to_string(),
+    };
+    let ret: &str = &ret_owned;
+    let cname: String = if ret.starts_with('L') {
+        ret.trim_start_matches('L').trim_end_matches(';').to_string()
+    } else {
+        match ret {
+            "Z" => "java/lang/Boolean".into(), "B" => "java/lang/Byte".into(),
+            "C" => "java/lang/Character".into(), "S" => "java/lang/Short".into(),
+            "I" => "java/lang/Integer".into(), "J" => "java/lang/Long".into(),
+            "F" => "java/lang/Float".into(), "D" => "java/lang/Double".into(),
+            "V" => "java/lang/Void".into(),
+            _ => ret.to_string(),
+        }
+    };
+    let ci = vm.resolve_class(&cname).unwrap_or(0);
+    Ok(Value::Ref(vm.class_object(ci)))
+}
+
+/// Method.invoke: dispatch the stashed slot (receiver-first instance
+/// methods, placeholder statics).
+pub(crate) fn method_invoke(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let m = args[0].as_ref();
+    let slot = METHOD_SLOTS().lock().unwrap().get(&(m as u64)).copied();
+    let slot = match slot {
+        Some(s) => s,
+        None => return Ok(Value::null()),
+    };
+    let target = args[1].as_ref();
+    let rest: Vec<Value> = args[2..].to_vec();
+    // Boxed reflective args must unbox for primitive parameters.
+    let desc = vm.name_int(slot.desc_id).to_string();
+    let descs = Descriptor::parse(&desc).params;
+    let mut full: Vec<Value> = Vec::new();
+    if slot.is_static() {
+        full.push(Value::null());
+    } else {
+        full.push(Value::Ref(target));
+    }
+    for (i, a) in rest.iter().enumerate() {
+        if matches!(
+            descs.get(i).map(|s| s.as_str()),
+            Some("I" | "J" | "D" | "F" | "Z" | "B" | "C" | "S")
+        ) {
+            full.push(unbox_num(vm, a.clone()));
+        } else {
+            full.push(a.clone());
+        }
+    }
+    let ret = interp::call_slot(vm, slot, &full)?;
+    // Box primitive returns for the reflective boundary.
+    let ret_desc = Descriptor::parse(&desc).ret;
+    match ret {
+        Value::Int(v) if ret_desc == "I" => {
+            let b = alloc_box(vm, "java/lang/Integer", Value::Int(v))?;
+            Ok(Value::Ref(b))
+        }
+        Value::Long(v) if ret_desc == "J" => {
+            let b = alloc_box(vm, "java/lang/Long", Value::Long(v))?;
+            Ok(Value::Ref(b))
+        }
+        Value::Double(v) if ret_desc == "D" => {
+            let b = alloc_box(vm, "java/lang/Double", Value::Double(v))?;
+            Ok(Value::Ref(b))
+        }
+        Value::Float(v) if ret_desc == "F" => {
+            let b = alloc_box(vm, "java/lang/Float", Value::Float(v))?;
+            Ok(Value::Ref(b))
+        }
+        other => Ok(other),
+    }
+}
+
+/// Registry of Method mirrors -> dispatch slots.
+pub(crate) fn method_slots() -> &'static std::sync::Mutex<std::collections::HashMap<u64, ggava_runtime::MSlot>> {
+    use std::sync::Mutex;
+    static M: OnceLock<Mutex<std::collections::HashMap<u64, ggava_runtime::MSlot>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Class.isAssignableFrom(other): subtype check over the super chain and
+/// all collected interfaces (GGava has no field-level Class internals).
+pub(crate) fn cls_is_assignable_from(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this_r = args[0].as_ref();
+    let other_r = args[1].as_ref();
+    let this_name = match vm.heap.get(this_r) {
+        Some(Obj::Class(idx)) => vm.classes.get(*idx).name.to_string(),
+        _ => return Ok(Value::Int(0)),
+    };
+    let other_idx = match vm.heap.get(other_r) {
+        Some(Obj::Class(idx)) => *idx,
+        _ => return Ok(Value::Int(0)),
+    };
+    fn subtype(vm: &Vm, mut idx: u32, target: &str) -> bool {
+        for _ in 0..64 {
+            let (name, sup, ifaces) = {
+                let c = vm.classes.get(idx);
+                (c.name.to_string(), c.super_idx, c.ifaces_all.clone())
+            };
+            if name == target {
+                return true;
+            }
+            for sid in &ifaces {
+                if vm.name_int(*sid) == target {
+                    return true;
+                }
+            }
+            match sup {
+                Some(s) => idx = s,
+                None => return false,
+            }
+        }
+        false
+    }
+    Ok(Value::Int(if subtype(vm, other_idx, &this_name) { 1 } else { 0 }))
+}
+
+/// Class.getModule: GGava has no module layer; every class belongs to the
+/// unnamed module. A bare Module instance reads name=null → isNamed()=false.
+pub(crate) fn cls_get_module(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static UNNAMED_MODULE: AtomicU64 = AtomicU64::new(0);
+    let cached = UNNAMED_MODULE.load(Ordering::Relaxed);
+    if cached != 0 {
+        return Ok(Value::Ref(cached as u32));
+    }
+    let idx = vm.resolve_class("java/lang/Module").map_err(|_| {
+        throw_new(vm, "java/lang/UnsupportedOperationException", Some("no Module classfile"))
+    })?;
+    let nfields = vm.classes.get(idx).inst_layout.len();
+    let r = vm.alloc(Obj::Instance { class: idx, fields: vec![Value::null(); nfields] });
+    UNNAMED_MODULE.store(r as u64, Ordering::Relaxed);
+    Ok(Value::Ref(r))
+}
+
+/// Class.getDeclaredFields0: GGava has no field reflection for real
+/// classfiles yet; return an empty array so callers can iterate.
+pub(crate) fn cls_empty_field_array(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Ref(vm.alloc(Obj::RefArray {
+        elems: Vec::new(),
+        comp: "Ljava/lang/reflect/Field;".to_string(),
+    })))
+}
+
+/// Unsafe.compareAndSetReference(o, offset, expected, val): field CAS.
+pub(crate) fn unsafe_cas_reference(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let o = args[1].as_ref();
+    let off = args[2].as_long();
+    let expected = args[3];
+    let val = args[4];
+    let cur = match unsafe_offset_field(vm, o, off) {
+        Some((_, f, d)) => get_field_value_local(vm, o, &f, &d),
+        None => Value::null(),
+    };
+    let same = match (cur.as_ref(), expected.as_ref()) {
+        (NULL, NULL) => true,
+        (a, b) if a == b => true,
+        _ => false,
+    };
+    if same {
+        match unsafe_offset_field(vm, o, off) {
+            Some((_, f, d)) => set_inst_field(vm, o, &f, &d, val),
+            None => {}
+        }
+        Ok(Value::Int(1))
+    } else {
+        Ok(Value::Int(0))
+    }
+}
+
+/// sun.nio.fs.Util.toBytes(String): UTF-8 bytes of the path.
+pub(crate) fn fs_util_to_bytes(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = if args[1].as_ref() != NULL { vm.str_to_string(args[1].as_ref()) } else { String::new() };
+    Ok(Value::Ref(vm.alloc(Obj::ByteArray(s.into_bytes().into_iter().map(|b| b as i8).collect()))))
+}
+
+/// sun.nio.fs.Util.toChars(byte[]): decode UTF-8 bytes to a String.
+pub(crate) fn fs_util_to_chars(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let bytes: Vec<u8> = match vm.heap.get(args[1].as_ref()) {
+        Some(Obj::ByteArray(a)) => a.iter().map(|&b| b as u8).collect(),
+        _ => Vec::new(),
+    };
+    Ok(Value::Ref(vm.jstring_utf8(&String::from_utf8_lossy(&bytes))))
+}
+
+/// FileDescriptor.getHandle: Windows-only handle; -1 on Unix paths.
+pub(crate) fn fd_get_handle(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Long(-1))
+}
+
+/// FileDescriptor.getAppend: Windows-only; false on Unix paths.
+pub(crate) fn fd_get_append(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(0))
+}
+
+/// ProcessEnvironment.environ: raw environment as byte[] pairs (k,v,k,v).
+pub(crate) fn pe_environ(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let mut pairs: Vec<Ref> = Vec::new();
+    for (k, v) in std::env::vars() {
+        let kb = vm.alloc(Obj::ByteArray(k.into_bytes().into_iter().map(|b| b as i8).collect()));
+        let vb = vm.alloc(Obj::ByteArray(v.into_bytes().into_iter().map(|b| b as i8).collect()));
+        pairs.push(kb);
+        pairs.push(vb);
+    }
+    Ok(Value::Ref(vm.alloc(Obj::RefArray {
+        elems: pairs,
+        comp: "[B".to_string(),
+    })))
+}
+
+/// MethodHandles.arrayElementVarHandle / VarHandles.makeArrayElementHandle:
+/// bind an element-access handle ("[]" marker) to the array class.
+pub(crate) fn lookup_array_vh(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let cls_r = args[1].as_ref();
+    let vh_idx = rcls(vm, "java/lang/invoke/VarHandle")?;
+    let fields = default_instance(vm, vh_idx);
+    let r = vm.alloc(Obj::Instance { class: vh_idx, fields });
+    let cls_i = match vm.heap.get(cls_r) {
+        Some(Obj::Class(i)) => *i,
+        _ => 0,
+    };
+    if cls_i != 0 {
+        let cname = vm.classes.get(cls_i).name.to_string();
+        // byteArrayViewVarHandle([S, BO): byte-array viewing as another
+        // primitive type — width comes from the view class, endianness
+        // from the ByteOrder argument.
+        let fname = if cname.len() == 2 && cname.starts_with('[') {
+            let view = cname.chars().nth(1).unwrap();
+            let endian = match args.get(2).and_then(|b| {
+                let br = b.as_ref();
+                if br == NULL { None } else {
+                    Some(get_field_value_local(vm, br, "name", "Ljava/lang/String;"))
+                }
+            }) {
+                Some(Value::Ref(nr)) if nr != NULL => {
+                    let n = vm.str_to_string(nr);
+                    if n == "LITTLE_ENDIAN" { 'l' } else { 'b' }
+                }
+                _ => 'b',
+            };
+            format!("[]v{view}{endian}")
+        } else {
+            "[]".to_string()
+        };
+        vh_registry().lock().unwrap().insert(r as u64, (cls_i, fname));
+    }
+    Ok(Value::Ref(r))
+}
+
+/// Byte-view accessors: width + endianness from the registry fname
+/// ("[]v{B|S|C|I|F|J}{b|l}"), args = (handle, byte[], index[, value]).
+fn vh_view_params(vm: &Vm, recv: Ref) -> Option<(usize, bool, char)> {
+    let (_, fname) = vh_target(vm, recv)?;
+    if !fname.starts_with("[]v") {
+        return None;
+    }
+    let view = fname.chars().nth(3)?;
+    let endian = fname.chars().nth(4).unwrap_or('b');
+    let width = match view {
+        'B' => 1,
+        'S' | 'C' => 2,
+        'I' | 'F' => 4,
+        'J' | 'D' => 8,
+        _ => return None,
+    };
+    Some((width, endian == 'b', view))
+}
+
+fn vh_view_read(vm: &Vm, arr: Ref, idx: i32, width: usize, be: bool, view: char) -> Value {
+    let bytes: Vec<i8> = match vm.heap.get(arr) {
+        Some(Obj::ByteArray(a)) => a.clone(),
+        _ => return Value::Int(0),
+    };
+    let start = (idx as usize) * width;
+    if start + width > bytes.len() {
+        return match view {
+            'J' | 'D' => Value::Long(0),
+            _ => Value::Int(0),
+        };
+    }
+    let mut acc: i64 = 0;
+    for k in 0..width {
+        let b = bytes[start + k] as i64 & 0xFF;
+        acc = if be { (acc << 8) | b } else { acc | (b << (8 * k)) };
+    }
+    match view {
+        'B' => Value::Int(acc as i8 as i32),
+        'S' => Value::Int(acc as i16 as i32),
+        'C' => Value::Int(acc as u16 as i32),
+        'I' => Value::Int(acc as i32),
+        'J' => Value::Long(acc),
+        'F' => Value::Float(f32::from_bits(acc as u32)),
+        'D' => Value::Double(f64::from_bits(acc as u64)),
+        _ => Value::Int(0),
+    }
+}
+
+fn vh_view_write(vm: &mut Vm, arr: Ref, idx: i32, width: usize, be: bool, v: Value) {
+    let raw: u64 = match v {
+        Value::Int(i) => i as u32 as u64,
+        Value::Long(l) => l as u64,
+        Value::Float(f) => f.to_bits() as u64,
+        Value::Double(d) => d.to_bits(),
+        Value::Ref(r) => r as u64,
+        _ => 0,
+    };
+    let bytes = match vm.heap.get_mut(arr) {
+        Some(Obj::ByteArray(a)) => a,
+        _ => return,
+    };
+    let start = (idx as usize) * width;
+    if start + width > bytes.len() {
+        return;
+    }
+    for k in 0..width {
+        let byte = if be {
+            ((raw >> (8 * (width - 1 - k))) & 0xFF) as u8
+        } else {
+            ((raw >> (8 * k)) & 0xFF) as u8
+        };
+        bytes[start + k] = byte as i8;
+    }
+}
+
+pub(crate) fn vh_view_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let Some((width, be, view)) = vh_view_params(vm, recv) else {
+        return Ok(Value::Int(0));
+    };
+    Ok(vh_view_read(vm, args[1].as_ref(), args[2].as_int(), width, be, view))
+}
+
+pub(crate) fn vh_view_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let Some((width, be, _)) = vh_view_params(vm, recv) else {
+        return Ok(Value::null());
+    };
+    vh_view_write(vm, args[1].as_ref(), args[2].as_int(), width, be, args[3]);
+    Ok(Value::null())
+}
+
+pub(crate) fn vh_view_get_and_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let Some((width, be, view)) = vh_view_params(vm, recv) else {
+        return Ok(Value::Int(0));
+    };
+    let old = vh_view_read(vm, args[1].as_ref(), args[2].as_int(), width, be, view);
+    vh_view_write(vm, args[1].as_ref(), args[2].as_int(), width, be, args[3]);
+    Ok(old)
+}
+
+pub(crate) fn vh_view_get_and_add(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let Some((width, be, view)) = vh_view_params(vm, recv) else {
+        return Ok(Value::Int(0));
+    };
+    let old = vh_view_read(vm, args[1].as_ref(), args[2].as_int(), width, be, view);
+    let delta = args[3];
+    let nv = match (old, delta) {
+        (Value::Long(a), Value::Long(b)) => Value::Long(a.wrapping_add(b)),
+        (Value::Int(a), Value::Int(b)) => Value::Int(a.wrapping_add(b)),
+        (Value::Float(a), Value::Float(b)) => Value::Float(a + b),
+        (Value::Double(a), Value::Double(b)) => Value::Double(a + b),
+        (a, _) => a,
+    };
+    vh_view_write(vm, args[1].as_ref(), args[2].as_int(), width, be, nv);
+    Ok(old)
+}
+
+/// JavaLangAccess.uncheckedNewStringNoRepl([B, Charset): decode bytes.
+pub(crate) fn jla_new_string_no_repl(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let bytes: Vec<u8> = match vm.heap.get(args[1].as_ref()) {
+        Some(Obj::ByteArray(a)) => a.iter().map(|&b| b as u8).collect(),
+        _ => Vec::new(),
+    };
+    Ok(Value::Ref(vm.jstring_utf8(&String::from_utf8_lossy(&bytes))))
+}
+
+/// JavaLangAccess.uncheckedCountPositives([B, from, to): bytes > 0 in range.
+pub(crate) fn jla_count_positives(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let _ = vm;
+    let from = args[2].as_int().max(0) as usize;
+    let to = args[3].as_int() as usize;
+    let n = match vm.heap.get(args[1].as_ref()) {
+        Some(Obj::ByteArray(a)) => a.iter().take(to).skip(from).filter(|&&b| b > 0).count(),
+        _ => 0,
+    };
+    Ok(Value::Int(n as i32))
+}
+
+/// JavaLangAccess.concat(String, Object, String): typed string concat.
+pub(crate) fn jla_concat(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let first = if args[1].as_ref() != NULL { vm.str_to_string(args[1].as_ref()) } else { String::new() };
+    let mid = if args[2].as_ref() != NULL { vm.str_to_string(args[2].as_ref()) } else { String::new() };
+    let last = if args[3].as_ref() != NULL { vm.str_to_string(args[3].as_ref()) } else { String::new() };
+    Ok(Value::Ref(vm.jstring_utf8(&format!("{first}{mid}{last}"))))
+}
+
+/// JavaLangAccess.uncheckedGetBytesNoRepl(String, Charset): strict encode.
+/// GGava strings round-trip through Rust UTF-8; non-representable
+/// sequences would have failed at creation, so plain UTF-8 is right here.
+pub(crate) fn jla_unchecked_get_bytes_no_repl(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = if args[1].as_ref() != NULL { vm.str_to_string(args[1].as_ref()) } else { String::new() };
+    Ok(Value::Ref(vm.alloc(Obj::ByteArray(s.into_bytes().into_iter().map(|b| b as i8).collect()))))
+}
+
+/// Reference.get0: the referent (VM intrinsic for Reference.get()).
+pub(crate) fn ref_get0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let referent = get_field_value_local(vm, this, "referent", "Ljava/lang/Object;");
+    Ok(referent)
+}
+
+/// FileInputStream byte buffers keyed by the stream ref.
+pub(crate) fn file_streams() -> &'static std::sync::Mutex<std::collections::HashMap<u64, (Vec<u8>, usize)>> {
+    static M: OnceLock<Mutex<std::collections::HashMap<u64, (Vec<u8>, usize)>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// FileInputStream.open0: slurp the whole file (boot ladder only).
+pub(crate) fn fis_open0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let path = if args[1].as_ref() != NULL { vm.str_to_string(args[1].as_ref()) } else { String::new() };
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) => {
+            return Err(throw_new(
+                vm,
+                "java/io/FileNotFoundException",
+                Some(&format!("{path} ({e})")),
+            ));
+        }
+    };
+    file_streams().lock().unwrap().insert(args[0].as_ref() as u64, (bytes, 0));
+    Ok(Value::null())
+}
+
+/// FileInputStream.read0: single byte or -1.
+pub(crate) fn fis_read0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let mut m = file_streams().lock().unwrap();
+    if let Some((bytes, pos)) = m.get_mut(&(args[0].as_ref() as u64)) {
+        if *pos < bytes.len() {
+            let b = bytes[*pos];
+            *pos += 1;
+            return Ok(Value::Int(b as i32));
+        }
+        return Ok(Value::Int(-1));
+    }
+    Ok(Value::Int(-1))
+}
+
+/// FileInputStream.readBytes([B, off, len): chunked read.
+pub(crate) fn fis_read_bytes(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let arr = args[1].as_ref();
+    let off = args[2].as_int() as usize;
+    let len = args[3].as_int() as usize;
+    let mut m = file_streams().lock().unwrap();
+    if let Some((bytes, pos)) = m.get_mut(&(args[0].as_ref() as u64)) {
+        if *pos >= bytes.len() {
+            return Ok(Value::Int(-1));
+        }
+        let n = len.min(bytes.len() - *pos);
+        if let Some(Obj::ByteArray(a)) = vm.heap.get_mut(arr) {
+            for i in 0..n {
+                if off + i < a.len() {
+                    a[off + i] = bytes[*pos + i] as i8;
+                }
+            }
+        }
+        *pos += n;
+        return Ok(Value::Int(n as i32));
+    }
+    Ok(Value::Int(-1))
+}
+
+/// FileOutputStream.open0(path, append): create/replace the stream state.
+pub(crate) fn fos_open0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let path = if args[1].as_ref() != NULL { vm.str_to_string(args[1].as_ref()) } else { String::new() };
+    let append = args[2].as_int() != 0;
+    let file = match std::fs::OpenOptions::new().write(true).create(true).append(append).open(&path) {
+        Ok(f) => f,
+        Err(e) => {
+            return Err(throw_new(
+                vm,
+                "java/io/FileNotFoundException",
+                Some(&format!("{path} ({e})")),
+            ));
+        }
+    };
+    file_streams().lock().unwrap().insert(args[0].as_ref() as u64, (Vec::new(), 0));
+    // Keep the real handle so writes flush to disk; keyed like the readers.
+    fos_handles().lock().unwrap().insert(args[0].as_ref() as u64, file);
+    Ok(Value::null())
+}
+
+/// FileOutputStream.writeBytes([B, off, len, append): chunked write.
+pub(crate) fn fos_write_bytes(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    use std::io::Write;
+    let arr = args[1].as_ref();
+    let off = args[2].as_int() as usize;
+    let len = args[3].as_int() as usize;
+    let mut m = fos_handles().lock().unwrap();
+    match m.get_mut(&(args[0].as_ref() as u64)) {
+        Some(f) => {
+            let bytes: Vec<u8> = match vm.heap.get(arr) {
+                Some(Obj::ByteArray(a)) => a[off.min(a.len())..(off + len).min(a.len())]
+                    .iter()
+                    .map(|b| *b as u8)
+                    .collect(),
+                _ => Vec::new(),
+            };
+            f.write_all(&bytes).map_err(|e| {
+                throw_new(vm, "java/io/IOException", Some(&format!("write failed: {e}")))
+            })?;
+            Ok(Value::null())
+        }
+        None => Ok(Value::null()),
+    }
+}
+
+/// Live FileOutputStream handles (fd identity -> open file).
+pub(crate) fn fos_handles() -> &'static std::sync::Mutex<std::collections::HashMap<u64, std::fs::File>> {
+    static M: OnceLock<Mutex<std::collections::HashMap<u64, std::fs::File>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// FileInputStream.skip(n) / available().
+pub(crate) fn fis_skip(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let n = args[1].as_long() as usize;
+    let mut m = file_streams().lock().unwrap();
+    if let Some((bytes, pos)) = m.get_mut(&(args[0].as_ref() as u64)) {
+        let adv = n.min(bytes.len() - *pos);
+        *pos += adv;
+        return Ok(Value::Long(adv as i64));
+    }
+    Ok(Value::Long(0))
+}
+
+pub(crate) fn fis_available(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let m = file_streams().lock().unwrap();
+    if let Some((bytes, pos)) = m.get(&(args[0].as_ref() as u64)) {
+        return Ok(Value::Int((bytes.len() - *pos) as i32));
+    }
+    Ok(Value::Int(0))
+}
+
+/// FileInputStream.close.
+pub(crate) fn fis_close(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    file_streams().lock().unwrap().remove(&(args[0].as_ref() as u64));
+    Ok(Value::null())
+}
+
+/// Runtime.availableProcessors et al.
+pub(crate) fn rt_available_processors(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    Ok(Value::Int(n as i32))
+}
+
+pub(crate) fn rt_max_memory(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Long(1 << 31)) // 2 GiB
+}
+
+pub(crate) fn rt_total_memory(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Long(1 << 28)) // 256 MiB
+}
+
+pub(crate) fn rt_free_memory(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Long(1 << 28))
+}
+
+/// TimeZone.getSystemTimeZoneID: read TZ, else UTC fallback.
+pub(crate) fn tz_system_zone_id(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let zone = std::env::var("TZ").unwrap_or_else(|_| "UTC".to_string());
+    Ok(Value::Ref(vm.jstring_utf8(&zone)))
+}
+
+/// FileSystemProvider.installedProviders: serve the zipfs provider from
+/// the JDK classfile tree (ServiceLoader cannot scan --jdk classes).
+pub(crate) fn fsp_installed_providers(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let pidx = rcls(vm, "jdk/nio/zipfs/ZipFileSystemProvider")?;
+    vm.ensure_init(pidx)?;
+    let prov = ggava_runtime::interp::alloc_special(vm, pidx);
+    let lidx = rcls(vm, "java/util/ArrayList")?;
+    vm.ensure_init(lidx)?;
+    let list = ggava_runtime::interp::alloc_special(vm, lidx);
+    interp::call_virtual_general(
+        vm,
+        list,
+        "add",
+        "(Ljava/lang/Object;)Z",
+        &[Value::Ref(list), Value::Ref(prov)],
+    )?;
+    Ok(Value::Ref(list))
+}
+
+/// sun.util.resources.Bundles.of: serve the JDK's internal CLDR/COMPAT
+/// resource bundles from the real classfile tree. HotSpot resolves them
+/// through ResourceBundleProvider services declared in module provides
+/// clauses; GGava loads the bundle classes directly with the JDK's
+/// candidate-locale ladder (lang_SCRIPT_COUNTRY_variant -> language -> root).
+pub(crate) fn bundles_of(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let base = vm.str_to_string(args[1].as_ref());
+    let locale_r = args[2].as_ref();
+    let field_str = |vm: &mut Vm, name: &str| -> String {
+        let v = get_field_value_local(vm, locale_r, name, "Ljava/lang/String;");
+        match v {
+            Value::Ref(r) if r != NULL => vm.str_to_string(r),
+            _ => String::new(),
+        }
+    };
+    let lang = field_str(vm, "language");
+    let script = field_str(vm, "script");
+    let country = field_str(vm, "country");
+    let variant = field_str(vm, "variant");
+    let mut full = lang.clone();
+    if !script.is_empty() {
+        if !full.is_empty() { full.push('_'); }
+        full.push_str(&script);
+    }
+    if !country.is_empty() {
+        if !full.is_empty() { full.push('_'); }
+        full.push_str(&country);
+    }
+    if !variant.is_empty() {
+        if !full.is_empty() { full.push('_'); }
+        full.push_str(&variant);
+    }
+    let mut candidates: Vec<String> = Vec::new();
+    if !full.is_empty() { candidates.push(full.clone()); }
+    if !lang.is_empty() && lang != full { candidates.push(lang); }
+    candidates.push(String::new());
+    for suffix in &candidates {
+        let name = if suffix.is_empty() { base.clone() } else { format!("{base}_{suffix}") };
+        let internal = name.replace('.', "/");
+        let Ok(idx) = vm.resolve_class(&internal) else { continue };
+        vm.ensure_init(idx)?;
+        let r = ggava_runtime::interp::alloc_special(vm, idx);
+        // Run the bundle's default constructor (real bytecode).
+        let key = (vm.sid("<init>"), vm.sid("()V"));
+        let slot = vm.classes.get(idx).method_index.get(&key).map(|&mi| vm.classes.get(idx).methods[mi as usize]);
+        if let Some(slot) = slot {
+            interp::call_slot(vm, slot, &[Value::Ref(r)])?;
+        }
+        return Ok(Value::Ref(r));
+    }
+    Err(throw_new(
+        vm,
+        "java/util/MissingResourceException",
+        Some(&format!("Can't find bundle for base name {base}, locale {full}")),
+    ))
+}
+
+/// reflect.Array helpers backed by GGava heap arrays.
+pub(crate) fn arr_ref_new_instance(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let n = args[2].as_int().max(0) as usize;
+    let comp = match vm.heap.get(args[1].as_ref()) {
+        Some(Obj::Class(i)) => {
+            let name = vm.classes.get(*i).name.to_string();
+            if name.starts_with('[') {
+                name // already an array type descriptor
+            } else {
+                format!("L{name};")
+            }
+        }
+        _ => return Err(throw_npe(vm, None)),
+    };
+    let r = vm.alloc(Obj::RefArray { elems: vec![NULL; n], comp });
+    Ok(Value::Ref(r))
+}
+
+pub(crate) fn arr_ref_new_instance_multi(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let dims: Vec<i32> = match vm.heap.get(args[2].as_ref()) {
+        Some(Obj::IntArray(a)) => a.clone(),
+        _ => return Err(throw_npe(vm, None)),
+    };
+    if dims.is_empty() || dims[0] < 0 {
+        return Err(throw_new(vm, "java/lang/IllegalArgumentException", Some("bad array dims")));
+    }
+    // Build the component descriptor for dims.len() levels.
+    let comp = match vm.heap.get(args[1].as_ref()) {
+        Some(Obj::Class(i)) => {
+            let name = vm.classes.get(*i).name.to_string();
+            if name.starts_with('[') {
+                name
+            } else {
+                format!("L{name};")
+            }
+        }
+        _ => return Err(throw_npe(vm, None)),
+    };
+    let desc = format!("{}{}", "[".repeat(dims.len()), comp);
+    fn build(vm: &mut Vm, desc: &str, n: usize) -> Ref {
+        if desc.len() > 1 && desc.as_bytes()[1] == b'[' {
+            // Nested: each slot is a sub-array descriptor with one fewer dim.
+            let sub: String = desc[1..].to_string();
+            let elems: Vec<Ref> = (0..n).map(|_| build(vm, &sub, 0)).collect();
+            vm.alloc(Obj::RefArray { elems, comp: sub })
+        } else {
+            let elems: Vec<Ref> = vec![NULL; n];
+            let comp = desc[1..].to_string();
+            vm.alloc(Obj::RefArray { elems, comp })
+        }
+    }
+    Ok(Value::Ref(build(vm, &desc, dims[0] as usize)))
+}
+
+pub(crate) fn arr_ref_length(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let n = match vm.heap.get(args[1].as_ref()) {
+        Some(Obj::RefArray { elems, .. }) => elems.len(),
+        Some(Obj::ByteArray(a)) => a.len(),
+        Some(Obj::IntArray(a)) => a.len(),
+        Some(Obj::LongArray(a)) => a.len(),
+        Some(Obj::CharArray(a)) => a.len(),
+        Some(Obj::BoolArray(a)) => a.len(),
+        Some(Obj::ShortArray(a)) => a.len(),
+        Some(Obj::FloatArray(a)) => a.len(),
+        Some(Obj::DoubleArray(a)) => a.len(),
+        _ => 0,
+    };
+    Ok(Value::Int(n as i32))
+}
+
+pub(crate) fn arr_ref_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let idx = args[2].as_int() as usize;
+    Ok(match vm.heap.get(args[1].as_ref()) {
+        Some(Obj::RefArray { elems, .. }) => {
+            elems.get(idx).map(|&r| Value::Ref(r)).unwrap_or(Value::null())
+        }
+        Some(Obj::ByteArray(a)) => Value::Int(a.get(idx).copied().unwrap_or(0) as i32),
+        Some(Obj::IntArray(a)) => Value::Int(a.get(idx).copied().unwrap_or(0)),
+        Some(Obj::LongArray(a)) => Value::Long(a.get(idx).copied().unwrap_or(0)),
+        Some(Obj::CharArray(a)) => Value::Int(a.get(idx).copied().unwrap_or(0) as i32),
+        Some(Obj::BoolArray(a)) => Value::Int((a.get(idx).copied().unwrap_or(0)) as i32),
+        _ => Value::null(),
+    })
+}
+
+pub(crate) fn arr_ref_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let idx = args[2].as_int() as usize;
+    let v = args[3];
+    match vm.heap.get_mut(args[1].as_ref()) {
+        Some(Obj::RefArray { elems, .. }) => {
+            if idx < elems.len() {
+                elems[idx] = match v { Value::Ref(r) => r, _ => NULL };
+            }
+        }
+        Some(Obj::ByteArray(a)) => {
+            if idx < a.len() {
+                a[idx] = v.as_int() as i8;
+            }
+        }
+        Some(Obj::IntArray(a)) => {
+            if idx < a.len() {
+                a[idx] = v.as_int();
+            }
+        }
+        Some(Obj::LongArray(a)) => {
+            if idx < a.len() {
+                a[idx] = v.as_long();
+            }
+        }
+        _ => {}
+    }
+    Ok(Value::null())
+}
+
+/// UUID.randomUUID: fabricate from host entropy (sidestep the JCA
+/// provider stack entirely).
+pub(crate) fn uuid_random_uuid(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0x9E3779B97F4A7C15);
+    // xorshift-ish mix seeded by the wall clock; uniqueness beats crypto
+    // strength for the boot ladder (version 4 shape).
+    let mut x = SEQ.load(Ordering::Relaxed) ^ (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0));
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    SEQ.store(x, Ordering::Relaxed);
+    let hi = (x & !0xF000) | 0x4000; // version 4
+    let lo = (x.rotate_left(32) & !0xC000000000000000) | 0x8000000000000000; // variant
+    let uuid = format!("{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+        (hi >> 32) as u32, (hi >> 16) as u16, hi as u16,
+        (lo >> 48) as u16, lo & 0xFFFFFFFFFFFF);
+    Ok(Value::Ref(vm.jstring_utf8(&uuid)))
+}
+
+/// Reference.clear0: null the referent field.
+pub(crate) fn ref_clear0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    put_inst_field(vm, args[0].as_ref(), "referent", "Ljava/lang/Object;", Value::null());
+    Ok(Value::null())
+}
+
+/// Class.forName0(name, initialize, loader, caller): GGava resolves via
+/// its own global classpath (the loader argument is advisory only).
+pub(crate) fn cls_for_name0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let name_r = args[1].as_ref();
+    let name = if name_r != NULL { vm.str_to_string(name_r) } else { String::new() };
+    let internal = name.replace('.', "/");
+    let idx = match vm.resolve_class(&internal) {
+        Ok(i) => i,
+        Err(_) => {
+            return Err(throw_new(vm, "java/lang/ClassNotFoundException", Some(&name)));
+        }
+    };
+    if args[2].as_int() != 0 {
+        vm.ensure_init(idx)?;
+    }
+    Ok(Value::Ref(vm.class_object(idx)))
+}
+
+/// Class.getResourceAsStream(String): '/'-prefixed names are absolute,
+/// others are package-relative; null when absent.
+pub(crate) fn cls_get_resource_as_stream(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let cr = args[0].as_ref();
+    let n = args[1].as_ref();
+    let name0 = if n != NULL { vm.str_to_string(n) } else { String::new() };
+    let name = if let Some(rest) = name0.strip_prefix('/') {
+        rest.to_string()
+    } else {
+        let cls_name: String = match vm.heap.get(cr) {
+            Some(Obj::Class(idx)) => vm.classes.get(*idx).name.to_string(),
+            _ => String::new(),
+        };
+        match cls_name.rfind('/') {
+            Some(p) => format!("{}/{}", &cls_name[..p], name0),
+            None => name0,
+        }
+    };
+    match resource_bytes(vm, &name) {
+        Some(bytes) => make_bais(vm, bytes),
+        None => Ok(Value::null()),
+    }
+}
+
+/// Enumerates matching resources as a real java.util.Vector.elements()
+/// Enumeration (real anonymous Vector$1 class over a real Vector).
+pub(crate) fn cl_resource_enumeration(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let list = bcl_find_misc_resource(vm, args)?;
+    let v_idx = vm.resolve_class("java/util/Vector").map_err(|_| {
+        throw_new(vm, "java/lang/UnsupportedOperationException", Some("no Vector classfile"))
+    })?;
+    let v = ggava_runtime::interp::alloc_special(vm, v_idx);
+    vm.ensure_init(v_idx)?;
+    let vcall = |vm: &mut Vm, recv: Ref, name: &str, desc: &str, extra: &[Value]| -> Result<Value, Throw> {
+        let key = (vm.sid(name), vm.sid(desc));
+        let slot = vm
+            .classes
+            .get(v_idx)
+            .method_index
+            .get(&key)
+            .map(|&mi| vm.classes.get(v_idx).methods[mi as usize]);
+        match slot {
+            Some(s) => {
+                let mut a = Vec::with_capacity(extra.len() + 1);
+                a.push(Value::Ref(recv));
+                a.extend_from_slice(extra);
+                ggava_runtime::interp::call_slot(vm, s, &a)
+            }
+            None => Ok(Value::null()),
+        }
+    };
+    let dbg = std::env::var("GGAVA_NPE_DBG").ok().as_deref() == Some("1");
+    let r1 = vcall(vm, v, "<init>", "()V", &[]);
+    if dbg { eprintln!("[res-dbg] Vector.<init> -> {:?}", r1.as_ref().map(|_| "ok").map_err(|e| format!("{:?}", e))); }
+    let r2 = vcall(vm, v, "addAll", "(Ljava/util/Collection;)Z", &[list]);
+    if dbg { eprintln!("[res-dbg] Vector.addAll -> {:?}", r2.as_ref().map(|v| v.as_int()).map_err(|e| format!("{:?}", e))); }
+    let r3 = vcall(vm, v, "elements", "()Ljava/util/Enumeration;", &[]);
+    if dbg { eprintln!("[res-dbg] Vector.elements -> {:?}", r3.as_ref().map(|_| "ok").map_err(|e| format!("{:?}", e))); }
+    let _ = (r1?, r2?);
+    r3
+}
+
+/// Class.getResource(String): same lookup as getResourceAsStream, URL result.
+pub(crate) fn cls_get_resource(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let cr = args[0].as_ref();
+    let n = args[1].as_ref();
+    let name0 = if n != NULL { vm.str_to_string(n) } else { String::new() };
+    let name = if let Some(rest) = name0.strip_prefix('/') {
+        rest.to_string()
+    } else {
+        let cls_name: String = match vm.heap.get(cr) {
+            Some(Obj::Class(idx)) => vm.classes.get(*idx).name.to_string(),
+            _ => String::new(),
+        };
+        match cls_name.rfind('/') {
+            Some(p) => format!("{}/{}", &cls_name[..p], name0),
+            None => name0,
+        }
+    };
+    match resource_bytes(vm, &name) {
+        Some(_) => make_url(vm, &name),
+        None => Ok(Value::null()),
+    }
+}
+
+use std::sync::OnceLock;
+
+/// Method mirror -> dispatch slot registry (getMethod/invoke).
+pub(crate) type MethodSlots = std::collections::HashMap<u64, ggava_runtime::MSlot>;
+pub(crate) fn METHOD_SLOTS() -> &'static std::sync::Mutex<MethodSlots> {
+    static M: OnceLock<Mutex<MethodSlots>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// VarHandle target registry: handle ref -> (class_idx, field name).
+/// GGava VarHandles are native-backed; all access modes run through these.
+fn vh_registry() -> &'static std::sync::Mutex<std::collections::HashMap<u64, (u32, String)>> {
+    use std::sync::Mutex;
+    static VH: std::sync::OnceLock<Mutex<std::collections::HashMap<u64, (u32, String)>>> =
+        std::sync::OnceLock::new();
+    VH.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// MethodHandles$Lookup.findVarHandle(recv Class, name, type): build a
+/// native VarHandle bound to (class_idx, field).
+pub(crate) fn lookup_find_var_handle(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let cls_r = args[1].as_ref();
+    let name_r = args[2].as_ref();
+    let cls_idx = match vm.heap.get(cls_r) {
+        Some(Obj::Class(i)) => *i,
+        _ => return Ok(Value::null()),
+    };
+    let fname = if name_r != NULL { vm.str_to_string(name_r) } else { String::new() };
+    let vh_idx = rcls(vm, "java/lang/invoke/VarHandle")?;
+    let fields = default_instance(vm, vh_idx);
+    let r = vm.alloc(Obj::Instance { class: vh_idx, fields });
+    vh_registry().lock().unwrap().insert(r as u64, (cls_idx, fname));
+    Ok(Value::Ref(r))
+}
+
+fn vh_target(vm: &Vm, recv: Ref) -> Option<(u32, String)> {
+    vh_registry().lock().unwrap().get(&(recv as u64)).cloned()
+}
+
+fn vh_read(vm: &mut Vm, recv: Ref) -> Result<Value, Throw> {
+    let (idx, fname) = match vh_target(vm, recv) {
+        Some(t) => t,
+        None => return Ok(Value::null()),
+    };
+    let key = (vm.sid(&fname), vm.sid("Ljava/lang/Object;"));
+    let mut off: Option<u32> = None;
+    let mut cur = Some(idx);
+    while let Some(c) = cur {
+        let cls = vm.classes.get(c);
+        if let Some(&o) = cls.inst_idx.get(&key) {
+            off = Some(o);
+            break;
+        }
+        cur = cls.super_idx;
+    }
+    let obj = args_recv(vm)?;
+    match vm.heap.get(obj) {
+        Some(Obj::Instance { fields, .. }) => {
+            Ok(off.and_then(|o| fields.get(o as usize).cloned()).unwrap_or(Value::null()))
+        }
+        _ => Ok(Value::null()),
+    }
+}
+
+fn args_recv(vm: &mut Vm) -> Result<Ref, Throw> {
+    let f = vm.frames.last().unwrap();
+    match f.stack.last() {
+        Some(Value::Ref(r)) => Ok(*r),
+        _ => Ok(NULL),
+    }
+}
+
+pub(crate) fn vh_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let (_idx, fname) = match vh_target(vm, recv) {
+        Some(t) => t,
+        None => return Ok(Value::null()),
+    };
+    let obj = args[1].as_ref();
+    if obj == NULL {
+        return Ok(Value::null());
+    }
+    // Array-mode handle: get(T[] array, int index).
+    if fname == "[]" {
+        let idx = args[2].as_int();
+        return Ok(match vm.heap.get(obj) {
+            Some(Obj::RefArray { elems, .. }) => Value::Ref(elems.get(idx as usize).copied().unwrap_or(NULL)),
+            Some(Obj::ByteArray(a)) => Value::Int(a.get(idx as usize).copied().unwrap_or(0) as i32),
+            Some(Obj::IntArray(a)) => Value::Int(a.get(idx as usize).copied().unwrap_or(0)),
+            Some(Obj::LongArray(a)) => Value::Long(a.get(idx as usize).copied().unwrap_or(0)),
+            _ => Value::null(),
+        });
+    }
+    let key = (vm.sid(&fname), vm.sid("Ljava/lang/Object;"));
+    let mut off: Option<u32> = None;
+    let mut cur = Some(_idx);
+    while let Some(c) = cur {
+        let cls = vm.classes.get(c);
+        if let Some(&o) = cls.inst_idx.get(&key) {
+            off = Some(o);
+            break;
+        }
+        cur = cls.super_idx;
+    }
+    match vm.heap.get(obj) {
+        Some(Obj::Instance { fields, .. }) => {
+            Ok(off.and_then(|o| fields.get(o as usize).cloned()).unwrap_or(Value::null()))
+        }
+        _ => Ok(Value::null()),
+    }
+}
+
+fn vh_write(vm: &mut Vm, recv: Ref, obj: Ref, v: Value) {
+    let (idx, fname) = match vh_target(vm, recv) {
+        Some(t) => t,
+        None => return,
+    };
+    let key = (vm.sid(&fname), vm.sid("Ljava/lang/Object;"));
+    let mut off: Option<u32> = None;
+    let mut cur = Some(idx);
+    while let Some(c) = cur {
+        let cls = vm.classes.get(c);
+        if let Some(&o) = cls.inst_idx.get(&key) {
+            off = Some(o);
+            break;
+        }
+        cur = cls.super_idx;
+    }
+    if let Some(o) = off {
+        if let Some(Obj::Instance { fields, .. }) = vm.heap.get_mut(obj) {
+            if (o as usize) < fields.len() {
+                fields[o as usize] = v;
+            }
+        }
+    }
+}
+
+fn vh_array_write(vm: &mut Vm, obj: Ref, idx: i32, v: Value) {
+    match vm.heap.get_mut(obj) {
+        Some(Obj::RefArray { elems, .. }) => {
+            if (idx as usize) < elems.len() {
+                let nv = match v { Value::Ref(r) => r, _ => NULL };
+                elems[idx as usize] = nv;
+            }
+        }
+        Some(Obj::ByteArray(a)) => {
+            if (idx as usize) < a.len() {
+                a[idx as usize] = v.as_int() as i8;
+            }
+        }
+        Some(Obj::IntArray(a)) => {
+            if (idx as usize) < a.len() {
+                a[idx as usize] = v.as_int();
+            }
+        }
+        Some(Obj::LongArray(a)) => {
+            if (idx as usize) < a.len() {
+                a[idx as usize] = v.as_long();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn vh_array_read(vm: &Vm, obj: Ref, idx: i32) -> Value {
+    match vm.heap.get(obj) {
+        Some(Obj::RefArray { elems, .. }) => Value::Ref(elems.get(idx as usize).copied().unwrap_or(NULL)),
+        Some(Obj::ByteArray(a)) => Value::Int(a.get(idx as usize).copied().unwrap_or(0) as i32),
+        Some(Obj::IntArray(a)) => Value::Int(a.get(idx as usize).copied().unwrap_or(0)),
+        Some(Obj::LongArray(a)) => Value::Long(a.get(idx as usize).copied().unwrap_or(0)),
+        _ => Value::null(),
+    }
+}
+
+pub(crate) fn vh_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let is_array = vh_target(vm, recv).map(|(_, f)| f == "[]").unwrap_or(false);
+    if is_array {
+        vh_array_write(vm, args[1].as_ref(), args[2].as_int(), args[3]);
+        return Ok(Value::null());
+    }
+    vh_write(vm, recv, args[1].as_ref(), args[2]);
+    Ok(Value::null())
+}
+
+pub(crate) fn vh_get_and_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let is_array = vh_target(vm, recv).map(|(_, f)| f == "[]").unwrap_or(false);
+    if is_array {
+        let old = vh_array_read(vm, args[1].as_ref(), args[2].as_int());
+        vh_array_write(vm, args[1].as_ref(), args[2].as_int(), args[3]);
+        return Ok(old);
+    }
+    let old = vh_get(vm, args)?;
+    vh_write(vm, recv, args[1].as_ref(), args[2]);
+    Ok(old)
+}
+
+/// compareAndExchange: witness the current value, write on match.
+pub(crate) fn vh_compare_and_exchange(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let is_array = vh_target(vm, recv).map(|(_, f)| f == "[]").unwrap_or(false);
+    let old = if is_array {
+        vh_array_read(vm, args[1].as_ref(), args[2].as_int())
+    } else {
+        vh_get(vm, args)?
+    };
+    let expected = if is_array { args[3] } else { args[2] };
+    let same = match (old.as_ref(), expected.as_ref()) {
+        (NULL, NULL) => true,
+        (a, b) if a == b => true,
+        _ => false,
+    };
+    if same {
+        if is_array {
+            vh_array_write(vm, args[1].as_ref(), args[2].as_int(), args[4]);
+        } else {
+            vh_write(vm, recv, args[1].as_ref(), args[3]);
+        }
+    }
+    Ok(old)
+}
+
+pub(crate) fn vh_compare_and_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let is_array = vh_target(vm, recv).map(|(_, f)| f == "[]").unwrap_or(false);
+    let old = if is_array {
+        vh_array_read(vm, args[1].as_ref(), args[2].as_int())
+    } else {
+        vh_get(vm, args)?
+    };
+    let expected = if is_array { args[3] } else { args[2] };
+    let same = match (old.as_ref(), expected.as_ref()) {
+        (NULL, NULL) => true,
+        (a, b) if a == b => true,
+        _ => false,
+    };
+    if same {
+        if is_array {
+            vh_array_write(vm, args[1].as_ref(), args[2].as_int(), args[4]);
+        } else {
+            vh_write(vm, recv, args[1].as_ref(), args[3]);
+        }
+        Ok(Value::Int(1))
+    } else {
+        Ok(Value::Int(0))
+    }
+}
+
+/// log4j ServiceLoaderUtil.safeStream: stream the resolved service
+/// instances (ServiceLoader.iterator -> Provider.get -> Arrays.stream).
+/// The real path uses log4j's custom spliterator; the dedup it performs is
+/// a no-op outside OSGi containers.
+pub(crate) fn log4j_safe_stream(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let sl = args[2].as_ref();
+    let it_slot = lookup_virtual(vm, sl, "iterator", "()Ljava/util/Iterator;")?;
+    let it = interp::call_slot(vm, it_slot, &[Value::Ref(sl)])?.as_ref();
+    let has_slot = lookup_virtual(vm, it, "hasNext", "()Z")?;
+    let next_slot = lookup_virtual(vm, it, "next", "()Ljava/lang/Object;")?;
+    let mut elems: Vec<Ref> = Vec::new();
+    loop {
+        let more = interp::call_slot(vm, has_slot, &[Value::Ref(it)])?.as_int();
+        if more == 0 {
+            break;
+        }
+        // ServiceLoader.iterator() yields the unwrapped service instances.
+        let svc = interp::call_slot(vm, next_slot, &[Value::Ref(it)])?.as_ref();
+        if svc != NULL {
+            elems.push(svc);
+        }
+    }
+    let arr = vm.alloc(Obj::RefArray { elems, comp: "Ljava/lang/Object;".to_string() });
+    let arrays_idx = rcls(vm, "java/util/Arrays")?;
+    vm.ensure_init(arrays_idx)?;
+    let key = (vm.sid("stream"), vm.sid("([Ljava/lang/Object;)Ljava/util/stream/Stream;"));
+    let sslot = vm
+        .classes
+        .get(arrays_idx)
+        .smap
+        .get(&key)
+        .copied();
+    match sslot {
+        Some(slot) => interp::call_slot(vm, slot, &[Value::Ref(arr)]),
+        None => Err(throw_new(vm, "java/lang/UnsupportedOperationException", Some("no Arrays.stream"))),
+    }
+}
+
+/// StackStreamFactory.checkStackWalkModes: mode sanity check passes.
+pub(crate) fn stackwalk_check_modes(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(1))
+}
+
+pub(crate) fn cls_get_package_name(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let r = args[0].as_ref();
+    let raw = match vm.heap.get(r) {
+        Some(Obj::Class(idx)) => vm.classes.get(*idx).name.to_string(),
+        _ => String::new(),
+    };
+    let mut n = raw.replace('/', ".");
+    while let Some(stripped) = n.strip_prefix('[') {
+        n = stripped.to_string();
+        if let Some(inner) = n.strip_prefix('L') {
+            n = inner.trim_end_matches(';').to_string();
+        }
+    }
+    const PRIMS: [&str; 9] = ["int", "long", "double", "float", "boolean", "char", "byte", "short", "void"];
+    let pkg = if PRIMS.contains(&n.as_str()) || n.contains('.') {
+        match n.rfind('.') {
+            Some(p) => n[..p].to_string(),
+            None => "java.lang".to_string(),
+        }
+    } else {
+        String::new()
+    };
+    Ok(Value::Ref(vm.jstring_utf8(&pkg)))
+}
+
+pub(crate) fn unsafe_get_unsafe(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static UNSAFE_REF: AtomicU64 = AtomicU64::new(0);
+    let cached = UNSAFE_REF.load(Ordering::Relaxed);
+    if cached != 0 {
+        return Ok(Value::Ref(cached as u32));
+    }
+    let idx = vm.resolve_class("jdk/internal/misc/Unsafe").map_err(|_| {
+        throw_new(vm, "java/lang/UnsupportedOperationException", Some("no Unsafe classfile"))
+    })?;
+    let nfields = vm.classes.get(idx).inst_layout.len();
+    let r = vm.alloc(Obj::Instance { class: idx, fields: vec![Value::null(); nfields] });
+    UNSAFE_REF.store(r as u64, Ordering::Relaxed);
+    Ok(Value::Ref(r))
+}
+
+pub(crate) fn reflection_get_caller_class(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let n = vm.frames.len();
+    let caller_slot = if n >= 2 {
+        vm.frames[n - 2].slot
+    } else if n == 1 {
+        vm.frames[0].slot
+    } else {
+        return Err(throw_new(vm, "java/lang/InternalError", Some("no caller frame")));
+    };
+    let class_idx = caller_slot.class_idx;
+    Ok(Value::Ref(vm.class_object(class_idx)))
+}
+
+pub(crate) fn reference_refers_to0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let referent = get_field_value_local(vm, this, "referent", "Ljava/lang/Object;");
+    let eq = match (&referent, &args[1]) {
+        (Value::Ref(a), Value::Ref(b)) => a == b,
+        (Value::Ref(_), _) | (_, Value::Ref(_)) => false,
+        _ => referent == args[1],
+    };
+    Ok(Value::Int(if eq { 1 } else { 0 }))
+}
+
+pub(crate) fn cds_config_status(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(0))
+}
+
+pub(crate) fn cds_zero_long(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Long(0))
+}
+
+pub(crate) fn cds_false(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(0))
+}
+
+pub(crate) fn unsafe_base_offset(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // objectFieldOffset(Field) / staticFieldOffset(Field): the Field arg is
+    // args[0] for the (Field)J descs and args[1] behind the Unsafe receiver
+    // for instance-call sites. Resolve the built Field instance's clazz and
+    // name (see cls_get_declared_field) and reuse the (Class,String) packing.
+    let fr = if args.len() >= 2 {
+        match args[1] {
+            Value::Ref(r) => r,
+            _ => return Ok(Value::Long(16)),
+        }
+    } else {
+        match args[0] {
+            Value::Ref(r) => r,
+            _ => return Ok(Value::Long(16)),
+        }
+    };
+    let name_v = get_field_value_local(vm, fr, "name", "Ljava/lang/String;");
+    let cname_v = get_field_value_local(vm, fr, "clazz", "Ljava/lang/Class;");
+    let fname = match &name_v {
+        Value::Ref(r) => match vm.heap.get(*r) {
+            Some(Obj::Str(_)) => vm.str_to_string(*r),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    };
+    if fname.is_empty() {
+        return Ok(Value::Long(16));
+    }
+    if let Value::Ref(cr) = cname_v {
+        return Ok(Value::Long(field_offset_for(vm, cr, &fname)));
+    }
+    Ok(Value::Long(16))
+}
+
+// ---- Unsafe offset registry ------------------------------------------------
+// objectFieldOffset(Class, name) assigns a stable fake offset per
+// (class, field) and records the real field descriptor, so the volatile /
+// CAS family can access the field by name at runtime. Offsets are opaque to
+// callers, exactly like real Unsafe offsets are opaque to Java code.
+use std::collections::HashMap as OffsetHashMap;
+use std::sync::{Mutex as OffsetMutex, OnceLock as OffsetOnceLock};
+
+/// Unsafe field-offset registry keyed by (receiver class, offset) —
+/// HotSpot offsets collide across classes (every class's first field is
+/// at 0x10), so a global offset key would let one registration clobber
+/// another's and hand the wrong field/desc to read sites.
+type OffsetTable = OffsetHashMap<(String, i64), (String, String, String)>;
+fn unsafe_offsets() -> &'static OffsetMutex<(OffsetTable, i64)> {
+    static REG: OffsetOnceLock<OffsetMutex<(OffsetTable, i64)>> = OffsetOnceLock::new();
+    REG.get_or_init(|| OffsetMutex::new((OffsetHashMap::new(), 0x1000)))
+}
+
+fn unsafe_field_offset_named(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // Instance method: args[0] is the Unsafe receiver; the Class and the
+    // field-name String follow (either order across call sites).
+    let mut class_ref = None;
+    let mut fname = String::new();
+    for a in args.iter().take(3) {
+        let r = a.as_ref();
+        match vm.heap.get(r) {
+            Some(Obj::Class(_)) if class_ref.is_none() => class_ref = Some(r),
+            Some(Obj::Str(_)) => fname = vm.str_to_string(r),
+            _ => {}
+        }
+    }
+    let class_ref = match class_ref {
+        Some(r) => r,
+        None => return Ok(Value::Long(16)),
+    };
+    if fname.is_empty() {
+        // Unresolvable call site: keep the legacy constant offset behavior.
+        return Ok(Value::Long(16));
+    }
+    Ok(Value::Long(field_offset_for(vm, class_ref, &fname)))
+}
+
+/// Shared (Class, name) -> packed offset computation + registration, used
+/// by the (Class,String) variant and by objectFieldOffset(Field) after
+/// resolving the Field instance's clazz/name. JOML's MemUtilUnsafe clinit
+/// verifies Matrix4f element offsets 4 bytes apart THROUGH Field objects,
+/// so a constant here would fail the whole JOML install.
+fn field_offset_for(vm: &mut Vm, class_ref: ggava_runtime::Ref, fname: &str) -> i64 {
+    let want = vm.sid(fname);
+    let (cname, fdesc) = match vm.heap.get(class_ref) {
+        Some(Obj::Class(idx)) => {
+            let c = vm.classes.get(*idx);
+            let desc = c
+                .inst_layout
+                .iter()
+                .find(|(n, _, _)| *n == want)
+                .map(|(_, _, d)| d.clone())
+                .unwrap_or_else(|| "I".to_string());
+            (c.name.to_string(), desc)
+        }
+        _ => ("unknown".to_string(), "I".to_string()),
+    };
+    let mut reg = unsafe_offsets().lock().unwrap();
+    // HotSpot-like field packing: header 0x10, declaration order, 8 bytes
+    // for J/D and 4 for everything else. Keeps primitive-only classes
+    // contiguous — JOML's MemUtilUnsafe clinit VERIFIES that Matrix4f/
+    // Vector3f float fields are 4 bytes apart and refuses to install
+    // otherwise. Keyed per class, so cross-class offsets may collide.
+    let mut off: i64 = 16;
+    if let Some(Obj::Class(idx)) = vm.heap.get(class_ref) {
+        let lay = vm.classes.get(*idx).inst_layout.clone();
+        for (n, _, d) in lay.iter() {
+            if *n == want {
+                break;
+            }
+            off += if d == "J" || d == "D" { 8 } else { 4 };
+        }
+    }
+    reg.0.entry((cname.clone(), off)).or_insert((cname.clone(), fname.to_string(), fdesc.clone()));
+    off
+}
+
+fn receiver_class_name(vm: &Vm, o: ggava_runtime::Ref) -> String {
+    match vm.heap.get(o) {
+        Some(Obj::Class(idx)) => vm.classes.get(*idx).name.to_string(),
+        Some(Obj::Instance { class, .. }) => vm.classes.get(*class).name.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn unsafe_offset_field(vm: &mut Vm, o: ggava_runtime::Ref, off: i64) -> Option<(String, String, String)> {
+    // Offsets are registered under the class PASSED to objectFieldOffset —
+    // usually the DECLARING class (AQL for `state`) — while the receiver is
+    // a subclass (RWL$Sync). Walk the receiver's class chain, nearest first,
+    // so unsafe ops resolve to the real instance field exactly like the
+    // interpreter's own getfield/putfield do; without the walk the CAS
+    // family diverges from direct field reads (the JDK25 RWL unlock loop).
+    // A walk hit only resolves to the REAL field when the receiver's own
+    // layout actually declares it; otherwise — e.g. reflection Field
+    // objects whose metadata lives in the side store — keep the side table.
+    let recv_layout: Option<Vec<(u32, u32, String)>> = match vm.heap.get(o) {
+        Some(Obj::Instance { class, .. }) => Some(vm.classes.get(*class).inst_layout.clone()),
+        _ => None,
+    };
+    let mut names: Vec<String> = Vec::new();
+    match vm.heap.get(o) {
+        Some(Obj::Class(idx)) => names.push(vm.classes.get(*idx).name.to_string()),
+        Some(Obj::Instance { class, .. }) => {
+            let mut cur = Some(*class);
+            while let Some(ci) = cur {
+                names.push(vm.classes.get(ci).name.to_string());
+                cur = vm.classes.get(ci).super_idx;
+            }
+        }
+        _ => {}
+    }
+    let reg = unsafe_offsets().lock().unwrap();
+    for name in &names {
+        if let Some((_, f, _)) = reg.0.get(&(name.clone(), off)) {
+            if let Some(layout) = &recv_layout {
+                let want = vm.sid(f.as_str());
+                if layout.iter().any(|(n, _, _)| *n == want) {
+                    return reg.0.get(&(name.clone(), off)).cloned();
+                }
+                return None;
+            }
+            return reg.0.get(&(name.clone(), off)).cloned();
+        }
+    }
+    None
+}
+
+/// Side store for Unsafe offsets that were never registered through
+/// objectFieldOffset (e.g. ForkJoinPool POOLIDS_BASE holders): keyed by
+/// (receiver ref, offset). Semantics match the field usage sites.
+pub(crate) fn unsafe_side() -> &'static std::sync::Mutex<std::collections::HashMap<(u64, i64), Value>> {
+    static M: OnceLock<Mutex<std::collections::HashMap<(u64, i64), Value>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// JVM zero-field semantics for LONG unsafe ops: an unregistered offset
+/// or an Int-typed fallback reads as 0, never panics (HotSpot zero-fills).
+fn long_soft(v: &Value) -> i64 {
+    match v {
+        Value::Long(l) => *l,
+        Value::Int(i) => *i as i64,
+        Value::Vacant => 0,
+        _ => 0,
+    }
+}
+
+fn uside_dbg(vm: &mut Vm, o: ggava_runtime::Ref, off: i64, val: Option<&Value>) {
+    if std::env::var("GGAVA_USIDE_DBG").ok().as_deref() != Some("1") {
+        return;
+    }
+    let cls = match vm.heap.get(o) {
+        Some(Obj::Instance { class, .. }) => vm.classes.get(*class).name.to_string(),
+        Some(Obj::Class(i)) => format!("<class {}>", vm.classes.get(*i).name),
+        Some(_) => "<other>".to_string(),
+        None => "<null>".into(),
+    };
+    let chain: Vec<String> = vm.frames.iter().rev().take(4).map(|f| format!("{}::{}", vm.classes.get(f.slot.class_idx).name, vm.name_int(f.slot.name_id))).collect();
+    eprintln!("[uside] off={} cls={} val={:?} chain={:?}", off, cls, val, chain);
+}
+
+/// Unsafe array-element addressing: HotSpot array ops address raw bytes at
+/// base offset 16 with the element scale, and NIO buffers point `address` at
+/// exactly that base. Decode (receiver array, byte offset) into element
+/// access; multi-byte values on byte[] split into native (LE) bytes exactly
+/// like Unsafe.putIntUnaligned does after the caller's byte-swap.
+/// `sz` is the width of the calling native (getByte=1, getShort/getChar=2,
+/// getInt/getFloat=4, getLong/getDouble=8).
+fn arr_index(off: i64, scale: usize) -> Option<usize> {
+    const BASE: usize = 16;
+    let off = off as usize;
+    if off < BASE || (off - BASE) % scale != 0 {
+        return None;
+    }
+    Some((off - BASE) / scale)
+}
+
+fn unsafe_array_get(vm: &Vm, o: ggava_runtime::Ref, off: i64, sz: usize) -> Option<Value> {
+    match vm.heap.get(o) {
+        Some(Obj::ByteArray(a)) => {
+            let i = off as usize - 16;
+            if i + sz > a.len() {
+                return None;
+            }
+            let mut v = 0u64;
+            for k in 0..sz {
+                v |= (a[i + k] as u8 as u64) << (8 * k);
+            }
+            Some(match sz {
+                1 => Value::Int(v as i8 as i32),
+                2 => Value::Int(v as i16 as i32),
+                4 => Value::Int(v as i32),
+                _ => Value::Long(v as i64),
+            })
+        }
+        Some(Obj::ShortArray(a)) => {
+            let i = arr_index(off, 2)?;
+            a.get(i).map(|s| Value::Int(*s as i32))
+        }
+        Some(Obj::CharArray(a)) => {
+            let i = arr_index(off, 2)?;
+            a.get(i).map(|c| Value::Int(*c as i32))
+        }
+        Some(Obj::IntArray(a)) => {
+            let i = arr_index(off, 4)?;
+            a.get(i).map(|v| Value::Int(*v))
+        }
+        Some(Obj::FloatArray(a)) => {
+            let i = arr_index(off, 4)?;
+            a.get(i).map(|f| Value::Float(*f))
+        }
+        Some(Obj::LongArray(a)) => {
+            let i = arr_index(off, 8)?;
+            a.get(i).map(|v| Value::Long(*v))
+        }
+        Some(Obj::DoubleArray(a)) => {
+            let i = arr_index(off, 8)?;
+            a.get(i).map(|d| Value::Double(*d))
+        }
+        _ => None,
+    }
+}
+
+/// Write one Unsafe value into a primitive array receiver at byte offset
+/// `off`. Returns true when the receiver was a covered array (handled, even
+/// if out of range — HotSpot raw out-of-bounds writes are UB, never errors).
+fn unsafe_array_put(vm: &mut Vm, o: ggava_runtime::Ref, off: i64, v: &Value, sz: usize) -> bool {
+    let covered = matches!(
+        vm.heap.get(o),
+        Some(Obj::ByteArray(_)) | Some(Obj::ShortArray(_)) | Some(Obj::CharArray(_))
+            | Some(Obj::IntArray(_)) | Some(Obj::FloatArray(_)) | Some(Obj::LongArray(_))
+            | Some(Obj::DoubleArray(_))
+    );
+    if !covered {
+        return false;
+    }
+    match vm.heap.get_mut(o) {
+        Some(Obj::ByteArray(a)) => {
+            let i = off as usize - 16;
+            if i + sz <= a.len() {
+                let mut raw = [0u8; 8];
+                match v {
+                    Value::Int(x) => raw[..sz].copy_from_slice(&(*x as u32).to_le_bytes()[..sz]),
+                    Value::Long(x) => raw[..sz].copy_from_slice(&(*x as u64).to_le_bytes()[..sz]),
+                    Value::Float(x) => raw[..sz].copy_from_slice(&x.to_le_bytes()[..sz]),
+                    Value::Double(x) => raw[..sz].copy_from_slice(&x.to_le_bytes()[..sz]),
+                    _ => {}
+                }
+                for k in 0..sz {
+                    a[i + k] = raw[k] as i8;
+                }
+            }
+        }
+        Some(Obj::ShortArray(a)) => {
+            if let Some(i) = arr_index(off, 2) {
+                if i < a.len() {
+                    a[i] = v.as_int() as i16;
+                }
+            }
+        }
+        Some(Obj::CharArray(a)) => {
+            if let Some(i) = arr_index(off, 2) {
+                if i < a.len() {
+                    a[i] = v.as_int() as u16;
+                }
+            }
+        }
+        Some(Obj::IntArray(a)) => {
+            if let Some(i) = arr_index(off, 4) {
+                if i < a.len() {
+                    a[i] = v.as_int();
+                }
+            }
+        }
+        Some(Obj::FloatArray(a)) => {
+            if let Some(i) = arr_index(off, 4) {
+                if i < a.len() {
+                    a[i] = v.as_float();
+                }
+            }
+        }
+        Some(Obj::LongArray(a)) => {
+            if let Some(i) = arr_index(off, 8) {
+                if i < a.len() {
+                    a[i] = v.as_long();
+                }
+            }
+        }
+        Some(Obj::DoubleArray(a)) => {
+            if let Some(i) = arr_index(off, 8) {
+                if i < a.len() {
+                    a[i] = v.as_double();
+                }
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
+fn unsafe_get_field(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    unsafe_get_field_sz(vm, args, 4)
+}
+
+fn unsafe_get_field_sz(vm: &mut Vm, args: &[Value], sz: usize) -> Result<Value, Throw> {
+    let o = args[1].as_ref();
+    let off = args[2].as_long();
+    match unsafe_offset_field(vm, o, off) {
+        Some((_, f, d)) => Ok(get_field_value_local(vm, o, &f, &d)),
+        None => {
+            // Primitive-array receivers: Unsafe array ops address raw bytes
+            // at base 16 with the element scale (NIO buffers point `address`
+            // at that base); the field registry never covers them.
+            if let Some(v) = unsafe_array_get(vm, o, off, sz) {
+                return Ok(v);
+            }
+            let hit = unsafe_side().lock().unwrap().get(&(o as u64, off)).cloned();
+            uside_dbg(vm, o, off, hit.as_ref());
+            match hit {
+                Some(v) => Ok(v),
+                None => Ok(Value::Int(0)),
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn unsafe_get_field_strict(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let o = args[1].as_ref();
+    let off = args[2].as_long();
+    match unsafe_offset_field(vm, o, off) {
+        Some((_, f, d)) => Ok(get_field_value_local(vm, o, &f, &d)),
+        None => {
+            if std::env::var("GGAVA_NPE_DBG").ok().as_deref() == Some("1") {
+                let frames: Vec<String> = vm.frames.iter().rev().take(6).map(|f| format!("{}::{}", vm.classes.get(f.slot.class_idx).name, vm.name_int(f.slot.name_id))).collect();
+                eprintln!("[uoff] unknown offset {off:#x} chain={:?}", frames);
+            }
+            Err(throw_new(
+                vm,
+                "java/lang/UnsupportedOperationException",
+                Some(&format!("Unsafe volatile access at unknown offset {off:#x}")),
+            ))
+        }
+    }
+}
+
+fn unsafe_put_field(vm: &mut Vm, args: &[Value], v: Value) -> Result<Value, Throw> {
+    unsafe_put_field_sz(vm, args, v, 4)
+}
+
+fn unsafe_put_field_sz(vm: &mut Vm, args: &[Value], v: Value, sz: usize) -> Result<Value, Throw> {
+    let o = args[1].as_ref();
+    let off = args[2].as_long();
+    match unsafe_offset_field(vm, o, off) {
+        Some((_, f, d)) => {
+            set_inst_field(vm, o, &f, &d, v);
+            Ok(Value::Int(0))
+        }
+        None => {
+            if unsafe_array_put(vm, o, off, &v, sz) {
+                return Ok(Value::Int(0));
+            }
+            uside_dbg(vm, o, off, Some(&v));
+            unsafe_side().lock().unwrap().insert((o as u64, off), v);
+            Ok(Value::Int(0))
+        }
+    }
+}
+
+pub(crate) fn unsafe_get_int_volatile(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(unsafe_get_field(vm, a)?.as_int()))
+}
+pub(crate) fn unsafe_put_int_volatile(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let v = Value::Int(a[3].as_int());
+    unsafe_put_field(vm, a, v)
+}
+pub(crate) fn unsafe_get_float_volatile(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    // Soft like long_soft: unregistered/vacant slots read as 0.0 (HotSpot
+    // zero-fill semantics); Int-typed fallbacks convert.
+    let v = unsafe_get_field(vm, a)?;
+    Ok(Value::Float(match v {
+        Value::Float(f) => f,
+        Value::Int(i) => i as f32,
+        Value::Long(l) => l as f32,
+        _ => 0.0,
+    }))
+}
+pub(crate) fn unsafe_put_float_volatile(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    unsafe_put_field(vm, a, Value::Float(a[3].as_float()))
+}
+pub(crate) fn unsafe_get_double_volatile(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let v = unsafe_get_field(vm, a)?;
+    Ok(Value::Double(match v {
+        Value::Double(d) => d,
+        Value::Float(f) => f as f64,
+        Value::Int(i) => i as f64,
+        Value::Long(l) => l as f64,
+        _ => 0.0,
+    }))
+}
+pub(crate) fn unsafe_put_double_volatile(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    unsafe_put_field_sz(vm, a, Value::Double(a[3].as_double()), 8)
+}
+pub(crate) fn unsafe_get_long_volatile(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Long(long_soft(&unsafe_get_field_sz(vm, a, 8)?)))
+}
+pub(crate) fn unsafe_put_long_volatile(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let v = Value::Long(a[3].as_long());
+    unsafe_put_field_sz(vm, a, v, 8)
+}
+
+/// Byte/short/char Unsafe family: NIO's Bits and the unchecked ASCII decode
+/// path address backing arrays through these.
+pub(crate) fn unsafe_get_byte(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    unsafe_get_field_sz(vm, a, 1)
+}
+pub(crate) fn unsafe_put_byte(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    unsafe_put_field_sz(vm, a, Value::Int(a[3].as_int()), 1)
+}
+pub(crate) fn unsafe_get_short(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    unsafe_get_field_sz(vm, a, 2)
+}
+pub(crate) fn unsafe_put_short(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    unsafe_put_field_sz(vm, a, Value::Int(a[3].as_int()), 2)
+}
+pub(crate) fn unsafe_get_obj_volatile(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    unsafe_get_field(vm, a)
+}
+pub(crate) fn unsafe_put_obj_volatile(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let v = a[3].clone();
+    unsafe_put_field(vm, a, v)
+}
+pub(crate) fn unsafe_get_and_add_int(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let old = unsafe_get_field(vm, a)?.as_int();
+    unsafe_put_field(vm, a, Value::Int(old + a[3].as_int()))?;
+    Ok(Value::Int(old))
+}
+pub(crate) fn unsafe_get_and_set_int(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let old = unsafe_get_field(vm, a)?.as_int();
+    unsafe_put_field(vm, a, Value::Int(a[3].as_int()))?;
+    Ok(Value::Int(old))
+}
+pub(crate) fn unsafe_get_and_add_long(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let old = long_soft(&unsafe_get_field(vm, a)?);
+    unsafe_put_field(vm, a, Value::Long(old + a[3].as_long()))?;
+    Ok(Value::Long(old))
+}
+pub(crate) fn unsafe_get_and_set_long(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let old = long_soft(&unsafe_get_field(vm, a)?);
+    unsafe_put_field(vm, a, Value::Long(a[3].as_long()))?;
+    Ok(Value::Long(old))
+}
+pub(crate) fn unsafe_cas_int(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let cur = unsafe_get_field(vm, a)?.as_int();
+    if cur == a[3].as_int() {
+        unsafe_put_field(vm, a, Value::Int(a[4].as_int()))?;
+        Ok(Value::Int(1))
+    } else {
+        Ok(Value::Int(0))
+    }
+}
+pub(crate) fn unsafe_cas_x_int(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let cur = unsafe_get_field(vm, a)?.as_int();
+    if cur == a[3].as_int() {
+        unsafe_put_field(vm, a, Value::Int(a[4].as_int()))?;
+    }
+    Ok(Value::Int(cur))
+}
+pub(crate) fn unsafe_cas_long(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let cur = long_soft(&unsafe_get_field(vm, a)?);
+    if std::env::var("GGAVA_NPE_DBG").ok().as_deref() == Some("1") {
+        let rn = receiver_class_name(vm, a[1].as_ref());
+        eprintln!("[cas-long] recv={} off={:#x} cur={} exp={} upd={} a3={:?} a4={:?}", rn, a[2].as_long(), cur, a[3].as_long(), a[4].as_long(), a[3], a[4]);
+    }
+    if cur == a[3].as_long() {
+        unsafe_put_field(vm, a, Value::Long(a[4].as_long()))?;
+        Ok(Value::Int(1))
+    } else {
+        Ok(Value::Int(0))
+    }
+}
+pub(crate) fn unsafe_cas_x_long(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let cur = long_soft(&unsafe_get_field(vm, a)?);
+    if cur == a[3].as_long() {
+        unsafe_put_field(vm, a, Value::Long(a[4].as_long()))?;
+    }
+    Ok(Value::Long(cur))
+}
+pub(crate) fn unsafe_cas_obj(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let cur = unsafe_get_field(vm, a)?;
+    let eq = match (&cur, &a[3]) {
+        (Value::Ref(c), Value::Ref(e)) => *c == *e,
+        (Value::Ref(_), _) | (_, Value::Ref(_)) => false,
+        _ => cur == a[3],
+    };
+    if eq {
+        unsafe_put_field(vm, a, a[4].clone())?;
+        Ok(Value::Int(1))
+    } else {
+        Ok(Value::Int(0))
+    }
+}
+pub(crate) fn unsafe_cas_x_obj(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let cur = unsafe_get_field(vm, a)?;
+    let eq = match (&cur, &a[3]) {
+        (Value::Ref(c), Value::Ref(e)) => *c == *e,
+        (Value::Ref(_), _) | (_, Value::Ref(_)) => false,
+        _ => cur == a[3],
+    };
+    if eq {
+        unsafe_put_field(vm, a, a[4].clone())?;
+    }
+    Ok(cur)
+}
+
+pub(crate) fn unsafe_scale(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Long(1))
+}
+
+pub(crate) fn unsafe_scale_i(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(1))
+}
+
+pub(crate) fn vm_str_const(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Ref(vm.jstring_utf8("low")))
+}
+
+fn static_prop_value(key: &str) -> &'static str {
+    match key {
+        "file.encoding" | "sun.jnu.encoding" | "native.encoding" | "native.err"
+        | "sun.stdout.encoding" | "sun.stderr.encoding" | "stdin.encoding"
+        | "sun.io.unicode.encoding" | "jdk.lang.NativeCharEncoding" => "UTF-8",
+        "java.home" => "/home/z/my-project/tools/jdk-25.0.5.1+2",
+        "java.io.tmpdir" => "/tmp",
+        "user.home" => "/home/z",
+        "user.dir" => "/home/z/my-project/GGava",
+        "user.name" => "ggava",
+        "os.name" => "Linux",
+        "file.separator" => "/",
+        "path.separator" => ":",
+        "line.separator" => "\n",
+        "os.arch" => "amd64",
+        "os.version" => "generic",
+        _ => "",
+    }
+}
+
+pub(crate) fn static_prop_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let key = vm.str_to_string(args[2].as_ref());
+    let v = static_prop_value(&key);
+    if v.is_empty() {
+        Ok(Value::null())
+    } else {
+        Ok(Value::Ref(vm.jstring_utf8(v)))
+    }
+}
+
+/// VM.getSavedProperty: snapshot synthesized from the static property table.
+/// The boot class-path append entry is "" on a standard no-CDS run.
+pub(crate) fn vm_get_saved_property(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let key = vm.str_to_string(args[1].as_ref());
+    let v = match key.as_str() {
+        "jdk.boot.class.path.append" | "sun.boot.class.path" => "",
+        k => static_prop_value(k),
+    };
+    if v.is_empty() {
+        Ok(Value::null())
+    } else {
+        Ok(Value::Ref(vm.jstring_utf8(v)))
+    }
+}
+
+pub(crate) fn static_prop_get_def(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let r = static_prop_get(vm, args)?;
+    if r.as_ref() == NULL {
+        return Ok(args[3]);
+    }
+    Ok(r)
+}
+
+// ==================== misc (VM/Preconditions/MethodHandle) ====================
+
+pub(crate) fn vm_nano_adjust(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let _ = args;
+    Ok(Value::Long(vm.start_time.elapsed().as_nanos() as i64))
+}
+
+pub(crate) fn mh_unreachable(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Err(throw_new(vm, "java/lang/InternalError", Some("MethodHandle.invoke escaped interception")))
+}
+
+pub(crate) fn precond_check_index(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let i = args[1].as_int();
+    let len = args[2].as_int();
+    if i < 0 || i >= len {
+        return Err(throw_aioobe(vm, i as usize, len as usize));
+    }
+    Ok(Value::Int(i))
+}
+
+// ==================== ArrayList ====================
+
+fn al_elems(vm: &Vm, this: Ref) -> Vec<Ref> {
+    match vm.heap.get(this) {
+        Some(Obj::ArrayList { elems }) => elems.clone(),
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn al_init(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::null())
+}
+
+pub(crate) fn al_init_coll(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let coll = args[1].as_ref();
+    if coll != NULL {
+        let slot = lookup_virtual(vm, coll, "toArray", "()[Ljava/lang/Object;")?;
+        let arr = interp::call_slot(vm, slot, &[Value::Ref(coll)])?.as_ref();
+        let elems = match vm.heap.get(arr) {
+            Some(Obj::RefArray { elems, .. }) => elems.clone(),
+            _ => Vec::new(),
+        };
+        if let Some(Obj::ArrayList { elems: e }) = vm.heap.get_mut(this) {
+            *e = elems;
+        }
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn al_add_all(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let coll = args[1].as_ref();
+    let slot = lookup_virtual(vm, coll, "toArray", "()[Ljava/lang/Object;")?;
+    let arr = interp::call_slot(vm, slot, &[Value::Ref(coll)])?.as_ref();
+    let elems = match vm.heap.get(arr) {
+        Some(Obj::RefArray { elems, .. }) => elems.clone(),
+        _ => return Ok(Value::Int(0)),
+    };
+    let n = elems.len() as i32;
+    if let Some(Obj::ArrayList { elems: e }) = vm.heap.get_mut(this) {
+        e.extend(elems);
+    }
+    Ok(Value::Int((n > 0) as i32))
+}
+
+pub(crate) fn al_add_all_at(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let idx = args[1].as_int() as usize;
+    let coll = args[2].as_ref();
+    let slot = lookup_virtual(vm, coll, "toArray", "()[Ljava/lang/Object;")?;
+    let arr = interp::call_slot(vm, slot, &[Value::Ref(coll)])?.as_ref();
+    let elems = match vm.heap.get(arr) {
+        Some(Obj::RefArray { elems, .. }) => elems.clone(),
+        _ => Vec::new(),
+    };
+    let n = elems.len() as i32;
+    if let Some(Obj::ArrayList { elems: e }) = vm.heap.get_mut(this) {
+        for (k, el) in elems.into_iter().enumerate() {
+            e.insert(idx + k, el);
+        }
+    }
+    Ok(Value::Int((n > 0) as i32))
+}
+
+pub(crate) fn al_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let idx = args[1].as_int() as usize;
+    let v = args[2].as_ref();
+    let old = match vm.heap.get(this) {
+        Some(Obj::ArrayList { elems }) => {
+            if idx >= elems.len() {
+                return Err(throw_aioobe(vm, idx, elems.len()));
+            }
+            elems[idx]
+        }
+        _ => return Err(throw_aioobe(vm, idx, 0)),
+    };
+    if let Some(Obj::ArrayList { elems }) = vm.heap.get_mut(this) {
+        elems[idx] = v;
+    }
+    Ok(Value::Ref(old))
+}
+
+pub(crate) fn al_remove_at(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let idx = args[1].as_int() as usize;
+    let old = match vm.heap.get(this) {
+        Some(Obj::ArrayList { elems }) => {
+            if idx >= elems.len() {
+                return Err(throw_aioobe(vm, idx, elems.len()));
+            }
+            elems[idx]
+        }
+        _ => return Err(throw_aioobe(vm, idx, 0)),
+    };
+    if let Some(Obj::ArrayList { elems }) = vm.heap.get_mut(this) {
+        elems.remove(idx);
+    }
+    Ok(Value::Ref(old))
+}
+
+pub(crate) fn al_remove_obj(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let target = args[1].as_ref();
+    let elems = al_elems(vm, this);
+    for (i, e) in elems.iter().enumerate() {
+        let eq = if target == NULL && *e == NULL {
+            true
+        } else if target != NULL && *e != NULL {
+            call_equals(vm, target, *e)?
+        } else {
+            false
+        };
+        if eq {
+            if let Some(Obj::ArrayList { elems }) = vm.heap.get_mut(this) {
+                elems.remove(i);
+            }
+            return Ok(Value::Int(1));
+        }
+    }
+    Ok(Value::Int(0))
+}
+
+pub(crate) fn al_is_empty(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let n = match vm.heap.get(args[0].as_ref()) {
+        Some(Obj::ArrayList { elems }) => elems.len(),
+        _ => 0,
+    };
+    Ok(Value::Int((n == 0) as i32))
+}
+
+pub(crate) fn al_clear(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    if let Some(Obj::ArrayList { elems }) = vm.heap.get_mut(args[0].as_ref()) {
+        elems.clear();
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn al_contains(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let target = args[1].as_ref();
+    for e in al_elems(vm, this) {
+        let eq = if target == NULL && e == NULL {
+            true
+        } else if target != NULL && e != NULL {
+            call_equals(vm, target, e)?
+        } else {
+            false
+        };
+        if eq {
+            return Ok(Value::Int(1));
+        }
+    }
+    Ok(Value::Int(0))
+}
+
+pub(crate) fn al_index_of(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let target = args[1].as_ref();
+    for (i, e) in al_elems(vm, this).into_iter().enumerate() {
+        let eq = if target == NULL && e == NULL {
+            true
+        } else if target != NULL && e != NULL {
+            call_equals(vm, target, e)?
+        } else {
+            false
+        };
+        if eq {
+            return Ok(Value::Int(i as i32));
+        }
+    }
+    Ok(Value::Int(-1))
+}
+
+pub(crate) fn al_iterator(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let itr_idx = rcls(vm, "java/util/ArrayList$Itr")?;
+    let fields = default_instance(vm, itr_idx);
+    let r = vm.alloc(Obj::ListItr { list: this, next: 0 });
+    // keep the real instance fields consistent (cursor/lastRet)
+    let _ = fields;
+    Ok(Value::Ref(r))
+}
+
+pub(crate) fn al_to_array(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let elems = al_elems(vm, args[0].as_ref());
+    Ok(Value::Ref(vm.alloc(Obj::RefArray { elems, comp: "Ljava/lang/Object;".to_string() })))
+}
+
+pub(crate) fn al_sort(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let cmp = args[1].as_ref();
+    let mut elems = al_elems(vm, this);
+    let n = elems.len();
+    // merge sort with vm-backed comparator (same as Arrays.sort(Object[]))
+    let mut buf = elems.clone();
+    let cmp_pair = |vm: &mut Vm, a: Ref, b: Ref| -> Result<i32, Throw> {
+        if a == b {
+            return Ok(0);
+        }
+        if cmp == NULL {
+            let slot = lookup_virtual(vm, a, "compareTo", "(Ljava/lang/Object;)I")?;
+            let v = interp::call_slot(vm, slot, &[Value::Ref(a), Value::Ref(b), Value::null()])?;
+            return Ok(v.as_int());
+        }
+        let v = interp::call_virtual_general(vm, cmp, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I",
+            &[Value::Ref(cmp), Value::Ref(a), Value::Ref(b)])?;
+        Ok(v.as_int())
+    };
+    let mut width = 1usize;
+    let mut src = elems;
+    let mut dst = buf;
+    while width < n {
+        let mut i = 0usize;
+        while i < n {
+            let mid = (i + width).min(n);
+            let hi = (i + 2 * width).min(n);
+            let (mut a, mut b) = (i, mid);
+            let mut k = i;
+            while a < mid && b < hi {
+                if cmp_pair(vm, src[b], src[a])? < 0 {
+                    dst[k] = src[b];
+                    b += 1;
+                } else {
+                    dst[k] = src[a];
+                    a += 1;
+                }
+                k += 1;
+            }
+            while a < mid {
+                dst[k] = src[a];
+                a += 1;
+                k += 1;
+            }
+            while b < hi {
+                dst[k] = src[b];
+                b += 1;
+                k += 1;
+            }
+            i += 2 * width;
+        }
+        std::mem::swap(&mut src, &mut dst);
+        width *= 2;
+    }
+    if let Some(Obj::ArrayList { elems: e }) = vm.heap.get_mut(this) {
+        *e = src;
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn al_for_each(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let consumer = args[1].as_ref();
+    let elems = al_elems(vm, this);
+    for e in elems {
+        interp::call_virtual_general(vm, consumer, "accept", "(Ljava/lang/Object;)V",
+            &[Value::Ref(consumer), Value::Ref(e)])?;
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn al_remove_if(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let pred = args[1].as_ref();
+    let elems = al_elems(vm, this);
+    let mut removed = false;
+    let mut keep = Vec::with_capacity(elems.len());
+    for e in elems {
+        let v = interp::call_virtual_general(vm, pred, "test", "(Ljava/lang/Object;)Z",
+            &[Value::Ref(pred), Value::Ref(e)])?;
+        if v.as_int() != 0 {
+            removed = true;
+        } else {
+            keep.push(e);
+        }
+    }
+    if removed {
+        if let Some(Obj::ArrayList { elems: e }) = vm.heap.get_mut(this) {
+            *e = keep;
+        }
+    }
+    Ok(Value::Int(removed as i32))
+}
+
+pub(crate) fn al_get_last(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let elems = al_elems(vm, args[0].as_ref());
+    match elems.last() {
+        Some(&e) => Ok(Value::Ref(e)),
+        None => Err(throw_new(vm, "java/util/NoSuchElementException", None)),
+    }
+}
+pub(crate) fn al_get_first(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let elems = al_elems(vm, args[0].as_ref());
+    match elems.first() {
+        Some(&e) => Ok(Value::Ref(e)),
+        None => Err(throw_new(vm, "java/util/NoSuchElementException", None)),
+    }
+}
+pub(crate) fn al_remove_first(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let v = al_get_first(vm, args)?;
+    if let Some(Obj::ArrayList { elems }) = vm.heap.get_mut(args[0].as_ref()) {
+        elems.remove(0);
+    }
+    Ok(v)
+}
+pub(crate) fn al_remove_last(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let v = al_get_last(vm, args)?;
+    if let Some(Obj::ArrayList { elems }) = vm.heap.get_mut(args[0].as_ref()) {
+        elems.pop();
+    }
+    Ok(v)
+}
+
+// ---------- ArrayList$Itr ----------
+
+pub(crate) fn itr_has_next(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let n = match vm.heap.get(this) {
+        Some(Obj::ListItr { list, next }) => match vm.heap.get(*list) {
+            Some(Obj::ArrayList { elems }) => elems.len() > *next,
+            _ => false,
+        },
+        _ => return Ok(Value::Int(0)),
+    };
+    Ok(Value::Int(n as i32))
+}
+
+pub(crate) fn itr_next(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let (list, next) = match vm.heap.get(this) {
+        Some(Obj::ListItr { list, next }) => (*list, *next),
+        _ => return Ok(Value::null()),
+    };
+    let len = match vm.heap.get(list) {
+        Some(Obj::ArrayList { elems }) => elems.len(),
+        _ => 0,
+    };
+    if next >= len {
+        return Err(throw_new(vm, "java/util/NoSuchElementException", None));
+    }
+    let v = match vm.heap.get(list) {
+        Some(Obj::ArrayList { elems }) => elems[next],
+        _ => NULL,
+    };
+    if let Some(Obj::ListItr { next, .. }) = vm.heap.get_mut(this) {
+        *next += 1;
+    }
+    Ok(Value::Ref(v))
+}
+
+// ---------- ArrayList spliterators ----------
+// The interpreted stream machinery drives the source through the Spliterator
+// interface. The interpreted ArrayListSpliterator reads the native list's
+// internal array fields (absent on Obj::ArrayList) and yields nothing, which
+// broke sized stream builders (concat → toList: "Begin size 2 ≠ fixed 4").
+
+fn alspl_elems(vm: &mut Vm, list: Ref) -> (Vec<Ref>, usize) {
+    match vm.heap.get(list) {
+        Some(Obj::ArrayList { elems }) => (elems.clone(), 0),
+        _ => (Vec::new(), 0),
+    }
+}
+
+pub(crate) fn al_spliterator(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        eprintln!("[alspl] created for {}", match vm.heap.get(this) {
+            Some(Obj::ArrayList { elems }) => format!("ArrayList(len={})", elems.len()),
+            Some(Obj::Instance { class, .. }) => format!("Instance({})", vm.classes.get(*class).name),
+            other => format!("{other:?}"),
+        });
+    }
+    let r = vm.alloc(Obj::ListSpliterator { list: this, next: 0 });
+    Ok(Value::Ref(r))
+}
+
+pub(crate) fn alspl_try_advance(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let accept = args[1].as_ref();
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        eprintln!("[alspl] tryAdvance on {}", this);
+    }
+    let (list, next) = match vm.heap.get(this) {
+        Some(Obj::ListSpliterator { list, next }) => (*list, *next),
+        _ => return Ok(Value::Int(0)),
+    };
+    let (elems, _) = alspl_elems(vm, list);
+    if next >= elems.len() {
+        return Ok(Value::Int(0));
+    }
+    let v = elems[next];
+    if let Some(Obj::ListSpliterator { next, .. }) = vm.heap.get_mut(this) {
+        *next += 1;
+    }
+    interp::call_virtual_general(vm, accept, "accept", "(Ljava/lang/Object;)V",
+        &[Value::Ref(accept), Value::Ref(v)])?;
+    Ok(Value::Int(1))
+}
+
+pub(crate) fn alspl_for_each_remaining(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let accept = args[1].as_ref();
+    let (list, start) = match vm.heap.get(this) {
+        Some(Obj::ListSpliterator { list, next }) => (*list, *next),
+        _ => return Ok(Value::null()),
+    };
+    let (elems, _) = alspl_elems(vm, list);
+    let mut i = start;
+    while i < elems.len() {
+        let v = elems[i];
+        i += 1;
+        interp::call_virtual_general(vm, accept, "accept", "(Ljava/lang/Object;)V",
+            &[Value::Ref(accept), Value::Ref(v)])?;
+    }
+    if let Some(Obj::ListSpliterator { next, .. }) = vm.heap.get_mut(this) {
+        *next = elems.len();
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn alspl_estimate_size(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let (list, next) = match vm.heap.get(this) {
+        Some(Obj::ListSpliterator { list, next }) => (*list, *next),
+        _ => return Ok(Value::Long(0)),
+    };
+    let (elems, _) = alspl_elems(vm, list);
+    Ok(Value::Long((elems.len().saturating_sub(next)) as i64))
+}
+
+pub(crate) fn alspl_characteristics(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    // ORDERED | SIZED | SUBSIZED
+    Ok(Value::Int(16 | 64 | 128))
+}
+
+pub(crate) fn alspl_try_split(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    // Sequential only: report no split.
+    Ok(Value::null())
+}
+
+// ---------- Map entry-set spliterators ----------
+// The interpreted HashMap$EntrySpliterator iterates the real hash-table
+// array (absent on Obj::HashMap), so map.entrySet().stream() yielded
+// nothing/garbage while still reporting SIZED (datafixer optionalFieldsLazy:
+// "End size 1 is less than fixed size 15"). Native spliterator drives the
+// iteration order via the map machinery and yields real HashMap$Node entries.
+
+fn view_backing_map(vm: &mut Vm, view: Ref) -> Ref {
+    let mut map = get_field_value_local(vm, view, "this$0", "Ljava/util/HashMap;");
+    if matches!(map, Value::Ref(r) if r == NULL) {
+        map = get_field_value_local(vm, view, "this$0", "Ljava/util/LinkedHashMap;");
+    }
+    if matches!(map, Value::Ref(r) if r == NULL) {
+        map = get_field_value_local(vm, view, "map", "Ljava/util/HashMap;");
+    }
+    if matches!(map, Value::Ref(r) if r == NULL) {
+        map = get_field_value_local(vm, view, "map", "Ljava/util/LinkedHashMap;");
+    }
+    match map {
+        Value::Ref(r) => r,
+        _ => NULL,
+    }
+}
+
+pub(crate) fn mespl_make(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let view = args[0].as_ref();
+    let map = view_backing_map(vm, view);
+    let pairs = hm_iter_order_refs(vm, map);
+    let order: Vec<u32> = pairs.iter().map(|(k, _)| *k as u32).collect();
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        let (elen, ord) = match vm.heap.get(map) {
+            Some(Obj::HashMap { entries, ordered, .. }) => {
+                (entries.len(), *ordered)
+            }
+            _ => (0, false),
+        };
+        let maxo = order.iter().copied().max().unwrap_or(0);
+        eprintln!("[mespl] entries={} ordered={} order.len={} max={} viewcls={}",
+            elen, ord, order.len(), maxo,
+            vm.classes.get(match vm.heap.get(view) { Some(Obj::Instance { class, .. }) => *class, _ => 0 }).name);
+    }
+    let r = vm.alloc(Obj::MapSpliterator { map, order, pos: 0, node: NULL });
+    Ok(Value::Ref(r))
+}
+
+/// One entry node per spliterator, fields rewritten before each accept.
+/// Allocating a fresh HashMap$Node per element retained them all forever in
+/// the arena (no GC): StateHolder.equals iterates property maps 100k+ times
+/// and flooded the heap with 6M+ dead nodes (OOM at ~3GB during addFixers).
+/// Streams process each entry before the next tryAdvance, so reuse is safe.
+fn mespl_next_node(vm: &mut Vm, sp: Ref, map: Ref, k: Ref, v: Ref) -> Result<Ref, Throw> {
+    let node = match vm.heap.get(sp) {
+        Some(Obj::MapSpliterator { node, .. }) => *node,
+        _ => NULL,
+    };
+    let node = if node == NULL {
+        hm_make_node(vm, map, k, v, 0)?
+    } else {
+        set_node_field(vm, node, "key", "Ljava/lang/Object;", Value::Ref(k));
+        set_node_field(vm, node, "value", "Ljava/lang/Object;", Value::Ref(v));
+        node
+    };
+    Ok(node)
+}
+
+fn set_node_field(vm: &mut Vm, r: Ref, name: &str, desc: &str, v: Value) {
+    let key = (vm.sid(name), vm.sid(desc));
+    let cls_idx = match vm.heap.get(r) {
+        Some(Obj::Instance { class, .. }) => *class,
+        _ => return,
+    };
+    if let Some(&off) = vm.classes.get(cls_idx).inst_idx.get(&key) {
+        if let Some(Obj::Instance { fields, .. }) = vm.heap.get_mut(r) {
+            fields[off as usize] = v;
+        }
+    }
+}
+
+pub(crate) fn mespl_try_advance(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let accept = args[1].as_ref();
+    let (map, pos) = match vm.heap.get(this) {
+        Some(Obj::MapSpliterator { map, pos, .. }) => (*map, *pos),
+        _ => return Ok(Value::Int(0)),
+    };
+    // Recompute the iteration order fresh (the map may have mutated since
+    // the spliterator was created — same policy as HashMapItr.nextPair).
+    let pairs = hm_iter_order_refs(vm, map);
+    if pos >= pairs.len() {
+        return Ok(Value::Int(0));
+    }
+    let (k, v) = pairs[pos];
+    if let Some(Obj::MapSpliterator { pos, .. }) = vm.heap.get_mut(this) {
+        *pos += 1;
+    }
+    let node = mespl_next_node(vm, this, map, k, v)?;
+    interp::call_virtual_general(vm, accept, "accept", "(Ljava/lang/Object;)V",
+        &[Value::Ref(accept), Value::Ref(node)])?;
+    Ok(Value::Int(1))
+}
+
+pub(crate) fn mespl_for_each_remaining(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let accept = args[1].as_ref();
+    let (map, start) = match vm.heap.get(this) {
+        Some(Obj::MapSpliterator { map, pos, .. }) => (*map, *pos),
+        _ => return Ok(Value::null()),
+    };
+    let pairs = hm_iter_order_refs(vm, map);
+    let mut i = start;
+    while i < pairs.len() {
+        let (k, v) = pairs[i];
+        i += 1;
+        if let Some(Obj::MapSpliterator { pos, .. }) = vm.heap.get_mut(this) {
+            *pos = i;
+        }
+        let node = mespl_next_node(vm, this, map, k, v)?;
+        interp::call_virtual_general(vm, accept, "accept", "(Ljava/lang/Object;)V",
+            &[Value::Ref(accept), Value::Ref(node)])?;
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn mespl_estimate_size(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let (map, pos) = match vm.heap.get(this) {
+        Some(Obj::MapSpliterator { map, pos, .. }) => (*map, *pos),
+        _ => return Ok(Value::Long(0)),
+    };
+    let n = hm_iter_order_refs(vm, map).len();
+    Ok(Value::Long((n.saturating_sub(pos)) as i64))
+}
+
+pub(crate) fn mespl_characteristics(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    // DISTINCT | SIZED | ORDERED (HashMap entry spliterator)
+    Ok(Value::Int(1 | 64 | 16))
+}
+
+pub(crate) fn mespl_try_split(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::null())
+}
+
+pub(crate) fn itr_remove(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let (list, next) = match vm.heap.get(this) {
+        Some(Obj::ListItr { list, next }) => (*list, *next),
+        _ => return Ok(Value::null()),
+    };
+    if next == 0 {
+        return Err(throw_new(vm, "java/lang/IllegalStateException", Some("next not called")));
+    }
+    let idx = next - 1;
+    let last = match vm.heap.get(list) {
+        Some(Obj::ArrayList { elems }) => {
+            if idx < elems.len() {
+                Some(elems[idx])
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    if let (Some(v), Some(Obj::ArrayList { elems })) = (last, vm.heap.get_mut(list)) {
+        elems.remove(idx);
+    }
+    if let Some(Obj::ListItr { next, .. }) = vm.heap.get_mut(this) {
+        *next -= 1;
+    }
+    Ok(Value::null())
+}
+
+// ==================== HashMap ====================
+
+pub(crate) fn hm_init(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::null())
+}
+
+pub(crate) fn hm_init_map(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let other = args[1].as_ref();
+    if other == NULL {
+        return Err(throw_npe(vm, None));
+    }
+    // iterate other.entrySet via its iterator and put all
+    let es_slot = lookup_virtual(vm, other, "entrySet", "()Ljava/util/Set;")?;
+    let es = interp::call_slot(vm, es_slot, &[Value::Ref(other)])?.as_ref();
+    let it_slot = lookup_virtual(vm, es, "iterator", "()Ljava/util/Iterator;")?;
+    let it = interp::call_slot(vm, it_slot, &[Value::Ref(es)])?.as_ref();
+    let hn_slot = lookup_virtual(vm, it, "hasNext", "()Z")?;
+    let nx_slot = lookup_virtual(vm, it, "next", "()Ljava/lang/Object;")?;
+    let gk_slot = lookup_virtual(vm, NULL, "getKey", "()Ljava/lang/Object;");
+    let _ = gk_slot;
+    loop {
+        let has = interp::call_slot(vm, hn_slot, &[Value::Ref(it), Value::null()])?.as_int();
+        if has == 0 {
+            break;
+        }
+        let entry = interp::call_slot(vm, nx_slot, &[Value::Ref(it), Value::null()])?.as_ref();
+        let k_slot = lookup_virtual(vm, entry, "getKey", "()Ljava/lang/Object;")?;
+        let v_slot = lookup_virtual(vm, entry, "getValue", "()Ljava/lang/Object;")?;
+        let k = interp::call_slot(vm, k_slot, &[Value::Ref(entry), Value::null()])?.as_ref();
+        let v = interp::call_slot(vm, v_slot, &[Value::Ref(entry), Value::null()])?.as_ref();
+        hm_put(vm, &[Value::Ref(this), Value::Ref(k), Value::Ref(v)])?;
+    }
+    Ok(Value::null())
+}
+
+fn hm_iter_order_refs(vm: &mut Vm, this: Ref) -> Vec<(Ref, Ref)> {
+    // Order-aware (LinkedHashMap → insertion order; HashMap → bin order).
+    let order = crate::util::hm::iter_order(vm, this);
+    let entries = match vm.heap.get(this) {
+        Some(Obj::HashMap { entries, .. }) => entries.clone(),
+        _ => Vec::new(),
+    };
+    order
+        .into_iter()
+        .map(|i| (entries[i].key, entries[i].val))
+        .collect()
+}
+
+fn hm_make_node(vm: &mut Vm, map: Ref, k: Ref, v: Ref, hash: i32) -> Result<Ref, Throw> {
+    let node_idx = rcls(vm, "java/util/HashMap$Node")?;
+    let fields = default_instance(vm, node_idx);
+    let r = vm.alloc(Obj::Instance { class: node_idx, fields });
+    let set = |vm: &mut Vm, r: Ref, name: &str, desc: &str, v: Value| {
+        let key = (vm.sid(name), vm.sid(desc));
+        let cls_idx = match vm.heap.get(r) {
+            Some(Obj::Instance { class, .. }) => *class,
+            _ => return,
+        };
+        if let Some(&off) = vm.classes.get(cls_idx).inst_idx.get(&key) {
+            if let Some(Obj::Instance { fields, .. }) = vm.heap.get_mut(r) {
+                fields[off as usize] = v;
+            }
+        }
+    };
+    set(vm, r, "hash", "I", Value::Int(hash));
+    set(vm, r, "key", "Ljava/lang/Object;", Value::Ref(k));
+    set(vm, r, "value", "Ljava/lang/Object;", Value::Ref(v));
+    let _ = map;
+    Ok(r)
+}
+
+pub(crate) fn lhm_entry_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let es_idx = rcls(vm, "java/util/LinkedHashMap$LinkedEntrySet")?;
+    let fields = default_instance(vm, es_idx);
+    let r = vm.alloc(Obj::Instance { class: es_idx, fields });
+    set_inst_field(vm, r, "this$0", "Ljava/util/LinkedHashMap;", Value::Ref(this));
+    Ok(Value::Ref(r))
+}
+
+pub(crate) fn lhm_key_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let ks_idx = rcls(vm, "java/util/LinkedHashMap$LinkedKeySet")?;
+    let fields = default_instance(vm, ks_idx);
+    let r = vm.alloc(Obj::Instance { class: ks_idx, fields });
+    set_inst_field(vm, r, "this$0", "Ljava/util/LinkedHashMap;", Value::Ref(this));
+    Ok(Value::Ref(r))
+}
+
+pub(crate) fn lhm_values(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let vs_idx = rcls(vm, "java/util/LinkedHashMap$LinkedValues")?;
+    let fields = default_instance(vm, vs_idx);
+    let r = vm.alloc(Obj::Instance { class: vs_idx, fields });
+    set_inst_field(vm, r, "this$0", "Ljava/util/LinkedHashMap;", Value::Ref(this));
+    Ok(Value::Ref(r))
+}
+
+pub(crate) fn hm_entry_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let es_idx = rcls(vm, "java/util/HashMap$EntrySet")?;
+    let fields = default_instance(vm, es_idx);
+    let r = vm.alloc(Obj::Instance { class: es_idx, fields });
+    set_inst_field(vm, r, "this$0", "Ljava/util/HashMap;", Value::Ref(this));
+    Ok(Value::Ref(r))
+}
+
+pub(crate) fn hm_key_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("3") {
+        let ks_idx0 = rcls(vm, "java/util/HashMap$KeySet").unwrap_or(0);
+        let k0 = (vm.sid("this$0"), vm.sid("Ljava/util/HashMap;"));
+        let off0 = vm.classes.get(ks_idx0).inst_idx.get(&k0).cloned();
+        eprintln!("[ks-w] map={this} ks={ks_idx0} this$0_off={off0:?}");
+    }
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        let caller = vm.frames.iter().rev().take(3).map(|f| format!("{}::{}", vm.classes.get(f.slot.class_idx).name, vm.name_int(f.slot.name_id))).collect::<Vec<_>>();
+        let n = vm.heap.get(this).map(|o| match o { Obj::HashMap { entries, .. } => entries.len(), _ => 9999 }).unwrap_or(9999);
+        eprintln!("[ks] map={} entries={} caller={:?}", this, n, caller);
+    }
+    let ks_idx = rcls(vm, "java/util/HashMap$KeySet")?;
+    let fields = default_instance(vm, ks_idx);
+    let r = vm.alloc(Obj::Instance { class: ks_idx, fields });
+    set_inst_field(vm, r, "this$0", "Ljava/util/HashMap;", Value::Ref(this));
+    Ok(Value::Ref(r))
+}
+
+/// HashMap.keysToArray(T[]) — the interpreted body reads the native map's
+/// internal table fields (null on the GGava native core) and returns the
+/// given array unfilled. Fill from the iteration order instead.
+pub(crate) fn hm_keys_to_array(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let arr = args[1].as_ref();
+    fill_ref_array_from_map(vm, this, arr, false)
+}
+
+/// HashMap.valuesToArray(T[]) — see hm_keys_to_array.
+pub(crate) fn hm_values_to_array(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let arr = args[1].as_ref();
+    fill_ref_array_from_map(vm, this, arr, true)
+}
+
+fn fill_ref_array_from_map(vm: &mut Vm, map: Ref, arr: Ref, want_values: bool) -> Result<Value, Throw> {
+    let pairs = hm_iter_order_refs(vm, map);
+    let n = pairs.len();
+    let (given_len, comp) = match vm.heap.get(arr) {
+        Some(Obj::RefArray { elems, comp }) => (elems.len(), comp.clone()),
+        _ => return Ok(Value::Ref(arr)),
+    };
+    let mut out: Vec<Ref> = if given_len >= n {
+        vm.heap.get(arr).map(|o| match o {
+            Obj::RefArray { elems, .. } => elems.clone(),
+            _ => vec![NULL; n],
+        }).unwrap_or_else(|| vec![NULL; n])
+    } else {
+        vec![NULL; n]
+    };
+    for (i, (k, v)) in pairs.iter().enumerate() {
+        if i >= out.len() { break; }
+        out[i] = if want_values { *v } else { *k };
+    }
+    let r = vm.alloc(Obj::RefArray { elems: out, comp });
+    Ok(Value::Ref(r))
+}
+
+pub(crate) fn hm_values(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let vs_idx = rcls(vm, "java/util/HashMap$Values")?;
+    let fields = default_instance(vm, vs_idx);
+    let r = vm.alloc(Obj::Instance { class: vs_idx, fields });
+    set_inst_field(vm, r, "this$0", "Ljava/util/HashMap;", Value::Ref(this));
+    Ok(Value::Ref(r))
+}
+
+/// Shared iteration cursor: values view (obj = map ref).
+fn hmitr_make(vm: &mut Vm, args: &[Value], mode: u8) -> Result<Value, Throw> {
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        eprintln!("[hmitr] make mode={}", mode);
+    }
+    let view = args[0].as_ref();
+    // View classes hold their map in the synthetic outer-reference field
+    // `this$0` (typed by the enclosing map class); the GGava boot also
+    // accepts a plain `map` field for robustness.
+    let mut map = get_field_value_local(vm, view, "this$0", "Ljava/util/HashMap;");
+    if matches!(map, Value::Ref(r) if r == NULL) {
+        map = get_field_value_local(vm, view, "this$0", "Ljava/util/LinkedHashMap;");
+    }
+    if matches!(map, Value::Ref(r) if r == NULL) {
+        map = get_field_value_local(vm, view, "map", "Ljava/util/HashMap;");
+    }
+    if matches!(map, Value::Ref(r) if r == NULL) {
+        map = get_field_value_local(vm, view, "map", "Ljava/util/LinkedHashMap;");
+    }
+    let map = match map {
+        Value::Ref(r) => r,
+        _ => NULL,
+    };
+    let pairs = hm_iter_order_refs(vm, map);
+    let order: Vec<u32> = pairs.iter().map(|(k, _)| *k as u32).collect();
+    let r = vm.alloc(Obj::HashMapItr { map, order, pos: 0, mode });
+    Ok(Value::Ref(r))
+}
+
+pub(crate) fn get_field_value_local(vm: &mut Vm, r: Ref, name: &str, desc: &str) -> Value {
+    let key = (vm.sid(name), vm.sid(desc));
+    let cls_idx = match vm.heap.get(r) {
+        Some(Obj::Instance { class, .. }) => *class,
+        _ => return Value::null(),
+    };
+    let mut cur = Some(cls_idx);
+    while let Some(c) = cur {
+        let cls = vm.classes.get(c);
+        if let Some(&off) = cls.inst_idx.get(&key) {
+            if let Some(Obj::Instance { fields, .. }) = vm.heap.get(r) {
+                return fields[off as usize];
+            }
+        }
+        cur = cls.super_idx;
+    }
+    Value::null()
+}
+
+pub(crate) fn hmitr_make_entry(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    hmitr_make(vm, args, 0)
+}
+pub(crate) fn hmitr_make_key(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    hmitr_make(vm, args, 1)
+}
+pub(crate) fn hmitr_make_value(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    hmitr_make(vm, args, 2)
+}
+
+pub(crate) fn hmitr_has_next(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let has = match vm.heap.get(this) {
+        Some(Obj::HashMapItr { order, pos, .. }) => *pos < order.len(),
+        _ => false,
+    };
+    Ok(Value::Int(has as i32))
+}
+
+pub(crate) fn hmitr_next_pair(vm: &mut Vm, args: &[Value]) -> Result<Option<(Ref, Ref)>, Throw> {
+    let this = args[0].as_ref();
+    let (map, pos) = match vm.heap.get(this) {
+        Some(Obj::HashMapItr { map, order, pos, .. }) => {
+            if *pos >= order.len() {
+                return Err(throw_new(vm, "java/util/NoSuchElementException", None));
+            }
+            (*map, *pos)
+        }
+        _ => return Err(throw_new(vm, "java/util/NoSuchElementException", None)),
+    };
+    let pair = {
+        let mut pairs = hm_iter_order_refs(vm, map);
+        let mut idx = pos;
+        // hm_iter_order_refs is O(n) each call; order vec cached on the
+        // iterator instead — recompute slice consistently.
+        idx = idx.min(pairs.len().saturating_sub(1));
+        pairs.get(idx).copied()
+    };
+    if let Some(Obj::HashMapItr { pos, .. }) = vm.heap.get_mut(this) {
+        *pos += 1;
+    }
+    Ok(pair)
+}
+
+pub(crate) fn hmitr_next(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    // Build the order once if the iterator is fresh.
+    ensure_hm_order(vm, this)?;
+    let (map, pos) = match vm.heap.get(this) {
+        Some(Obj::HashMapItr { map, order, pos, .. }) => (*map, *pos),
+        _ => return Ok(Value::null()),
+    };
+    if pos >= order_len(vm, this) {
+        return Err(throw_new(vm, "java/util/NoSuchElementException", None));
+    }
+    let (k, v) = hm_pair_at(vm, map, pos)?;
+    let hash = if k == NULL { 0 } else { call_hash_code(vm, k)? };
+    let node = hm_make_node(vm, map, k, v, hash)?;
+    if let Some(Obj::HashMapItr { pos, .. }) = vm.heap.get_mut(this) {
+        *pos += 1;
+    }
+    Ok(Value::Ref(node))
+}
+
+pub(crate) fn hmitr_next_value(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    ensure_hm_order(vm, this)?;
+    let (map, pos) = match vm.heap.get(this) {
+        Some(Obj::HashMapItr { map, order, pos, .. }) => (*map, *pos),
+        _ => return Ok(Value::null()),
+    };
+    if pos >= order_len(vm, this) {
+        return Err(throw_new(vm, "java/util/NoSuchElementException", None));
+    }
+    let (_k, v) = hm_pair_at(vm, map, pos)?;
+    if let Some(Obj::HashMapItr { pos, .. }) = vm.heap.get_mut(this) {
+        *pos += 1;
+    }
+    Ok(Value::Ref(v))
+}
+
+pub(crate) fn hmitr_next_key(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        eprintln!("[hmitr] next_key on kind={:?}", vm.heap.get(this).map(|o| std::mem::discriminant(o)));
+    }
+    ensure_hm_order(vm, this)?;
+    let (map, pos) = match vm.heap.get(this) {
+        Some(Obj::HashMapItr { map, order, pos, .. }) => (*map, *pos),
+        _ => return Ok(Value::null()),
+    };
+    if pos >= order_len(vm, this) {
+        return Err(throw_new(vm, "java/util/NoSuchElementException", None));
+    }
+    let (k, _v) = hm_pair_at(vm, map, pos)?;
+    if let Some(Obj::HashMapItr { pos, .. }) = vm.heap.get_mut(this) {
+        *pos += 1;
+    }
+    Ok(Value::Ref(k))
+}
+
+fn order_len(vm: &Vm, itr: Ref) -> usize {
+    match vm.heap.get(itr) {
+        Some(Obj::HashMapItr { order, .. }) => order.len(),
+        _ => 0,
+    }
+}
+
+fn ensure_hm_order(vm: &mut Vm, itr: Ref) -> Result<(), Throw> {
+    let need = match vm.heap.get(itr) {
+        Some(Obj::HashMapItr { order, .. }) => order.is_empty(),
+        _ => false,
+    };
+    if need {
+        let map = match vm.heap.get(itr) {
+            Some(Obj::HashMapItr { map, .. }) => *map,
+            _ => return Ok(()),
+        };
+        let pairs = hm_iter_order_refs(vm, map);
+        if let Some(Obj::HashMapItr { order, .. }) = vm.heap.get_mut(itr) {
+            *order = pairs.iter().map(|(k, _)| *k as u32).collect();
+        }
+        let _ = pairs;
+    }
+    Ok(())
+}
+
+fn hm_pair_at(vm: &mut Vm, map: Ref, pos: usize) -> Result<(Ref, Ref), Throw> {
+    let mut pairs = hm_iter_order_refs(vm, map);
+    Ok(pairs.swap_remove(pos.min(pairs.len().saturating_sub(1))))
+}
+
+pub(crate) fn hm_for_each(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let consumer = args[1].as_ref();
+    let pairs = hm_iter_order_refs(vm, this);
+    for (k, v) in pairs {
+        interp::call_virtual_general(vm, consumer, "accept", "(Ljava/lang/Object;Ljava/lang/Object;)V",
+            &[Value::Ref(consumer), Value::Ref(k), Value::Ref(v)])?;
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn hm_merge(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let k = args[1].as_ref();
+    let v = args[2];
+    let remap = args[3].as_ref();
+    let old = hm_get(vm, &[Value::Ref(this), Value::Ref(k), Value::null()])?;
+    let new: Value = if matches!(old, Value::Ref(r) if r == NULL) {
+        v
+    } else {
+        let raw = interp::call_virtual_general(vm, remap, "apply", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            &[Value::Ref(remap), old, v])?;
+        box_remap_result(vm, raw)?
+    };
+    hm_put(vm, &[Value::Ref(this), Value::Ref(k), new])?;
+    Ok(new)
+}
+
+pub(crate) fn hm_compute_if_absent(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let k = args[1].as_ref();
+    let fnobj = args[2].as_ref();
+    let old = hm_get(vm, &[Value::Ref(this), Value::Ref(k), Value::null()])?;
+    if !matches!(old, Value::Ref(r) if r == NULL) {
+        return Ok(old);
+    }
+    let v = interp::call_virtual_general(vm, fnobj, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;",
+        &[Value::Ref(fnobj), Value::Ref(k)])?;
+    hm_put(vm, &[Value::Ref(this), Value::Ref(k), v])?;
+    Ok(v)
+}
+
+/// Boxes a primitive returned by a SAM-adapted remap so map storage sees
+/// the wrapper type the Java contract requires.
+fn box_remap_result(vm: &mut Vm, v: Value) -> Result<Value, Throw> {
+    let cls = match v {
+        Value::Int(_) => "java/lang/Integer",
+        Value::Long(_) => "java/lang/Long",
+        Value::Double(_) => "java/lang/Double",
+        Value::Float(_) => "java/lang/Float",
+        _ => return Ok(v),
+    };
+    let r = alloc_box(vm, cls, v)?;
+    Ok(Value::Ref(r))
+}
+
+pub(crate) fn hm_compute(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let k = args[1].as_ref();
+    let remap = args[2].as_ref();
+    let old = hm_get(vm, &[Value::Ref(this), Value::Ref(k), Value::null()])?;
+    let raw = interp::call_virtual_general(vm, remap, "apply", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+        &[Value::Ref(remap), Value::Ref(k), old])?;
+    let new = box_remap_result(vm, raw)?;
+    if matches!(new, Value::Ref(r) if r == NULL) {
+        hm_remove(vm, &[Value::Ref(this), Value::Ref(k)])?;
+    } else {
+        hm_put(vm, &[Value::Ref(this), Value::Ref(k), new])?;
+    }
+    Ok(new)
+}
+
+pub(crate) fn hm_compute_if_present(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let k = args[1].as_ref();
+    let remap = args[2].as_ref();
+    let old = hm_get(vm, &[Value::Ref(this), Value::Ref(k), Value::null()])?;
+    if matches!(old, Value::Ref(r) if r == NULL) {
+        return Ok(Value::null());
+    }
+    let raw = interp::call_virtual_general(vm, remap, "apply", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+        &[Value::Ref(remap), Value::Ref(k), old])?;
+    let new = box_remap_result(vm, raw)?;
+    if matches!(new, Value::Ref(r) if r == NULL) {
+        hm_remove(vm, &[Value::Ref(this), Value::Ref(k)])?;
+    } else {
+        hm_put(vm, &[Value::Ref(this), Value::Ref(k), new])?;
+    }
+    Ok(new)
+}
+
+pub(crate) fn hm_replace_all(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let remap = args[1].as_ref();
+    // Snapshot entries, then re-put (compute-family semantics).
+    let pairs = hm_snapshot(vm, this)?;
+    for (k, v) in pairs.iter() {
+        let raw = interp::call_virtual_general(vm, remap, "apply", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            &[Value::Ref(remap), *k, *v])?;
+        let nv = box_remap_result(vm, raw)?;
+        if matches!(nv, Value::Ref(r) if r == NULL) {
+            hm_remove(vm, &[Value::Ref(this), *k])?;
+        } else {
+            hm_put(vm, &[Value::Ref(this), *k, nv])?;
+        }
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn hm_replace_kv(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let k = args[1].as_ref();
+    let v = args[2];
+    let old = hm_get(vm, &[Value::Ref(this), Value::Ref(k), Value::null()])?;
+    if matches!(old, Value::Ref(r) if r == NULL) {
+        return Ok(Value::null());
+    }
+    hm_put(vm, &[Value::Ref(this), Value::Ref(k), v])?;
+    Ok(old)
+}
+
+pub(crate) fn hm_replace_kov(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let k = args[1].as_ref();
+    let oldv = args[2];
+    let cur = hm_get(vm, &[Value::Ref(this), Value::Ref(k), Value::null()])?;
+    let eq = matches!((cur, oldv), (Value::Ref(a), Value::Ref(b))
+        if a != NULL && b != NULL && a == b);
+    if eq {
+        hm_put(vm, &[Value::Ref(this), Value::Ref(k), args[3]])?;
+        Ok(Value::Int(1))
+    } else {
+        Ok(Value::Int(0))
+    }
+}
+
+/// Entry snapshot (key, value) pairs via the entrySet iterator path.
+fn hm_snapshot(vm: &mut Vm, this: ggava_runtime::Ref) -> Result<Vec<(Value, Value)>, Throw> {
+    let entries = match vm.heap.get(this) {
+        Some(Obj::HashMap { entries, .. }) => entries.clone(),
+        _ => return Ok(Vec::new()),
+    };
+    Ok(entries
+        .into_iter()
+        .filter(|e| !e.dead)
+        .map(|e| (Value::Ref(e.key), Value::Ref(e.val)))
+        .collect())
+}
+
+// ==================== Arrays ====================
+
+pub(crate) fn arr_fill_i(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let v = args[2].as_int();
+    if let Some(Obj::IntArray(a)) = vm.heap.get_mut(args[1].as_ref()) {
+        a.iter_mut().for_each(|x| *x = v);
+    }
+    Ok(Value::null())
+}
+pub(crate) fn arr_fill_j(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let v = args[2].as_long();
+    if let Some(Obj::LongArray(a)) = vm.heap.get_mut(args[1].as_ref()) {
+        a.iter_mut().for_each(|x| *x = v);
+    }
+    Ok(Value::null())
+}
+pub(crate) fn arr_fill_obj(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let v = args[2].as_ref();
+    if let Some(Obj::RefArray { elems, .. }) = vm.heap.get_mut(args[1].as_ref()) {
+        elems.iter_mut().for_each(|x| *x = v);
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn arr_sort_i(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    if let Some(Obj::IntArray(a)) = vm.heap.get_mut(args[1].as_ref()) {
+        a.sort_unstable();
+    }
+    Ok(Value::null())
+}
+pub(crate) fn arr_sort_j(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    if let Some(Obj::LongArray(a)) = vm.heap.get_mut(args[1].as_ref()) {
+        a.sort_unstable();
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn arr_equals_i(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let a = match vm.heap.get(args[1].as_ref()) {
+        Some(Obj::IntArray(a)) => a.clone(),
+        _ => return Ok(Value::Int(0)),
+    };
+    let b = match vm.heap.get(args[2].as_ref()) {
+        Some(Obj::IntArray(b)) => b.clone(),
+        _ => return Ok(Value::Int(0)),
+    };
+    Ok(Value::Int((a == b) as i32))
+}
+
+pub(crate) fn arr_as_list(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // Arrays.asList → backed by a GGava ArrayList (fixed-size semantics
+    // documented: add/remove unsupported).
+    let arr = args[1].as_ref();
+    let elems = match vm.heap.get(arr) {
+        Some(Obj::RefArray { elems, .. }) => elems.clone(),
+        _ => Vec::new(),
+    };
+    let al_idx = rcls(vm, "java/util/ArrayList")?;
+    let fields = default_instance(vm, al_idx);
+    let r = vm.alloc(Obj::ArrayList { elems });
+    let _ = fields;
+    Ok(Value::Ref(r))
+}
+
+pub(crate) fn arr_stream_unsupported(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Err(throw_new(
+        vm,
+        "java/lang/UnsupportedOperationException",
+        Some("GGava java25 mode does not implement java.util.stream (documented gap)"),
+    ))
+}
+
+// ==================== wrapper thin wrappers ====================
+
+pub(crate) fn boxed_init_i(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    set_field_value(vm, args[0].as_ref(), Value::Int(args[1].as_int()));
+    Ok(Value::null())
+}
+pub(crate) fn boxed_init_j(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    set_field_value(vm, args[0].as_ref(), Value::Long(args[1].as_long()));
+    Ok(Value::null())
+}
+pub(crate) fn boxed_init_d(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    set_field_value(vm, args[0].as_ref(), Value::Double(args[1].as_double()));
+    Ok(Value::null())
+}
+pub(crate) fn boxed_init_f(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    set_field_value(vm, args[0].as_ref(), Value::Float(args[1].as_float()));
+    Ok(Value::null())
+}
+pub(crate) fn boxed_init_z(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    set_field_value(vm, args[0].as_ref(), Value::Int(args[1].as_int()));
+    Ok(Value::null())
+}
+pub(crate) fn boxed_init_c(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    set_field_value(vm, args[0].as_ref(), Value::Int(args[1].as_int()));
+    Ok(Value::null())
+}
+pub(crate) fn boxed_init_s(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    set_field_value(vm, args[0].as_ref(), Value::Int(args[1].as_int()));
+    Ok(Value::null())
+}
+pub(crate) fn boxed_init_b(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    set_field_value(vm, args[0].as_ref(), Value::Int(args[1].as_int()));
+    Ok(Value::null())
+}
+
+pub(crate) fn float_to_string_instance(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let v = get_field_value(vm, args[0].as_ref()).as_float();
+    Ok(Value::Ref(vm.jstring_utf8(&ggava_runtime::format::java_float_to_string(v))))
+}
+
+pub(crate) fn int_to_string_static(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Ref(vm.jstring_utf8(&args[1].as_int().to_string())))
+}
+
+pub(crate) fn int_hash_i(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(args[1])
+}
+pub(crate) fn int_string_size(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(args[1].as_int().to_string().len() as i32))
+}
+pub(crate) fn integer_signum(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let v = args[1].as_int();
+    Ok(Value::Int(if v < 0 { -1 } else if v > 0 { 1 } else { 0 }))
+}
+pub(crate) fn integer_reverse(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(args[1].as_int().reverse_bits()))
+}
+pub(crate) fn integer_rotate_left(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(args[1].as_int().rotate_left((args[2].as_int() & 31) as u32)))
+}
+pub(crate) fn integer_rotate_right(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(args[1].as_int().rotate_right((args[2].as_int() & 31) as u32)))
+}
+
+pub(crate) fn long_parse_radix(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = vm.str_to_string(args[1].as_ref());
+    let radix = args[2].as_int();
+    crate::lang::parse_java_long_radix(vm, &s, radix)
+}
+pub(crate) fn long_nlz(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(args[1].as_long().leading_zeros() as i32))
+}
+pub(crate) fn long_ntz(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(args[1].as_long().trailing_zeros() as i32))
+}
+pub(crate) fn long_bit_count(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(args[1].as_long().count_ones() as i32))
+}
+pub(crate) fn long_signum(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let v = args[1].as_long();
+    Ok(Value::Int(if v < 0 { -1 } else if v > 0 { 1 } else { 0 }))
+}
+pub(crate) fn long_max(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Long(args[1].as_long().max(args[2].as_long())))
+}
+pub(crate) fn long_min(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Long(args[1].as_long().min(args[2].as_long())))
+}
+pub(crate) fn long_sum(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Long(args[1].as_long().wrapping_add(args[2].as_long())))
+}
+
+pub(crate) fn double_is_nan(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(args[1].as_double().is_nan() as i32))
+}
+pub(crate) fn double_is_infinite(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(args[1].as_double().is_infinite() as i32))
+}
+pub(crate) fn double_to_long_bits(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Long(args[1].as_double().to_bits() as i64))
+}
+pub(crate) fn long_bits_to_double(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Double(f64::from_bits(args[1].as_long() as u64)))
+}
+pub(crate) fn double_hash_code(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let b = args[1].as_double().to_bits();
+    // (int)(bits ^ bits >>> 32)
+    Ok(Value::Int(((b ^ (b >> 32)) as u32) as i32))
+}
+pub(crate) fn double_sum(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Double(args[1].as_double() + args[2].as_double()))
+}
+pub(crate) fn double_value_of2(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    double_value_of(vm, args)
+}
+
+pub(crate) fn float_is_nan(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(args[1].as_float().is_nan() as i32))
+}
+pub(crate) fn float_is_infinite(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(args[1].as_float().is_infinite() as i32))
+}
+pub(crate) fn float_to_int_bits(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(args[1].as_float().to_bits() as i32))
+}
+pub(crate) fn int_bits_to_float(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Float(f32::from_bits(args[1].as_int() as u32)))
+}
+pub(crate) fn float_hash_code(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(args[1].as_float().to_bits() as i32))
+}
+pub(crate) fn float_sum(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Float(args[1].as_float() + args[2].as_float()))
+}
+
+pub(crate) fn boolean_and(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int((args[1].as_int() != 0 && args[2].as_int() != 0) as i32))
+}
+pub(crate) fn boolean_or(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int((args[1].as_int() != 0 || args[2].as_int() != 0) as i32))
+}
+pub(crate) fn boolean_xor(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(((args[1].as_int() != 0) ^ (args[2].as_int() != 0)) as i32))
+}
+pub(crate) fn boolean_compare(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let (a, b) = (args[1].as_int(), args[2].as_int());
+    Ok(Value::Int(if a == b { 0 } else if a != 0 { 1 } else { -1 }))
+}
+
+pub(crate) fn char_to_string(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = char::from_u32(args[1].as_int() as u32).unwrap_or('\u{fffd}');
+    Ok(Value::Ref(vm.jstring_utf8(&c.to_string())))
+}
+pub(crate) fn char_is_digit(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = char::from_u32(args[1].as_int() as u32).unwrap_or('\u{fffd}');
+    Ok(Value::Int(c.is_numeric() as i32))
+}
+pub(crate) fn char_is_letter(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = char::from_u32(args[1].as_int() as u32).unwrap_or('\u{fffd}');
+    Ok(Value::Int(c.is_alphabetic() as i32))
+}
+pub(crate) fn char_is_letter_or_digit(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = char::from_u32(args[1].as_int() as u32).unwrap_or('\u{fffd}');
+    Ok(Value::Int((c.is_alphabetic() || c.is_numeric()) as i32))
+}
+pub(crate) fn char_is_whitespace(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = char::from_u32(args[1].as_int() as u32).unwrap_or('\u{fffd}');
+    Ok(Value::Int(c.is_whitespace() as i32))
+}
+pub(crate) fn char_is_upper(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = char::from_u32(args[1].as_int() as u32).unwrap_or('\u{fffd}');
+    Ok(Value::Int(c.is_uppercase() as i32))
+}
+pub(crate) fn char_is_lower(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = char::from_u32(args[1].as_int() as u32).unwrap_or('\u{fffd}');
+    Ok(Value::Int(c.is_lowercase() as i32))
+}
+pub(crate) fn char_to_upper(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = char::from_u32(args[1].as_int() as u32).unwrap_or('\u{fffd}');
+    Ok(Value::Int(c.to_uppercase().next().unwrap_or(c) as i32))
+}
+pub(crate) fn char_to_lower(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = char::from_u32(args[1].as_int() as u32).unwrap_or('\u{fffd}');
+    Ok(Value::Int(c.to_lowercase().next().unwrap_or(c) as i32))
+}
+pub(crate) fn char_numeric_value(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = char::from_u32(args[1].as_int() as u32).unwrap_or('\u{fffd}');
+    Ok(Value::Int(c.to_digit(36).unwrap_or(-1i32 as u32) as i32))
+}
+
+pub(crate) fn short_parse(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let v = integer_parse_int(vm, args)?.as_int();
+    if v < -32768 || v > 32767 {
+        return Err(throw_number_format(vm, "Value out of range for short"));
+    }
+    Ok(Value::Int(v))
+}
+pub(crate) fn short_to_string_s(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Ref(vm.jstring_utf8(&args[1].as_int().to_string())))
+}
+pub(crate) fn short_compare(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(args[1].as_int().cmp(&args[2].as_int()) as i32))
+}
+pub(crate) fn byte_parse(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let v = integer_parse_int(vm, args)?.as_int();
+    if v < -128 || v > 127 {
+        return Err(throw_number_format(vm, "Value out of range for byte"));
+    }
+    Ok(Value::Int(v))
+}
+pub(crate) fn byte_to_string_s(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Ref(vm.jstring_utf8(&args[1].as_int().to_string())))
+}
+pub(crate) fn byte_compare(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(args[1].as_int().cmp(&args[2].as_int()) as i32))
+}
+
+// ==================== String extras ====================
+
+pub(crate) fn str_init_chars3(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let carr = args[1].as_ref();
+    let off = args[2].as_int() as usize;
+    let len = args[3].as_int() as usize;
+    let units = match vm.heap.get(carr) {
+        Some(Obj::CharArray(u)) => u[off..off + len].to_vec(),
+        _ => return Err(throw_npe(vm, None)),
+    };
+    if let Some(Obj::Str(v)) = vm.heap.get_mut(this) {
+        *v = units;
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn str_init_from_builder(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let sb = args[1].as_ref();
+    let units = match vm.heap.get(sb) {
+        Some(Obj::StrBuilder(v)) => v.clone(),
+        _ => Vec::new(),
+    };
+    if let Some(Obj::Str(v)) = vm.heap.get_mut(this) {
+        *v = units;
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn str_init_bytes(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let barr = args[1].as_ref();
+    let bytes = match vm.heap.get(barr) {
+        Some(Obj::ByteArray(b)) => b.clone(),
+        _ => return Err(throw_npe(vm, None)),
+    };
+    let raw: Vec<u8> = bytes.into_iter().map(|b| b as u8).collect();
+    let units = String::from_utf8_lossy(&raw).encode_utf16().collect();
+    if let Some(Obj::Str(v)) = vm.heap.get_mut(this) {
+        *v = units;
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn str_init_bytes2(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    str_init_bytes(vm, args)
+}
+
+pub(crate) fn str_init_bytes3(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let barr = args[1].as_ref();
+    let off = args[2].as_int() as usize;
+    let len = args[3].as_int() as usize;
+    let bytes = match vm.heap.get(barr) {
+        Some(Obj::ByteArray(b)) => b[off..off + len].to_vec(),
+        _ => return Err(throw_npe(vm, None)),
+    };
+    let raw: Vec<u8> = bytes.into_iter().map(|b| b as u8).collect();
+    let units = String::from_utf8_lossy(&raw).encode_utf16().collect();
+    if let Some(Obj::Str(v)) = vm.heap.get_mut(this) {
+        *v = units;
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn str_value_of_carr(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let carr = args[1].as_ref();
+    let units = match vm.heap.get(carr) {
+        Some(Obj::CharArray(u)) => u.clone(),
+        _ => return Err(throw_npe(vm, None)),
+    };
+    Ok(Value::Ref(vm.jstring(units)))
+}
+
+pub(crate) fn str_join(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let sep_r = args[1].as_ref();
+    let sep = if sep_r == NULL { "null".to_string() } else { vm.str_to_string(sep_r) };
+    let arr = args[2].as_ref();
+    let mut parts = Vec::new();
+    if let Some(Obj::RefArray { elems, .. }) = vm.heap.get(arr).cloned() {
+        for e in elems {
+            parts.push(if e == NULL {
+                "null".to_string()
+            } else if vm.heap.is_string(e) {
+                vm.str_to_string(e)
+            } else {
+                let r = call_to_string(vm, e)?;
+                String::from_utf16_lossy(vm.str_units(r))
+            });
+        }
+    }
+    Ok(Value::Ref(vm.jstring_utf8(&parts.join(&sep))))
+}
+
+pub(crate) fn str_join_iterable(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let sep_r = args[1].as_ref();
+    let sep = if sep_r == NULL { "null".to_string() } else { vm.str_to_string(sep_r) };
+    let iter = args[2].as_ref();
+    let it_slot = lookup_virtual(vm, iter, "iterator", "()Ljava/util/Iterator;")?;
+    let it = interp::call_slot(vm, it_slot, &[Value::Ref(iter)])?.as_ref();
+    let hn_slot = lookup_virtual(vm, it, "hasNext", "()Z")?;
+    let nx_slot = lookup_virtual(vm, it, "next", "()Ljava/lang/Object;")?;
+    let mut parts = Vec::new();
+    loop {
+        if interp::call_slot(vm, hn_slot, &[Value::Ref(it), Value::null()])?.as_int() == 0 {
+            break;
+        }
+        let e = interp::call_slot(vm, nx_slot, &[Value::Ref(it), Value::null()])?.as_ref();
+        parts.push(if e == NULL {
+            "null".to_string()
+        } else if vm.heap.is_string(e) {
+            vm.str_to_string(e)
+        } else {
+            let r = call_to_string(vm, e)?;
+            let units = vm.str_units(r).to_vec();
+            String::from_utf16_lossy(&units)
+        });
+    }
+    Ok(Value::Ref(vm.jstring_utf8(&parts.join(&sep))))
+}
+
+// ==================== StringBuilder extras ====================
+
+pub(crate) fn sb_append_obj(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let v = args[1];
+    let s = match v {
+        Value::Ref(r) if r == NULL => "null".to_string(),
+        other => value_to_java_string(vm, other)?,
+    };
+    if let Some(Obj::StrBuilder(v)) = vm.heap.get_mut(this) {
+        v.extend(s.encode_utf16());
+    }
+    Ok(args[0])
+}
+
+pub(crate) fn sb_append_sb(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let other = args[1].as_ref();
+    let units = match vm.heap.get(other) {
+        Some(Obj::StrBuilder(v)) => v.clone(),
+        _ => Vec::new(),
+    };
+    if let Some(Obj::StrBuilder(v)) = vm.heap.get_mut(this) {
+        v.extend(units);
+    }
+    Ok(args[0])
+}
+
+pub(crate) fn sb_append_i(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = args[1].as_int().to_string();
+    if let Some(Obj::StrBuilder(v)) = vm.heap.get_mut(args[0].as_ref()) {
+        v.extend(s.encode_utf16());
+    }
+    Ok(args[0])
+}
+pub(crate) fn sb_append_j(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = args[1].as_long().to_string();
+    if let Some(Obj::StrBuilder(v)) = vm.heap.get_mut(args[0].as_ref()) {
+        v.extend(s.encode_utf16());
+    }
+    Ok(args[0])
+}
+pub(crate) fn sb_append_f(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = ggava_runtime::format::java_float_to_string(args[1].as_float());
+    if let Some(Obj::StrBuilder(v)) = vm.heap.get_mut(args[0].as_ref()) {
+        v.extend(s.encode_utf16());
+    }
+    Ok(args[0])
+}
+pub(crate) fn sb_append_d(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = ggava_runtime::format::java_double_to_string(args[1].as_double());
+    if let Some(Obj::StrBuilder(v)) = vm.heap.get_mut(args[0].as_ref()) {
+        v.extend(s.encode_utf16());
+    }
+    Ok(args[0])
+}
+pub(crate) fn sb_append_z(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = if args[1].as_int() != 0 { "true" } else { "false" };
+    if let Some(Obj::StrBuilder(v)) = vm.heap.get_mut(args[0].as_ref()) {
+        v.extend(s.encode_utf16());
+    }
+    Ok(args[0])
+}
+pub(crate) fn sb_append_c(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = char::from_u32(args[1].as_int() as u32).unwrap_or('\u{fffd}');
+    if let Some(Obj::StrBuilder(v)) = vm.heap.get_mut(args[0].as_ref()) {
+        v.push(c as u16);
+    }
+    Ok(args[0])
+}
+pub(crate) fn sb_append_cs(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let cs = args[1].as_ref();
+    if cs == NULL {
+        if let Some(Obj::StrBuilder(v)) = vm.heap.get_mut(args[0].as_ref()) {
+            v.extend("null".encode_utf16());
+        }
+        return Ok(args[0]);
+    }
+    if vm.heap.is_string(cs) {
+        let s = vm.str_to_string(cs);
+        if let Some(Obj::StrBuilder(v)) = vm.heap.get_mut(args[0].as_ref()) {
+            v.extend(s.encode_utf16());
+        }
+        return Ok(args[0]);
+    }
+    let r = call_to_string(vm, cs)?;
+    let s = String::from_utf16_lossy(vm.str_units(r));
+    if let Some(Obj::StrBuilder(v)) = vm.heap.get_mut(args[0].as_ref()) {
+        v.extend(s.encode_utf16());
+    }
+    Ok(args[0])
+}
+
+pub(crate) fn sb_insert_i(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = args[2].as_int().to_string();
+    insert_units(vm, args[0].as_ref(), args[1].as_int() as usize, &s);
+    Ok(args[0])
+}
+pub(crate) fn sb_insert_j(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = args[2].as_long().to_string();
+    insert_units(vm, args[0].as_ref(), args[1].as_int() as usize, &s);
+    Ok(args[0])
+}
+
+fn insert_units(vm: &mut Vm, this: Ref, at: usize, s: &str) {
+    if let Some(Obj::StrBuilder(v)) = vm.heap.get_mut(this) {
+        let at = at.min(v.len());
+        for (i, u) in s.encode_utf16().enumerate() {
+            v.insert(at + i, u);
+        }
+    }
+}
+
+pub(crate) fn random_next_raw(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let bits = args[1].as_int() as u32;
+    Ok(Value::Int(random_next(vm, this, bits)))
+}
+// ==================== java.util.Formatter core ====================
+
+/// Renders one % conversion. Java Formatter semantics: HALF_UP rounding
+/// for f/e (differences only at exact half-way digits), min-2-digit
+/// exponents with sign, grouping every 3 digits.
+fn fmt_one(
+    vm: &mut Vm,
+    spec: &str,
+    conv: char,
+    arg: Value,
+) -> Result<String, Throw> {
+    // spec = flags+width+precision between '%' and conv, e.g. "-05.2"
+    let mut left = false;
+    let mut zero = false;
+    let mut plus = false;
+    let mut space = false;
+    let mut comma = false;
+    let mut upper = false;
+    let mut width: Option<usize> = None;
+    let mut prec: Option<usize> = None;
+    let mut chars = spec.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        match c {
+            '-' => { left = true; chars.next(); }
+            '0' => { zero = true; chars.next(); }
+            '+' => { plus = true; chars.next(); }
+            ' ' => { space = true; chars.next(); }
+            ',' => { comma = true; chars.next(); }
+            '#' => { chars.next(); }
+            '<' => { chars.next(); } // arg reuse — approximated as previous (ignored)
+            _ => break,
+        }
+    }
+    let mut w = String::new();
+    while let Some(&c) = chars.peek() {
+        if c.is_ascii_digit() {
+            w.push(c);
+            chars.next();
+        } else {
+            break;
+        }
+    }
+    width = Some(w.parse().unwrap_or(0));
+    if chars.peek() == Some(&'.') {
+        chars.next();
+        let mut p = String::new();
+        while let Some(&c) = chars.peek() {
+            if c.is_ascii_digit() {
+                p.push(c);
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        prec = Some(p.parse().unwrap_or(0));
+    }
+    let _ = chars.next(); // the conv char (already known)
+
+    let is_upper_conv = conv.is_uppercase();
+    let base_conv = conv.to_ascii_lowercase();
+    upper = is_upper_conv;
+
+    let body: String = match base_conv {
+        'd' => {
+            let v = match arg {
+                Value::Int(i) => i.to_string(),
+                Value::Long(l) => l.to_string(),
+                Value::Ref(r) if r == NULL => "null".to_string(),
+                Value::Ref(r) => match unbox_num(vm, Value::Ref(r)) {
+                    Value::Int(i) => i.to_string(),
+                    Value::Long(l) => l.to_string(),
+                    other => value_to_java_string(vm, other)?,
+                },
+                other => value_to_java_string(vm, other)?,
+            };
+            let (sign, digits) = if let Some(rest) = v.strip_prefix('-') { ("-", rest.to_string()) } else if plus { ("+", v.clone()) } else if space { (" ", v.clone()) } else { ("", v.clone()) };
+            let digits = if comma { group_thousands(&digits) } else { digits };
+            format!("{sign}{digits}")
+        }
+        's' => {
+            let s = match &arg {
+                Value::Ref(r) if *r == NULL => "null".to_string(),
+                other => value_to_java_string(vm, *other)?,
+            };
+            s
+        }
+        'c' => match arg {
+            Value::Int(i) => char::from_u32(i as u32).unwrap_or('\u{fffd}').to_string(),
+            other => value_to_java_string(vm, other)?,
+        },
+        'b' => match arg {
+            Value::Int(i) => (i != 0).to_string(),
+            Value::Ref(r) if r == NULL => "false".to_string(),
+            Value::Ref(_) => "true".to_string(),
+            _ => "true".to_string(),
+        },
+        'x' | 'o' => {
+            let v = match arg {
+                Value::Int(i) => i as u32 as u64,
+                Value::Long(l) => l as u64,
+                Value::Ref(r) if r == NULL => return Err(throw_npe(vm, None)),
+                Value::Ref(r) => match unbox_num(vm, Value::Ref(r)) {
+                    Value::Int(i) => i as u32 as u64,
+                    Value::Long(l) => l as u64,
+                    _ => return Err(throw_illegal_arg(vm, "x/o needs integral arg")),
+                },
+                _ => return Err(throw_illegal_arg(vm, "x/o needs integral arg")),
+            };
+            if base_conv == 'x' {
+                format!("{v:x}")
+            } else {
+                format!("{v:o}")
+            }
+        }
+        'f' | 'e' | 'g' => {
+            let v = match arg {
+                Value::Float(f) => f as f64,
+                Value::Double(d) => d,
+                Value::Ref(r) if r == NULL => return Err(throw_npe(vm, None)),
+                Value::Ref(r) => match unbox_num(vm, Value::Ref(r)) {
+                    Value::Float(f) => f as f64,
+                    Value::Double(d) => d,
+                    Value::Int(i) => i as f64,
+                    Value::Long(l) => l as f64,
+                    _ => return Err(throw_illegal_arg(vm, "f/e/g needs floating arg")),
+                },
+                _ => return Err(throw_illegal_arg(vm, "f/e/g needs floating arg")),
+            };
+            if v.is_nan() {
+                if upper { "NaN".to_string() } else { "NaN".to_string() }
+            } else if v.is_infinite() {
+                let s = if v > 0.0 { "Infinity" } else { "-Infinity" };
+                s.to_string()
+            } else if base_conv == 'f' {
+                let p = prec.unwrap_or(6);
+                let s = format!("{:.*}", p, v);
+                let s = round_half_up_str(&s, p);
+                let s = if comma { group_float(&s) } else { s };
+                s
+            } else if base_conv == 'e' {
+                let p = prec.unwrap_or(6);
+                let s = format!("{:.*e}", p, v);
+                fix_java_e(&s)
+            } else {
+                // %g: significant digits = prec (default 6); pick %e when
+                // exponent < -4 or >= precision, strip trailing zeros.
+                let p = prec.unwrap_or(6).max(1);
+                let mag = if v == 0.0 { 0 } else { v.abs().log10().floor() as i32 };
+                if mag < -4 || mag >= p as i32 {
+                    let s = format!("{:.*e}", p - 1, v);
+                    let s = strip_trailing_zeros_mantissa(&fix_java_e(&s));
+                    s
+                } else {
+                    let decimals = (p as i32 - 1 - mag).max(0) as usize;
+                    let s = format!("{:.*}", decimals, v);
+                    let s = strip_trailing_zeros_frac(&s);
+                    s
+                }
+            }
+        }
+        '%' => "%".to_string(),
+        'n' => "\n".to_string(),
+        other => {
+            return Err(throw_illegal_arg(
+                vm,
+                &format!("unknown conversion %{other}"),
+            ))
+        }
+    };
+    let body = if upper && matches!(base_conv, 'x' | 's' | 'e' | 'g') {
+        if base_conv == 'x' { body.to_uppercase() } else { body }
+    } else {
+        body
+    };
+    // width padding
+    match width {
+        Some(w) if w > body.chars().count() => {
+            let pad = w - body.chars().count();
+            if left {
+                Ok(format!("{body}{}", " ".repeat(pad)))
+            } else if zero && matches!(base_conv, 'd' | 'f' | 'e' | 'g' | 'x' | 'o') {
+                // zero-pad after sign
+                let (sign, rest) = split_sign(&body);
+                Ok(format!("{sign}{}{}", "0".repeat(pad), rest))
+            } else {
+                Ok(format!("{}{}", " ".repeat(pad), body))
+            }
+        }
+        _ => Ok(body),
+    }
+}
+
+fn split_sign(s: &str) -> (&str, &str) {
+    match s.chars().next() {
+        Some(c @ ('-' | '+' | ' ')) => (&s[..c.len_utf8()], &s[c.len_utf8()..]),
+        _ => ("", s),
+    }
+}
+
+fn group_thousands(digits: &str) -> String {
+    let mut out = String::new();
+    let n = digits.len();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (n - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn group_float(s: &str) -> String {
+    let (int_part, rest) = match s.find('.') {
+        Some(i) => (&s[..i], &s[i..]),
+        None => (s, ""),
+    };
+    format!("{}{}", group_thousands(int_part), rest)
+}
+
+/// HALF_UP rounding of an already-formatted decimal string.
+fn round_half_up_str(s: &str, prec: usize) -> String {
+    if !s.contains('.') || prec == 0 {
+        return s.to_string();
+    }
+    let keep = s.find('.').unwrap() + 1 + prec;
+    if keep >= s.len() {
+        return s.to_string();
+    }
+    let next = s.as_bytes()[keep];
+    if next >= b'5' {
+        // increment the kept part as a decimal string
+        let head = &s[..keep];
+        let neg = head.starts_with('-');
+        let digits: String = head.chars().filter(|c| c.is_ascii_digit()).collect();
+        let dot_at = head.find('.').unwrap();
+        let mut arr: Vec<u8> = digits.bytes().collect();
+        let mut i = arr.len();
+        loop {
+            if i == 0 {
+                arr.insert(0, b'1');
+                break;
+            }
+            i -= 1;
+            if arr[i] == b'9' {
+                arr[i] = b'0';
+            } else {
+                arr[i] += 1;
+                break;
+            }
+        }
+        let mut out = String::new();
+        if neg {
+            out.push('-');
+        }
+        for (i, b) in arr.iter().enumerate() {
+            if i == dot_at {
+                out.push('.');
+            }
+            out.push(*b as char);
+        }
+        if (out.matches('.').count() as usize) < 1 {
+            // all integer digits — keep the decimal point if present
+        }
+        out
+    } else {
+        s[..keep].to_string()
+    }
+}
+
+/// Rust `{:e}` gives `1.234568e4`; Java wants `1.234568e+04`.
+fn fix_java_e(s: &str) -> String {
+    let (mant, exp) = s.split_once('e').unwrap_or((s, "0"));
+    let (sign, digits) = if let Some(d) = exp.strip_prefix('-') { ("-", d) } else { ("+", exp) };
+    let digits = if digits.len() < 2 { format!("0{digits}") } else { digits.to_string() };
+    format!("{mant}e{sign}{digits}")
+}
+
+fn strip_trailing_zeros_mantissa(s: &str) -> String {
+    let (mant, exp) = s.split_once('e').unwrap_or((s, ""));
+    let mant = if mant.contains('.') {
+        let t = mant.trim_end_matches('0').trim_end_matches('.');
+        t.to_string()
+    } else {
+        mant.to_string()
+    };
+    format!("{mant}e{exp}")
+}
+
+fn strip_trailing_zeros_frac(s: &str) -> String {
+    if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+/// String.format(fmt, args) core. args = the real Object[] array.
+pub(crate) fn java_format(vm: &mut Vm, fmt_r: Ref, args_ref: Ref) -> Result<Value, Throw> {
+    let fmt = vm.str_units(fmt_r).to_vec();
+    let args: Vec<Value> = match vm.heap.get(args_ref) {
+        Some(Obj::RefArray { elems, .. }) => elems.iter().map(|&r| Value::Ref(r)).collect(),
+        _ => Vec::new(),
+    };
+    let mut out = String::new();
+    let mut spec = String::new();
+    let mut in_spec = false;
+    let mut arg_i = 0usize;
+    let mut it = fmt.iter().copied().peekable();
+    while let Some(c) = it.next() {
+        let ch = char::from_u32(c as u32).unwrap_or('\u{fffd}');
+        if in_spec {
+            if ch == '%' {
+                out.push('%');
+                in_spec = false;
+                continue;
+            }
+            spec.push(ch);
+            if ch.is_ascii_alphabetic() || ch == '%' || ch == 'n' {
+                in_spec = false;
+                let conv = spec.chars().last().unwrap();
+                // explicit argindex like "2$"
+                let idx = {
+                    let head = &spec[..spec.len() - 1];
+                    if let Some(p) = head.find('$') {
+                        head[..p].parse::<usize>().ok()
+                    } else {
+                        None
+                    }
+                };
+                if conv == '%' || conv == 'n' {
+                    out.push_str(&fmt_one(vm, &spec, conv, Value::null())?);
+                } else {
+                    let a = match idx {
+                        Some(i) if i >= 1 => args.get(i - 1).copied().unwrap_or(Value::null()),
+                        _ => {
+                            let a = args.get(arg_i).copied().unwrap_or(Value::null());
+                            arg_i += 1;
+                            a
+                        }
+                    };
+                    out.push_str(&fmt_one(vm, &spec, conv, a)?);
+                }
+                spec.clear();
+            }
+        } else if ch == '%' {
+            in_spec = true;
+            spec.clear();
+        } else {
+            out.push(ch);
+        }
+    }
+    Ok(Value::Ref(vm.jstring_utf8(&out)))
+}
+
+/// Unboxes boxed numerics (Integer/Long/Float/Double/Boolean instances
+/// carry their value in field slot 0).
+fn unbox_num(vm: &mut Vm, arg: Value) -> Value {
+    match arg {
+        Value::Ref(r) if r != NULL && !vm.heap.is_string(r) => {
+            let v = get_field_value(vm, r);
+            match v {
+                Value::Vacant => arg,
+                other => other,
+            }
+        }
+        other => other,
+    }
+}
+
+pub(crate) fn str_format(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // static: [null, fmt, args-array]
+    let fmt_r = args[1].as_ref();
+    if fmt_r == NULL {
+        return Err(throw_npe(vm, None));
+    }
+    let arr = args[2].as_ref();
+    java_format(vm, fmt_r, arr)
+}
+
+pub(crate) fn ps_printf(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // instance: [this, fmt, args-array]
+    let this = args[0].as_ref();
+    if this == NULL {
+        return Err(throw_npe(vm, None));
+    }
+    let fmt_r = args[1].as_ref();
+    let v = java_format(vm, fmt_r, args[2].as_ref())?;
+    let s = match v {
+        Value::Ref(r) => String::from_utf16_lossy(vm.str_units(r)),
+        _ => String::new(),
+    };
+    ps_write_s(vm, this, &s);
+    Ok(args[0])
+}
+
+pub(crate) fn ps_format_static(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    str_format(vm, args)
+}
+// ==================== java/util/ArrayList$ArrayListSpliterator ====================
+// Runs against the real instance fields (list/index/fence) set by the real
+// <init>; element access goes through the Obj::ArrayList native core.
+
+fn spli_list(vm: &mut Vm, this: Ref) -> Ref {
+    for (n, d) in [
+        ("this$0", "Ljava/util/ArrayList;"),
+        ("list", "Ljava/util/ArrayList;"),
+    ] {
+        if let Value::Ref(r) = get_field_value_local(vm, this, n, d) {
+            if r != NULL {
+                return r;
+            }
+        }
+    }
+    NULL
+}
+
+fn spli_index(vm: &mut Vm, this: Ref) -> usize {
+    match get_field_value_local(vm, this, "index", "I") {
+        Value::Int(i) => i.max(0) as usize,
+        _ => 0,
+    }
+}
+
+fn spli_set_index(vm: &mut Vm, this: Ref, i: usize) {
+    set_inst_field(vm, this, "index", "I", Value::Int(i as i32));
+}
+
+pub(crate) fn spli_get_fence(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let list = spli_list(vm, this);
+    let len = al_elems(vm, list).len();
+    set_inst_field(vm, this, "fence", "I", Value::Int(len as i32));
+    Ok(Value::Int(len as i32))
+}
+
+pub(crate) fn spli_estimate_size(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let fence = match get_field_value_local(vm, this, "fence", "I") {
+        Value::Int(i) if i >= 0 => i as usize,
+        _ => {
+            let list = spli_list(vm, this);
+            let len = al_elems(vm, list).len();
+            set_inst_field(vm, this, "fence", "I", Value::Int(len as i32));
+            len
+        }
+    };
+    Ok(Value::Long((fence.saturating_sub(spli_index(vm, this))) as i64))
+}
+
+pub(crate) fn spli_try_advance(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let action = args[1].as_ref();
+    let list = spli_list(vm, this);
+    let elems = al_elems(vm, list);
+    let i = spli_index(vm, this);
+    if i >= elems.len() {
+        return Ok(Value::Int(0));
+    }
+    set_inst_field(vm, this, "index", "I", Value::Int((i + 1) as i32));
+    if action != NULL {
+        interp::call_virtual_general(vm, action, "accept", "(Ljava/lang/Object;)V",
+            &[Value::Ref(action), Value::Ref(elems[i])])?;
+    }
+    Ok(Value::Int(1))
+}
+
+pub(crate) fn spli_for_each_remaining(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let action = args[1].as_ref();
+    let list = spli_list(vm, this);
+    let elems = al_elems(vm, list);
+    let mut i = spli_index(vm, this);
+    while i < elems.len() {
+        set_inst_field(vm, this, "index", "I", Value::Int((i + 1) as i32));
+        if action != NULL {
+            interp::call_virtual_general(vm, action, "accept", "(Ljava/lang/Object;)V",
+                &[Value::Ref(action), Value::Ref(elems[i])])?;
+        }
+        i += 1;
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn spli_try_split(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::null()) // sequential streams only (documented)
+}
+
+pub(crate) fn spli_characteristics(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    // ORDERED | SIZED | SUBSIZED
+    Ok(Value::Int(0x4040))
+}
+
+pub(crate) fn spli_get_comparator(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Err(throw_new(vm, "java/lang/IllegalStateException", None))
+}
+
+// ==================== java.util.regex (mini engine) ====================
+
+fn rx_compile(vm: &mut Vm, pattern_r: Ref) -> Result<ggava_runtime::regex::Regex, Throw> {
+    let pat = vm.str_to_string(pattern_r);
+    ggava_runtime::regex::compile(&pat).map_err(|e| {
+        throw_new(vm, "java/util/regex/PatternSyntaxException", Some(&e))
+    })
+}
+
+fn rx_text(vm: &Vm, r: Ref) -> String {
+    if vm.heap.is_string(r) {
+        vm.str_to_string(r)
+    } else {
+        String::new()
+    }
+}
+
+fn rx_new_pattern(vm: &mut Vm, pat_r: Ref) -> Result<Ref, Throw> {
+    let re = rx_compile(vm, pat_r)?;
+    let p_idx = rcls(vm, "java/util/regex/Pattern")?;
+    let fields = default_instance(vm, p_idx);
+    let r = vm.alloc(Obj::Instance { class: p_idx, fields });
+    set_inst_field(vm, r, "pattern", "Ljava/lang/String;", Value::Ref(pat_r));
+    // The real matcher() checks `compiled` and would otherwise re-run the
+    // real compilation over the pattern string.
+    set_inst_field(vm, r, "compiled", "Z", Value::Int(1));
+    vm.regex_patterns.insert(r, re);
+    Ok(r)
+}
+
+pub(crate) fn rx_pattern_compile(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        eprintln!("[rx] Pattern.compile called");
+    }
+    let pat_r = args[1].as_ref();
+    if pat_r == NULL {
+        return Err(throw_npe(vm, None));
+    }
+    Ok(Value::Ref(rx_new_pattern(vm, pat_r)?))
+}
+
+pub(crate) fn rx_pattern_matches(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // static: [null, regex, input]
+    let re = rx_compile(vm, args[1].as_ref())?;
+    let text = rx_text(vm, args[2].as_ref());
+    let chars: Vec<char> = text.chars().collect();
+    Ok(Value::Int(ggava_runtime::regex::find(&re, &chars, 0, true).is_some() as i32))
+}
+
+/// String.indent(n): Java semantics — pad each line (n>0 adds spaces at the
+/// start; n<0 strips up to |n| leading whitespace), join with newline.
+pub(crate) fn str_indent(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = vm.str_to_string(args[0].as_ref());
+    let n = args[1].as_int();
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for c in s.chars() {
+        match c {
+            '\n' => lines.push(std::mem::take(&mut cur)),
+            '\r' => {}
+            _ => cur.push(c),
+        }
+    }
+    lines.push(cur);
+    if lines.last().map(|l| l.is_empty()).unwrap_or(false) {
+        lines.pop();
+    }
+    let mut out = String::new();
+    for line in lines.iter() {
+        if n > 0 {
+            out.push_str(&" ".repeat(n as usize));
+            out.push_str(line);
+        } else {
+            let strip = (-(n as i64)) as usize;
+            let mut cut = line.len();
+            for (i, c) in line.char_indices() {
+                if i >= strip || !c.is_whitespace() {
+                    cut = i;
+                    break;
+                }
+                cut = i + c.len_utf8();
+            }
+            out.push_str(&line[cut.min(line.len())..]);
+        }
+        out.push('\n');
+    }
+    Ok(Value::Ref(vm.jstring_utf8(&out)))
+}
+
+/// String.lines(): split on \n, \r\n or \r and stream the lines through a
+/// real ArrayList-backed stream (reuses the working collection path).
+pub(crate) fn str_lines(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = match args[0] {
+        Value::Ref(r) => vm.str_to_string(r),
+        _ => String::new(),
+    };
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '\n' => {
+                lines.push(std::mem::take(&mut cur));
+            }
+            '\r' => {
+                if it.peek() == Some(&'\n') {
+                    it.next();
+                }
+                lines.push(std::mem::take(&mut cur));
+            }
+            _ => cur.push(c),
+        }
+    }
+    lines.push(cur);
+    let idx = rcls(vm, "java/util/ArrayList")?;
+    let elems = lines.into_iter().map(|l| vm.jstring_utf8(&l)).collect();
+    let list = vm.alloc(Obj::ArrayList { elems });
+    let slot = ggava_runtime::helpers::lookup_virtual(vm, list, "stream", "()Ljava/util/stream/Stream;")?;
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        let cls_name = vm.classes.get(slot.class_idx).name.to_string();
+        let kind_s = match slot.kind {
+            ggava_runtime::class::MethodKind::Native(_) => "native",
+            ggava_runtime::class::MethodKind::Java => "java",
+            ggava_runtime::class::MethodKind::Abstract => "abstract",
+        };
+        eprintln!("[strlines] slot cls={} kind={}", cls_name, kind_s);
+    }
+    let v = interp::call_slot(vm, slot, &[Value::Ref(list)])?;
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        eprintln!("[strlines] returned kind={:?}", std::mem::discriminant(&v));
+    }
+    Ok(v)
+}
+
+/// Our strings are UTF-16 units: coder=1 (UTF16), value = big-endian pairs
+/// (JDK StringUTF16 layout).
+pub(crate) fn str_coder(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(1))
+}
+
+pub(crate) fn str_value(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let units = vm.str_units(args[0].as_ref());
+    let mut bytes = Vec::with_capacity(units.len() * 2);
+    for u in units.iter() {
+        bytes.push(*u & 0xff);
+        bytes.push(*u >> 8);
+    }
+    let arr = vm.alloc(Obj::ByteArray(bytes.into_iter().map(|b| b as i8).collect()));
+    Ok(Value::Ref(arr))
+}
+
+pub(crate) fn rx_string_matches(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let re = rx_compile(vm, args[1].as_ref())?;
+    let text = rx_text(vm, args[0].as_ref());
+    let chars: Vec<char> = text.chars().collect();
+    Ok(Value::Int(ggava_runtime::regex::find(&re, &chars, 0, true).is_some() as i32))
+}
+
+pub(crate) fn rx_string_split(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let re = rx_compile(vm, args[1].as_ref())?;
+    let text = rx_text(vm, args[0].as_ref());
+    // 1-arg split = limit 0; positive limit bounds the number of parts and
+    // keeps the remainder unsplit; negative/0 = unlimited, trailing empties
+    // removed only for limit 0.
+    let limit = if args.len() > 2 { args[2].as_int() } else { 0 };
+    let chars: Vec<char> = text.chars().collect();
+    let mut parts: Vec<String> = Vec::new();
+    let mut last = 0usize;
+    let mut pos = 0usize;
+    let bounded = limit > 0;
+    loop {
+        if bounded && parts.len() + 1 == limit as usize {
+            break;
+        }
+        match ggava_runtime::regex::find(&re, &chars, pos, false) {
+            Some(mr) => {
+                let (s, e) = mr.groups[0];
+                if s == e && s == chars.len() {
+                    break;
+                }
+                parts.push(chars[last..s].iter().collect());
+                last = e;
+                pos = if e == s { e + 1 } else { e };
+                if pos > chars.len() {
+                    break;
+                }
+            }
+            None => break,
+        }
+    }
+    parts.push(chars[last.min(chars.len())..].iter().collect());
+    if limit == 0 {
+        while parts.len() > 1 && parts.last().map(|p| p.is_empty()).unwrap_or(false) {
+            parts.pop();
+        }
+    }
+    let elems = parts.into_iter().map(|p| vm.jstring_utf8(&p)).collect();
+    Ok(Value::Ref(vm.alloc(Obj::RefArray { elems, comp: "Ljava/lang/String;".to_string() })))
+}
+
+pub(crate) fn rx_string_replace_all(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let re = rx_compile(vm, args[1].as_ref())?;
+    let text = rx_text(vm, args[0].as_ref());
+    let repl = rx_text(vm, args[2].as_ref());
+    Ok(Value::Ref(vm.jstring_utf8(&ggava_runtime::regex::replace_all(&re, &text, &repl))))
+}
+
+pub(crate) fn rx_string_replace_first(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let re = rx_compile(vm, args[1].as_ref())?;
+    let text = rx_text(vm, args[0].as_ref());
+    let repl = rx_text(vm, args[2].as_ref());
+    let chars: Vec<char> = text.chars().collect();
+    let repl_chars: Vec<char> = repl.chars().collect();
+    match ggava_runtime::regex::find(&re, &chars, 0, false) {
+        Some(mr) => {
+            let (s, e) = mr.groups[0];
+            let mut out = String::new();
+            for &c in &chars[..s] {
+                out.push(c);
+            }
+            let mut i = 0;
+            while i < repl_chars.len() {
+                if repl_chars[i] == '$' && i + 1 < repl_chars.len() && repl_chars[i + 1].is_ascii_digit() {
+                    let g = repl_chars[i + 1] as usize - '0' as usize;
+                    if g < mr.groups.len() {
+                        let (gs, ge) = mr.groups[g];
+                        for &c in &chars[gs..ge] {
+                            out.push(c);
+                        }
+                    }
+                    i += 2;
+                } else {
+                    out.push(repl_chars[i]);
+                    i += 1;
+                }
+            }
+            for &c in &chars[e..] {
+                out.push(c);
+            }
+            Ok(Value::Ref(vm.jstring_utf8(&out)))
+        }
+        None => Ok(args[0]),
+    }
+}
+
+fn rx_matcher_pattern_ast(vm: &mut Vm, this: Ref) -> Result<ggava_runtime::regex::Regex, Throw> {
+    // The real Matcher stores the pattern in `parentPattern`.
+    let p_r = match get_field_value_local(vm, this, "parentPattern", "Ljava/util/regex/Pattern;") {
+        Value::Ref(r) => r,
+        _ => NULL,
+    };
+    match vm.regex_patterns.get(&p_r) {
+        Some(re) => Ok(ggava_runtime::regex::Regex { root: re.root.clone(), n_groups: re.n_groups }),
+        None => Err(throw_new(vm, "java/lang/IllegalStateException", Some("no compiled pattern"))),
+    }
+}
+
+fn rx_matcher_text(vm: &mut Vm, this: Ref) -> Result<Vec<char>, Throw> {
+    let t_r = match get_field_value_local(vm, this, "text", "Ljava/lang/CharSequence;") {
+        Value::Ref(r) => r,
+        _ => NULL,
+    };
+    if t_r == NULL {
+        return Err(throw_npe(vm, None));
+    }
+    let s = vm.str_to_string(t_r);
+    Ok(s.chars().collect())
+}
+
+pub(crate) fn rx_matcher_matches(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let re = rx_matcher_pattern_ast(vm, this)?;
+    let chars = rx_matcher_text(vm, this)?;
+    let mut groups: Vec<(usize, usize)> = vec![(0, 0); re.n_groups + 1];
+    let mut m = ggava_runtime::regex::find(&re, &chars, 0, true).map(|mr| mr.groups);
+    match m.as_mut() {
+        Some(g) => {
+            vm.regex_mstate.insert(this, (chars.len(), g.clone()));
+            Ok(Value::Int(1))
+        }
+        None => Ok(Value::Int(0)),
+    }
+}
+
+pub(crate) fn rx_matcher_find(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let re = rx_matcher_pattern_ast(vm, this)?;
+    let chars = rx_matcher_text(vm, this)?;
+    let pos = vm.regex_mstate.get(&this).map(|(p, _)| *p).unwrap_or(0);
+    match ggava_runtime::regex::find(&re, &chars, pos.min(chars.len()), false) {
+        Some(mr) => {
+            let end = mr.groups[0].1;
+            vm.regex_mstate.insert(this, (if end == mr.groups[0].0 { end + 1 } else { end }, mr.groups.clone()));
+            Ok(Value::Int(1))
+        }
+        None => Ok(Value::Int(0)),
+    }
+}
+
+/// Matcher.find(int start): JDK semantics = reset + search from `start`
+/// (interpreted search() reads parentPattern.compiled, which is null here —
+/// the compiled tree lives natively — so the overload must be native too).
+pub(crate) fn rx_matcher_find_from(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let re = rx_matcher_pattern_ast(vm, this)?;
+    let chars = rx_matcher_text(vm, this)?;
+    let from = args[1].as_int().max(0) as usize;
+    match ggava_runtime::regex::find(&re, &chars, from.min(chars.len()), false) {
+        Some(mr) => {
+            let end = mr.groups[0].1;
+            vm.regex_mstate.insert(this, (if end == mr.groups[0].0 { end + 1 } else { end }, mr.groups.clone()));
+            Ok(Value::Int(1))
+        }
+        None => Ok(Value::Int(0)),
+    }
+}
+
+pub(crate) fn rx_matcher_group(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let gi = if args.len() > 1 { args[1].as_int().max(0) as usize } else { 0 };
+    let chars = rx_matcher_text(vm, this)?;
+    let (_, groups) = vm
+        .regex_mstate
+        .get(&this)
+        .cloned()
+        .ok_or_else(|| throw_new(vm, "java/lang/IllegalStateException", Some("no match found")))?;
+    if gi >= groups.len() {
+        return Err(throw_aioobe(vm, gi, groups.len()));
+    }
+    let (s, e) = groups[gi];
+    let s_str: String = chars[s.min(chars.len())..e.min(chars.len())].iter().collect();
+    Ok(Value::Ref(vm.jstring_utf8(&s_str)))
+}
+
+pub(crate) fn rx_matcher_group_count(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let re = rx_matcher_pattern_ast(vm, this)?;
+    Ok(Value::Int(re.n_groups as i32))
+}
+
+pub(crate) fn rx_matcher_start(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let gi = if args.len() > 1 { args[1].as_int().max(0) as usize } else { 0 };
+    let (_, groups) = vm
+        .regex_mstate
+        .get(&this)
+        .cloned()
+        .ok_or_else(|| throw_new(vm, "java/lang/IllegalStateException", Some("no match found")))?;
+    if gi >= groups.len() {
+        return Err(throw_aioobe(vm, gi, groups.len()));
+    }
+    Ok(Value::Int(groups[gi].0 as i32))
+}
+
+pub(crate) fn rx_matcher_end(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let gi = if args.len() > 1 { args[1].as_int().max(0) as usize } else { 0 };
+    let (_, groups) = vm
+        .regex_mstate
+        .get(&this)
+        .cloned()
+        .ok_or_else(|| throw_new(vm, "java/lang/IllegalStateException", Some("no match found")))?;
+    if gi >= groups.len() {
+        return Err(throw_aioobe(vm, gi, groups.len()));
+    }
+    Ok(Value::Int(groups[gi].1 as i32))
+}
+
+pub(crate) fn rx_matcher_replace_all(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let re = rx_matcher_pattern_ast(vm, this)?;
+    let chars = rx_matcher_text(vm, this)?;
+    let repl = match args[1] {
+        Value::Ref(r) => String::from_utf16_lossy(vm.str_units(r)),
+        _ => String::new(),
+    };
+    let text: String = chars.iter().collect();
+    Ok(Value::Ref(vm.jstring_utf8(&ggava_runtime::regex::replace_all(&re, &text, &repl))))
+}
+
+pub(crate) fn rx_matcher_reset(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    vm.regex_mstate.remove(&this);
+    Ok(args[0])
+}

@@ -1,0 +1,139 @@
+{
+  "startup": {
+    "ggava": {
+      "verified": true,
+      "n": 8,
+      "min_ms": 2.09,
+      "p50_ms": 2.17,
+      "p99_ms": 2.21,
+      "max_ms": 2.21,
+      "peak_rss_kb_median": 10928
+    },
+    "hotspot": {
+      "verified": true,
+      "n": 8,
+      "min_ms": 26.47,
+      "p50_ms": 27.62,
+      "p99_ms": 29.14,
+      "max_ms": 29.14,
+      "peak_rss_kb_median": 41796
+    },
+    "speedup_p50": 12.73
+  },
+  "workloads": {
+    "Fib": {
+      "ggava": {
+        "verified": true,
+        "n": 10,
+        "min_ms": 59.87,
+        "p50_ms": 60.05,
+        "p99_ms": 60.91,
+        "max_ms": 60.91,
+        "peak_rss_kb_median": 10932
+      },
+      "hotspot": {
+        "verified": true,
+        "n": 8,
+        "min_ms": 27.25,
+        "p50_ms": 28.05,
+        "p99_ms": 31.56,
+        "max_ms": 31.56,
+        "peak_rss_kb_median": 42006
+      },
+      "hotspot_speedup_steady": 2.14,
+      "ggava_startup_advantage": 0.46
+    },
+    "Primes": {
+      "ggava": {
+        "verified": true,
+        "n": 10,
+        "min_ms": 142.07,
+        "p50_ms": 142.42,
+        "p99_ms": 142.93,
+        "max_ms": 142.93,
+        "peak_rss_kb_median": 10932
+      },
+      "hotspot": {
+        "verified": true,
+        "n": 8,
+        "min_ms": 31.54,
+        "p50_ms": 40.64,
+        "p99_ms": 42.01,
+        "max_ms": 42.01,
+        "peak_rss_kb_median": 42244
+      },
+      "hotspot_speedup_steady": 3.5,
+      "ggava_startup_advantage": 0.22
+    },
+    "Strings": {
+      "ggava": {
+        "verified": true,
+        "n": 10,
+        "min_ms": 52.62,
+        "p50_ms": 53.11,
+        "p99_ms": 54.35,
+        "max_ms": 54.35,
+        "peak_rss_kb_median": 10932
+      },
+      "hotspot": {
+        "verified": true,
+        "n": 8,
+        "min_ms": 39.87,
+        "p50_ms": 44.4,
+        "p99_ms": 66.76,
+        "max_ms": 66.76,
+        "peak_rss_kb_median": 42752
+      },
+      "hotspot_speedup_steady": 1.2,
+      "ggava_startup_advantage": 0.76
+    },
+    "Sort": {
+      "ggava": {
+        "verified": true,
+        "n": 10,
+        "min_ms": 28.07,
+        "p50_ms": 28.21,
+        "p99_ms": 29.57,
+        "max_ms": 29.57,
+        "peak_rss_kb_median": 10932
+      },
+      "hotspot": {
+        "verified": true,
+        "n": 8,
+        "min_ms": 75.51,
+        "p50_ms": 82.48,
+        "p99_ms": 105.95,
+        "max_ms": 105.95,
+        "peak_rss_kb_median": 46056
+      },
+      "hotspot_speedup_steady": 0.34,
+      "ggava_startup_advantage": 2.69
+    },
+    "Lists": {
+      "ggava": {
+        "verified": true,
+        "n": 10,
+        "min_ms": 88.08,
+        "p50_ms": 89.04,
+        "p99_ms": 94.74,
+        "max_ms": 94.74,
+        "peak_rss_kb_median": 13708
+      },
+      "hotspot": {
+        "verified": true,
+        "n": 8,
+        "min_ms": 70.87,
+        "p50_ms": 74.08,
+        "p99_ms": 76.61,
+        "max_ms": 76.61,
+        "peak_rss_kb_median": 48916
+      },
+      "hotspot_speedup_steady": 1.2,
+      "ggava_startup_advantage": 0.8
+    }
+  },
+  "env": {
+    "java": "/home/z/my-project/tools/jdk-21/bin/java",
+    "runs": 8
+  }
+}

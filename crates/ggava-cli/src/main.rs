@@ -1,0 +1,117 @@
+//! `ggava` — the Java runtime launcher.
+//!
+//! Usage mirrors `java`:
+//!   ggava [-cp / -classpath <path>] [-jar <jar>] <mainclass> [args...]
+//!   ggava [-cp <path>] -jar <jar> [args...]
+
+use ggava_runtime::{jar_main_class, run_main, Classpath, VmError};
+
+fn usage() -> ! {
+    eprintln!("Usage: ggava [options] <mainclass> [args...]");
+    eprintln!("       ggava [options] -jar <jarfile> [args...]");
+    eprintln!("Options: -cp / -classpath <dirs and jar files, ':'-separated>");
+    std::process::exit(2);
+}
+
+fn main() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let mut classpath_spec = String::new();
+    let mut jar: Option<String> = None;
+    let mut main_class: Option<String> = None;
+    let mut program_args: Vec<String> = Vec::new();
+    // Java 25 mode: run against real java.base classfiles + native shell.
+    let mut jdk_dir: Option<String> = None;
+
+    let mut i = 0;
+    while i < argv.len() {
+        let a = &argv[i];
+        if (a == "-cp" || a == "-classpath") && i + 1 < argv.len() {
+            classpath_spec = argv[i + 1].clone();
+            i += 2;
+        } else if a == "--cp" && i + 1 < argv.len() {
+            classpath_spec = argv[i + 1].clone();
+            i += 2;
+        } else if (a == "--jdk" || a == "-jdk") && i + 1 < argv.len() {
+            jdk_dir = Some(argv[i + 1].clone());
+            i += 2;
+        } else if a == "-jar" && i + 1 < argv.len() {
+            jar = Some(argv[i + 1].clone());
+            i += 2;
+        } else if a == "--version" || a == "-version" {
+            println!("GGava 0.1.0 (Rust runtime)");
+            std::process::exit(0);
+        } else if !a.starts_with('-') {
+            main_class = Some(a.clone());
+            program_args = argv[i + 1..].to_vec();
+            break;
+        } else {
+            eprintln!("ggava: unrecognized option {a}");
+            usage();
+        }
+    }
+
+    let main_class = match (jar, main_class) {
+        (Some(path), _) => {
+            if classpath_spec.is_empty() {
+                classpath_spec = path.clone();
+            } else {
+                classpath_spec = format!("{}:{}", path, classpath_spec);
+            }
+            jar_main_class(&path).unwrap_or_else(|| {
+                eprintln!("ggava: no main manifest attribute in {path}");
+                std::process::exit(1);
+            })
+        }
+        (None, Some(c)) => c.replace('.', "/"),
+        (None, None) => usage(),
+    };
+
+    let cp = if classpath_spec.is_empty() {
+        Classpath::empty()
+    } else {
+        match Classpath::from_string(&classpath_spec) {
+            Ok(cp) => cp,
+            Err(e) => {
+                eprintln!("ggava: {e}");
+                std::process::exit(1);
+            }
+        }
+    };
+
+    let _ = cp;
+    let code = execute(&classpath_spec, &main_class, &program_args, jdk_dir.as_deref());
+    std::process::exit(code);
+}
+
+/// Boots the VM (with the native java.* surface) and runs main().
+fn execute(cp_spec: &str, main_class: &str, args: &[String], jdk_dir: Option<&str>) -> i32 {
+    let result = boot_and_run(cp_spec, main_class, args, jdk_dir);
+    match result {
+        Ok(code) => code,
+        Err(VmError::NoClassDefFound(name)) => {
+            eprintln!(
+                "Error: Could not find or load main class {}\nCaused by: java.lang.NoClassDefFoundError: {}",
+                main_class.replace('/', "."),
+                name.replace('/', ".")
+            );
+            1
+        }
+        Err(e) => {
+            eprintln!("ggava: {e}");
+            1
+        }
+    }
+}
+
+fn boot_and_run(spec: &str, main_class: &str, args: &[String], jdk_dir: Option<&str>) -> Result<i32, VmError> {
+    let cp = if spec.is_empty() {
+        Classpath::empty()
+    } else {
+        Classpath::from_string(spec)?
+    };
+    let mut vm = match jdk_dir {
+        Some(dir) => ggava_stdlib::install_jdk25(cp, std::path::Path::new(dir))?,
+        None => ggava_stdlib::install(cp)?,
+    };
+    run_main(&mut vm, main_class, args)
+}

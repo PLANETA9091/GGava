@@ -1,0 +1,18 @@
+[package]
+name = "ggava-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "GGava execution engine: heap, class registry, bytecode interpreter"
+
+[dependencies]
+ggava-classfile = { path = "../classfile" }
+zip.workspace = true
+ryu = "1"
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "parse"
+harness = false

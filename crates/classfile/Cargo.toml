@@ -1,0 +1,12 @@
+[package]
+name = "ggava-classfile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "JVM classfile parser for GGava (JVMS chapter 4)"
+
+[dependencies]
+
+[[bin]]
+name = "sweep"
+path = "src/bin/sweep.rs"

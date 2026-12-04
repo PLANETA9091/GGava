@@ -1,0 +1,433 @@
+//! Heap: a slab of objects addressed by `Ref` (index + 1; 0 is Java null).
+//!
+//! Design notes:
+//! - Objects never move; a `Ref` stays valid for the process lifetime.
+//!   The first slice runs a whole-process arena: memory is reclaimed when
+//!   the VM exits. A tracing/region collector can be added behind this
+//!   slab boundary without touching the interpreter (see DESIGN.md).
+//! - `java.lang.String` and other heavily-used final classes are modeled
+//!   as native heap kinds (UTF-16 code unit vectors) instead of instances
+//!   with fields. This is observable only through reflection over private
+//!   fields, which GGava does not implement (documented gap).
+
+use crate::value::{Ref, Value};
+
+/// One heap object.
+/// Comparator chain shape.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CompKind {
+    /// compare = a.compareTo(b) via the key's compareTo
+    Natural,
+    /// compare = -natural
+    Reverse,
+    /// compare = keys.compareTo via primary Function
+    Comparing,
+    /// compare = primary.applyAsInt comparisons via ToIntFunction
+    ComparingInt,
+    /// compare = primary.applyAsLong comparisons via ToLongFunction
+    ComparingLong,
+    /// compare = primary.applyAsDouble comparisons via ToDoubleFunction
+    ComparingDouble,
+    /// compare = -compare(primary)
+    Reversed,
+    /// compare = primary.compare, tie-break via secondary
+    Then,
+}
+
+#[derive(Debug, Clone)]
+pub enum Obj {
+    /// Instance of a runtime class; fields laid out per the class.
+    Instance { class: u32, fields: Vec<Value> },
+    // Primitive arrays
+    BoolArray(Vec<u8>),
+    ByteArray(Vec<i8>),
+    ShortArray(Vec<i16>),
+    CharArray(Vec<u16>),
+    IntArray(Vec<i32>),
+    LongArray(Vec<i64>),
+    FloatArray(Vec<f32>),
+    DoubleArray(Vec<f64>),
+    /// Reference array; `comp` is the component descriptor, e.g.
+    /// `Ljava/lang/String;` (without the leading `[`).
+    RefArray { elems: Vec<Ref>, comp: String },
+    /// java.lang.String content: UTF-16 code units.
+    Str(Vec<u16>),
+    /// java.lang.StringBuilder / StringBuffer content: UTF-16 code units.
+    StrBuilder(Vec<u16>),
+    /// java.util.ArrayList backing storage.
+    ArrayList { elems: Vec<Ref> },
+    /// java.util.HashMap: entries with cached hashes plus a bucket index
+    /// chaining entries per bin (Java 8 layout: append preserves insertion
+    /// order within a bin, so bin-ascending traversal == Java iteration).
+    HashMap {
+        entries: Vec<HashEntry>,
+        /// Head entry index per bin; `u32::MAX` = empty bin.
+        buckets: Vec<u32>,
+        /// Table capacity (Java: 16, doubling at 0.75 load). Never shrinks.
+        cap: u32,
+        /// Cached count of live entries.
+        live: u32,
+        /// LinkedHashMap semantics: iterate in insertion order (Java's
+        /// linked list) instead of bin-ascending order.
+        ordered: bool,
+        /// Insertion sequence of entry indices (dead entries skipped at
+        /// iteration); maintained only when `ordered`.
+        ins_order: Vec<u32>,
+    },
+    /// java.util.Random state (exact Java LCG).
+    Random { seed: u64, have_gaussian: bool, gaussian: f64 },
+    /// java.util.ArrayList$Itr cursor.
+    ListItr { list: Ref, next: usize },
+    ListSpliterator { list: Ref, next: usize },
+    MapSpliterator { map: Ref, order: Vec<u32>, pos: usize, node: Ref },
+    /// A native-implemented interface object (JDK seams like
+    /// JavaLangAccess): dispatches interface methods through the override
+    /// table keyed by the interface name.
+    NativeIface { ifname: Box<str> },
+    /// java.util.Comparator chains built natively (comparing / reversed /
+    /// thenComparing families): dispatches compare without running the
+    /// real lambda bodies.
+    Comparator {
+        kind: CompKind,
+        primary: Ref,
+        secondary: Ref,
+    },
+    /// java.util.HashMap view iterator: cached key order + position.
+    /// `keys` selects the KeyIterator dispatch class (key vs entry next).
+    HashMapItr { map: Ref, order: Vec<u32>, pos: usize, mode: u8 },
+    /// java.lang.Class mirror; payload = runtime class index.
+    Class(u32),
+    /// invokedynamic LambdaMetafactory product: a functional-interface
+    /// instance delegating to its implementation method.
+    Lambda {
+        /// Functional interface internal name (the lambda's static type).
+        ifname: Box<str>,
+        /// Interned (name, desc) of the SAM method at the call site.
+        sam: (crate::class::Sid, crate::class::Sid),
+        /// Implementation method (javac-generated lambda$body).
+        impl_slot: crate::class::MSlot,
+        /// Captured constants (prepended to SAM args for static impls).
+        captured: Vec<Value>,
+        /// impl is an instance lambda-body method in the SAME class (the
+        /// lambda object is the receiver); false = method-reference-style
+        /// impl whose receiver comes from the first SAM argument.
+        bound_this: bool,
+        /// Method reference to a constructor: allocate, init, return.
+        ctor: bool,
+        /// Number of SAM parameters (for arg popping at dispatch).
+        n_sam: u8,
+    },
+    /// invokedynamic ObjectMethods product (record equals/hashCode/
+    /// toString); the generated record code invokes it via
+    /// MethodHandle.invoke. kind: 0=equals, 1=hashCode, 2=toString.
+    RecordMethod { class_idx: u32, kind: u8, comps: Vec<(crate::class::Sid, crate::class::Sid)> },
+}
+
+#[derive(Debug, Clone)]
+pub struct HashEntry {
+    pub hash: i32,
+    pub key: Ref,
+    pub val: Ref,
+    /// Tombstoned by HashMap.remove.
+    pub dead: bool,
+    /// Next entry index within the same bin; u32::MAX = end of chain.
+    pub next: u32,
+}
+
+pub const NULL: Ref = 0;
+
+pub struct Heap {
+    pub(crate) slab: Vec<Option<Obj>>,
+    pub(crate) free: Vec<u32>,
+    pub(crate) live: usize,
+    pub alloc_kinds: [u64; 20],
+    pub alloc_total: u64,
+    /// Mark bits per slab slot (GC).
+    pub(crate) marks: Vec<u8>,
+    /// Allocation sequence per slab slot — 2-cycle aging: an object must
+    /// have existed at the previous GC to be sweepable (covers refs parked
+    /// outside the visible roots for one collection cycle).
+    pub(crate) seqs: Vec<u64>,
+    /// Pin ring: refs of the most recent allocations stay un-sweepable.
+    /// Covers Rust-held temporaries across a GC (native argument vectors,
+    /// in-flight exception objects, mid-operation values).
+    pub(crate) pin: Vec<u32>,
+    pub(crate) pin_pos: usize,
+    /// alloc_total at the previous GC start (aging threshold).
+    pub(crate) prev_gc_seq: u64,
+    /// alloc_total at the last GC (trigger watermark).
+    pub(crate) last_gc_at: u64,
+    pub gc_count: u64,
+    pub gc_freed_total: u64,
+}
+
+/// Objects allocated within this many allocations of the current one are
+/// pinned (the ring covers exactly this window).
+pub const PIN_CAP: u64 = 1 << 20;
+
+impl Heap {
+    pub fn new() -> Heap {
+        Heap {
+            slab: vec![None],
+            free: Vec::new(),
+            live: 0,
+            alloc_kinds: [0; 20],
+            alloc_total: 0,
+            marks: vec![0],
+            seqs: vec![0],
+            pin: vec![0; PIN_CAP as usize],
+            pin_pos: 0,
+            prev_gc_seq: 0,
+            last_gc_at: 0,
+            gc_count: 0,
+            gc_freed_total: 0,
+        }
+    }
+
+    pub fn alloc(&mut self, obj: Obj) -> Ref {
+        self.live += 1;
+        self.alloc_total += 1;
+        {
+            use crate::heap::Obj as O;
+            let k = match obj {
+                O::Instance { .. } => 0,
+                O::Str(_) => 1,
+                O::StrBuilder(_) => 2,
+                O::ArrayList { .. } => 3,
+                O::HashMap { .. } => 4,
+                O::Random { .. } => 5,
+                O::ListItr { .. } => 6,
+                O::Class(_) => 7,
+                O::BoolArray(_) | O::ByteArray(_) | O::ShortArray(_) | O::CharArray(_) => 8,
+                O::IntArray(_) | O::LongArray(_) | O::FloatArray(_) | O::DoubleArray(_) => 9,
+                O::RefArray { .. } => 10,
+                O::NativeIface { .. } => 11,
+                O::Lambda { .. } => 12,
+                O::Comparator { .. } => 13,
+                O::RecordMethod { .. } => 14,
+                O::HashMapItr { .. } => 15,
+                O::ListSpliterator { .. } => 16,
+                O::MapSpliterator { .. } => 17,
+            };
+            self.alloc_kinds[k] += 1;
+            if std::env::var("GGAVA_ALLOC").ok().as_deref() == Some("1")
+                && self.alloc_total % 4_000_000 == 0
+            {
+                const NAMES: [&str; 18] = [
+                    "Instance", "Str", "StrBuilder", "ArrayList", "HashMap", "Random",
+                    "ListItr", "Class", "PrimArr4", "PrimArr8", "RefArr", "NativeIface",
+                    "Lambda", "Comparator", "RecordMethod", "HashMapItr", "ListSpl", "MapSpl",
+                ];
+                let mut pairs: Vec<(u64, usize)> =
+                    self.alloc_kinds.iter().enumerate().map(|(i, c)| (*c, i)).collect();
+                pairs.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+                let tops: Vec<String> = pairs
+                    .iter()
+                    .take(6)
+                    .map(|(c, i)| format!("{}={}", NAMES[*i], c))
+                    .collect();
+                eprintln!("[alloc] total={} slab={} free={} live={} {}", self.alloc_total, self.slab.len(), self.free.len(), self.live, tops.join(" "));
+            }
+        }
+        let r = match self.free.pop() {
+            Some(i) => {
+                self.slab[i as usize] = Some(obj);
+                self.marks[i as usize] = 0;
+                self.seqs[i as usize] = self.alloc_total;
+                i
+            }
+            None => {
+                self.slab.push(Some(obj));
+                self.marks.push(0);
+                self.seqs.push(self.alloc_total);
+                (self.slab.len() - 1) as Ref
+            }
+        };
+        self.pin[self.pin_pos as usize] = r;
+        self.pin_pos = (self.pin_pos + 1) % PIN_CAP as usize;
+        r
+    }
+
+    /// Frees a ref (currently only used by HashMap.remove tombstones and
+    /// tests; without a tracing collector, user objects live for the
+    /// process).
+    pub fn release(&mut self, r: Ref) {
+        if r != NULL && r < self.slab.len() as Ref && self.slab[r as usize].is_some() {
+            self.slab[r as usize] = None;
+            self.free.push(r);
+            self.live -= 1;
+        }
+    }
+
+    pub fn get(&self, r: Ref) -> Option<&Obj> {
+        self.slab.get(r as usize).and_then(|s| s.as_ref())
+    }
+
+    pub fn get_mut(&mut self, r: Ref) -> Option<&mut Obj> {
+        self.slab.get_mut(r as usize).and_then(|s| s.as_mut())
+    }
+
+    pub fn live_count(&self) -> usize {
+        self.live
+    }
+
+    pub fn slab_len(&self) -> usize {
+        self.slab.len()
+    }
+
+    // ---- typed accessors ----
+
+    pub fn str_of(&self, r: Ref) -> Option<&Vec<u16>> {
+        match self.get(r)? {
+            Obj::Str(u) => Some(u),
+            _ => None,
+        }
+    }
+
+    /// Java string content for any object: Str for strings, else None.
+    pub fn as_string(&self, r: Ref) -> Option<&[u16]> {
+        self.str_of(r).map(|v| v.as_slice())
+    }
+
+    pub fn is_string(&self, r: Ref) -> bool {
+        matches!(self.get(r), Some(Obj::Str(_)))
+    }
+
+    pub fn new_string(&mut self, utf16: Vec<u16>) -> Ref {
+        self.alloc(Obj::Str(utf16))
+    }
+
+    /// String from a Rust &str (UTF-8 -> UTF-16).
+    pub fn new_string_utf8(&mut self, s: &str) -> Ref {
+        let u: Vec<u16> = s.encode_utf16().collect();
+        self.new_string(u)
+    }
+
+    /// Instance field read; panics if the ref is not an instance.
+    pub fn instance(&self, r: Ref) -> (&u32, &Vec<Value>) {
+        match self.get(r) {
+            Some(Obj::Instance { class, fields }) => (class, fields),
+            _ => panic!("ref {r} is not an instance"),
+        }
+    }
+
+    pub fn instance_mut(&mut self, r: Ref) -> (&mut u32, &mut Vec<Value>) {
+        match self.get_mut(r) {
+            Some(Obj::Instance { class, fields }) => (class, fields),
+            _ => panic!("ref {r} is not an instance"),
+        }
+    }
+
+    pub fn class_of(&self, r: Ref) -> Option<u32> {
+        match self.get(r) {
+            Some(Obj::Instance { class, .. }) => Some(*class),
+            _ => None,
+        }
+    }
+
+    /// Array length for any array kind.
+    pub fn array_len(&self, r: Ref) -> Option<usize> {
+        match self.get(r)? {
+            Obj::BoolArray(a) => Some(a.len()),
+            Obj::ByteArray(a) => Some(a.len()),
+            Obj::ShortArray(a) => Some(a.len()),
+            Obj::CharArray(a) => Some(a.len()),
+            Obj::IntArray(a) => Some(a.len()),
+            Obj::LongArray(a) => Some(a.len()),
+            Obj::FloatArray(a) => Some(a.len()),
+            Obj::DoubleArray(a) => Some(a.len()),
+            Obj::RefArray { elems, .. } => Some(elems.len()),
+            _ => None,
+        }
+    }
+
+    /// Reads an array element as a Value (widening primitives to stack form).
+    pub fn array_get(&self, r: Ref, idx: usize) -> Option<Value> {
+        match self.get(r)? {
+            Obj::BoolArray(a) => Some(Value::Int(a[idx] as i32)),
+            Obj::ByteArray(a) => Some(Value::Int(a[idx] as i32)),
+            Obj::ShortArray(a) => Some(Value::Int(a[idx] as i32)),
+            Obj::CharArray(a) => Some(Value::Int(a[idx] as i32)),
+            Obj::IntArray(a) => Some(Value::Int(a[idx])),
+            Obj::LongArray(a) => Some(Value::Long(a[idx])),
+            Obj::FloatArray(a) => Some(Value::Float(a[idx])),
+            Obj::DoubleArray(a) => Some(Value::Double(a[idx])),
+            Obj::RefArray { elems, .. } => Some(Value::Ref(elems[idx])),
+            _ => None,
+        }
+    }
+
+    pub fn array_set(&mut self, r: Ref, idx: usize, v: Value) {
+        match self.get_mut(r).unwrap() {
+            Obj::BoolArray(a) => a[idx] = v.as_int() as u8,
+            Obj::ByteArray(a) => a[idx] = v.as_int() as i8,
+            Obj::ShortArray(a) => a[idx] = v.as_int() as i16,
+            Obj::CharArray(a) => a[idx] = v.as_int() as u16,
+            Obj::IntArray(a) => a[idx] = v.as_int(),
+            Obj::LongArray(a) => a[idx] = v.as_long(),
+            Obj::FloatArray(a) => a[idx] = v.as_float(),
+            Obj::DoubleArray(a) => a[idx] = v.as_double(),
+            Obj::RefArray { elems, .. } => elems[idx] = v.as_ref(),
+            _ => panic!("not an array"),
+        }
+    }
+}
+
+/// Encodes a Java UTF-16 string as UTF-8 bytes (combining surrogate pairs,
+/// replacing lone surrogates with U+FFFD — same as HotSpot's console
+/// behavior for malformed strings).
+pub fn utf16_to_utf8(units: &[u16]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(units.len());
+    let mut i = 0;
+    while i < units.len() {
+        let u = units[i];
+        if (0xD800..0xDC00).contains(&u) && i + 1 < units.len() && (0xDC00..0xE000).contains(&units[i + 1]) {
+            let c = 0x10000u32 + (((u - 0xD800) as u32) << 10) + (units[i + 1] - 0xDC00) as u32;
+            let ch = char::from_u32(c).unwrap_or('\u{FFFD}');
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+            i += 2;
+        } else if (0xD800..0xE000).contains(&u) {
+            out.extend_from_slice("\u{FFFD}".as_bytes());
+            i += 1;
+        } else {
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(char::from_u32(u as u32).unwrap_or('\u{FFFD}').encode_utf8(&mut buf).as_bytes());
+            i += 1;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alloc_and_free() {
+        let mut h = Heap::new();
+        let r = h.alloc(Obj::IntArray(vec![1, 2, 3]));
+        assert_eq!(h.array_len(r), Some(3));
+        assert_eq!(h.array_get(r, 1), Some(Value::Int(2)));
+        h.release(r);
+        let r2 = h.alloc(Obj::Str(vec![0x41]));
+        assert_eq!(r2, r); // reused slot
+        assert!(h.is_string(r2));
+    }
+
+    #[test]
+    fn null_ref_is_none() {
+        let h = Heap::new();
+        assert!(h.get(NULL).is_none());
+    }
+
+    #[test]
+    fn utf16_roundtrip() {
+        // "héllo 😀" — supplementary char via surrogate pair
+        let s = "héllo \u{1F600}";
+        let u: Vec<u16> = s.encode_utf16().collect();
+        assert_eq!(u.len(), 8); // 6 chars + 2 surrogates
+        let bytes = utf16_to_utf8(&u);
+        assert_eq!(String::from_utf8(bytes).unwrap(), s);
+    }
+}

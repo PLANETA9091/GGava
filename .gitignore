@@ -1,0 +1,12 @@
+# Build artifacts
+/target
+**/target
+
+# Generated corpus classes (built from corpus/*.java by scripts/build_corpus.sh)
+corpus/classes/
+
+# Local artifacts
+*.jar
+*.class
+perf.data*
+flamegraph.svg

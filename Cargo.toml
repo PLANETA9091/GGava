@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/classfile",
+    "crates/ggava-runtime",
+    "crates/ggava-stdlib",
+    "crates/ggava-cli",
+    "crates/ggava-javap",
+    "crates/xtest",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+zip = { version = "2", default-features = false, features = ["deflate"] }
+criterion = "0.5"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+debug = true
+
+[profile.bench]
+debug = true
+strip = "none"
