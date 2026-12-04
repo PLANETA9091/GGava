@@ -1066,3 +1066,20 @@ pooled, ~3.6k reuse hits (reuse needs GC n≥2 to seed the pools; the boot's
 allocation mix is dominated by unique large buffers, so reuse fraction is
 small but nonzero — the pools' main win so far is RSS bound: 1.5GB flat vs
 the un-GC'd 3.2GB death).
+
+### Session 29 (cont.) — real boot-killer found: util.rs panics under GC ref recycling
+
+Boot26 with native SecureRandom (SEC-OK: ctor+nextBytes+generateSeed from
+/dev/urandom, skipping the >60s interpreted JCA churn) panicked at
+util.rs:1099 Random.next unreachable!() — the Random ref went stale after a
+GC cycle (same family as the tl_side bug: objects swept while a native holds
+their ref across the 2-cycle aging window). The "silent deaths" of
+boot21/22/23/24 were this panic all along (exit 101). Fix in progress next
+session: make all five util.rs unreachable!()s (list-sort scratch, HashMap
+put/grow/remove, Random.next) tolerant of stale refs — first attempt hit 3
+type mismatches and was reverted to keep the tree green; the HashMap/Random
+arms return the match-type value, not early-returns.
+Also noted: the sandbox SIGKILLs processes ~250s in (boot24/25 exit 137) —
+boot windows are tight; native SecureRandom was added specifically so the
+boot makes progress within one window (15M allocs spent inside interpreted
+JCA before it).

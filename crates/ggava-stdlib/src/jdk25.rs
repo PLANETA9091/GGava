@@ -932,6 +932,12 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     ]);
 
     // ---------- JDK internal access seams ----------
+    add(&mut t, "java/security/SecureRandom", &[
+        ("<init>", "()V", secrand_init0),
+        ("nextBytes", "([B)V", secrand_next_bytes),
+        ("generateSeed", "(I)[B", secrand_gen_seed),
+        ("setSeed", "(J)V", thread_noop),
+    ]);
     add(&mut t, "jdk/internal/access/SharedSecrets", &[
         ("getJavaLangAccess", "()Ljdk/internal/access/JavaLangAccess;", shared_access),
         ("getJavaLangReflectAccess", "()Ljdk/internal/access/JavaLangReflectAccess;", shared_reflect_access),
@@ -2829,6 +2835,59 @@ pub(crate) fn unixnd_open0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
         }
         Err(errno) => Err(throw_new(vm, "sun/nio/fs/UnixException", Some(&format!("{}", errno)))),
     }
+}
+
+// ---- SecureRandom: native RNG ----------------------------------------------
+// The interpreted JCA path (ProviderList → Sun → NativePRNG) burns millions
+// of allocations on the MC boot; these natives skip it and draw from
+// /dev/urandom directly.
+fn fill_random(bytes: &mut [i8]) {
+    use std::io::Read;
+    let ok = std::fs::File::open("/dev/urandom").and_then(|mut f| {
+        let mut buf = vec![0u8; bytes.len()];
+        f.read_exact(&mut buf).map(|_| {
+            for (i, b) in buf.iter().enumerate() {
+                bytes[i] = *b as i8;
+            }
+        })
+    }).is_ok();
+    if !ok {
+        let mut x = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64 | 1;
+        for b in bytes.iter_mut() {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *b = x as i8;
+        }
+    }
+}
+
+pub(crate) fn secrand_init0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let algo = vm.jstring_utf8("NativePRNG");
+    set_inst_field(vm, this, "algorithm", "Ljava/lang/String;", Value::Ref(algo));
+    Ok(Value::null())
+}
+
+pub(crate) fn secrand_next_bytes(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    if let Value::Ref(r) = args[1] {
+        if r != NULL {
+            if let Some(Obj::ByteArray(a)) = vm.heap.get_mut(r) {
+                fill_random(&mut a[..]);
+            }
+        }
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn secrand_gen_seed(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let n = args[1].as_int().max(0) as usize;
+    let mut v: Vec<i8> = vec![0; n];
+    fill_random(&mut v);
+    Ok(Value::Ref(vm.alloc(Obj::ByteArray(v))))
 }
 
 /// UnixFileSystem.checkAccess0(File, access): access bits 4=read 2=write
