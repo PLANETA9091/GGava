@@ -1152,6 +1152,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     ]);
     add(&mut t, "java/io/UnixFileSystem", &[
         ("initIDs", "()V", unixfs_init_ids),
+        ("checkAccess0", "(Ljava/io/File;I)Z", unixfs_check_access0),
         ("normalize", "(Ljava/lang/String;)Ljava/lang/String;", unixfs_normalize),
         ("canonicalize", "(Ljava/lang/String;)Ljava/lang/String;", unixfs_canonicalize),
         ("getBooleanProperty", "(Ljava/lang/String;)Z", unixfs_get_boolean_property),
@@ -1266,7 +1267,8 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("read0", "(IJI)I", unixnd_read0),
         ("pread0", "(IJIJ)I", unixnd_pread0),
         ("write0", "(IJI)I", unixnd_write0),
-        ("stat0", "(JLsun/nio/fs/UnixFileAttributes;)Z", unixnd_stat0),
+        ("stat0", "(JLsun/nio/fs/UnixFileAttributes;)I", unixnd_stat0),
+        ("strerror", "(I)[B", unixnd_strerror),
     ]);
     add(&mut t, "sun/nio/ch/UnixFileDispatcherImpl", &[
         ("read0", "(Ljava/io/FileDescriptor;JI)I", unixfdi_read0),
@@ -2827,6 +2829,55 @@ pub(crate) fn unixnd_open0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
         }
         Err(errno) => Err(throw_new(vm, "sun/nio/fs/UnixException", Some(&format!("{}", errno)))),
     }
+}
+
+/// UnixFileSystem.checkAccess0(File, access): access bits 4=read 2=write
+/// 1=execute, judged from the owner permission bits (the boot runs as the
+/// file owner). NativePRNG probes /dev/random|urandom through File.canRead.
+pub(crate) fn unixfs_check_access0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    use std::os::unix::fs::PermissionsExt;
+    let f = args[1].as_ref();
+    let access = args[2].as_int();
+    let path_v = get_field_value_local(vm, f, "path", "Ljava/lang/String;");
+    let path = if let Value::Ref(r) = path_v {
+        if r != NULL {
+            vm.str_to_string(r)
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+    let ok = match std::fs::metadata(&path) {
+        Ok(md) => {
+            let mode = md.permissions().mode();
+            (access & 4 == 0 || mode & 0o400 != 0)
+                && (access & 2 == 0 || mode & 0o200 != 0)
+                && (access & 1 == 0 || mode & 0o100 != 0 || md.is_dir())
+        }
+        Err(_) => false,
+    };
+    Ok(Value::Int(ok as i32))
+}
+
+/// strerror(I)[B: errno → the C error string as UTF-8 bytes.
+pub(crate) fn unixnd_strerror(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let errno = args[1].as_int();
+    let msg = match errno {
+        1 => "Operation not permitted",
+        2 => "No such file or directory",
+        5 => "Input/output error",
+        9 => "Bad file descriptor",
+        13 => "Permission denied",
+        17 => "File exists",
+        20 => "Not a directory",
+        21 => "Is a directory",
+        22 => "Invalid argument",
+        24 => "Too many open files",
+        28 => "No space left on device",
+        _ => "Unknown error",
+    };
+    Ok(Value::Ref(vm.alloc(Obj::ByteArray(msg.bytes().map(|b| b as i8).collect()))))
 }
 
 pub(crate) fn unixnd_close0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {

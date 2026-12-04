@@ -1047,3 +1047,22 @@ boot now passes server.properties read and dies deeper at SecureRandom →
 sun.security.jca.Providers.<clinit> (ProviderList.fromSecurityProperties).
 Pooling cost: sweep took_ms 492→805 at n=2 (bucketing overhead); RSS bounded
 vs the un-GC'd run that hit 3.16GB and died.
+
+### Session 29 (cont.) — JCA/SecureRandom passed; four boot walls broken
+
+- stat0 desc fixed (registered Z, classfile declares I) — Files.exists path.
+- UnixNativeDispatcher.strerror(I)[B — clean IOException messages.
+- jdk25-base/conf/security/java.security copied from the JDK (the flattened
+  jimage tree lacked conf/; Providers.<clinit> reads it) — restore_all.sh
+  updated to copy conf/ on every restore.
+- UnixFileSystem.checkAccess0(File, access) — owner permission bits (the
+  NativePRNG /dev/urandom probe goes through File.canRead). First attempt
+  computed the impl but the registry entry edit was lost to a bad replace —
+  lesson: assert on the inserted registry line, not just the impl.
+- VM runs on a 1GB-stack worker thread (deep interpreted recursion safety).
+Boot24 (900s cap) runs past SecureRandom → SunEntries → provider init into
+DedicatedServerProperties internals; pooling counters: 5 GCs, 11.1M objects
+pooled, ~3.6k reuse hits (reuse needs GC n≥2 to seed the pools; the boot's
+allocation mix is dominated by unique large buffers, so reuse fraction is
+small but nonzero — the pools' main win so far is RSS bound: 1.5GB flat vs
+the un-GC'd 3.2GB death).

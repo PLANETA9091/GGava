@@ -104,6 +104,21 @@ fn execute(cp_spec: &str, main_class: &str, args: &[String], jdk_dir: Option<&st
 }
 
 fn boot_and_run(spec: &str, main_class: &str, args: &[String], jdk_dir: Option<&str>) -> Result<i32, VmError> {
+    // Deep interpreted recursion (MC's SecureRandom/provider/config chains)
+    // blows the default 8MB main-thread stack with a silent SIGSEGV — run
+    // the whole VM on a 1GB-stack worker thread instead.
+    let spec = spec.to_string();
+    let main_class = main_class.to_string();
+    let args = args.to_vec();
+    let jdk_dir = jdk_dir.map(|s| s.to_string());
+    let h = std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || boot_and_run_inner(&spec, &main_class, &args, jdk_dir.as_deref()))
+        .unwrap();
+    h.join().unwrap()
+}
+
+fn boot_and_run_inner(spec: &str, main_class: &str, args: &[String], jdk_dir: Option<&str>) -> Result<i32, VmError> {
     let cp = if spec.is_empty() {
         Classpath::empty()
     } else {
