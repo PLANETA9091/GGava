@@ -234,8 +234,13 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
         if vm.heap.seqs[i] > vm.heap.prev_gc_seq || vm.heap.seqs[i] > pin_floor {
             continue;
         }
-        vm.heap.slab[i] = None;
+        let obj = vm.heap.slab[i].take();
         vm.heap.free.push(i as u32);
+        // Region-arena fast path: dead objects hand their inner buffers
+        // back to the pools before the shell is dropped.
+        if let Some(obj) = obj {
+            vm.heap.pool_obj(obj);
+        }
         vm.heap.live -= 1;
         freed += 1;
     }
@@ -245,13 +250,15 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
     vm.heap.gc_freed_total += freed;
     if std::env::var("GGAVA_GC_DBG").ok().as_deref() == Some("1") {
         eprintln!(
-            "[gc] n={} total={} slab={} freed={} live={} took_ms={}",
+            "[gc] n={} total={} slab={} freed={} live={} took_ms={} pooled={} reused={}",
             vm.heap.gc_count,
             total,
             vm.heap.slab.len(),
             freed,
             vm.heap.live,
-            t0.elapsed().as_millis()
+            t0.elapsed().as_millis(),
+            vm.heap.pools.pooled_total,
+            vm.heap.pools.reused_total
         );
     }
     freed

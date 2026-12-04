@@ -136,6 +136,75 @@ pub struct HashEntry {
 
 pub const NULL: Ref = 0;
 
+/// Inner-buffer pools: the sweep returns dropped Vecs here and allocation
+/// reuses them (the region-arena fast path — cuts malloc/free churn on the
+/// Minecraft boot, where instance fields dominate the allocation mix).
+#[derive(Default)]
+pub struct Pools {
+    /// Instance field vectors keyed by field count.
+    pub inst: std::collections::HashMap<u32, Vec<Vec<Value>>>,
+    pub ra: Vec<Vec<Vec<Ref>>>,
+    pub al: Vec<Vec<Vec<Ref>>>,
+    pub u8: Vec<Vec<Vec<u8>>>,
+    pub i8: Vec<Vec<Vec<i8>>>,
+    pub i16: Vec<Vec<Vec<i16>>>,
+    pub u16: Vec<Vec<Vec<u16>>>,
+    pub i32: Vec<Vec<Vec<i32>>>,
+    pub i64: Vec<Vec<Vec<i64>>>,
+    pub f32: Vec<Vec<Vec<f32>>>,
+    pub f64: Vec<Vec<Vec<f64>>>,
+    /// Objects returned to the pools by the sweep.
+    pub pooled_total: u64,
+    /// Allocations served from a pooled buffer.
+    pub reused_total: u64,
+}
+
+/// Per-bucket pooled-buffer cap (bounds pool memory).
+const POOL_MAX_PER: usize = 128;
+/// Instance pools allow a deeper per-key cap (fields dominate).
+const POOL_MAX_PER_INST: usize = 256;
+/// Buffers above this element count skip pooling (huge, rare).
+const POOL_CAP_MAX: usize = 1 << 16;
+
+/// pow2-ceiling bucket index for an element count (0..=16).
+fn bucket(cap: usize) -> usize {
+    let mut b = 0usize;
+    while (1usize << b) < cap {
+        b += 1;
+    }
+    b.min(16)
+}
+
+fn take_buf<T: Copy + Default>(pool: &mut Vec<Vec<Vec<T>>>, want: usize) -> Option<Vec<T>> {
+    if want == 0 || want > POOL_CAP_MAX {
+        return None;
+    }
+    let b = bucket(want);
+    if pool.len() > b && !pool[b].is_empty() {
+        let mut v = pool[b].pop()?;
+        if v.capacity() >= want {
+            v.clear();
+            v.resize(want, T::default());
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn put_buf<T>(pool: &mut Vec<Vec<Vec<T>>>, v: Vec<T>) {
+    let cap = v.capacity();
+    if cap == 0 || cap > POOL_CAP_MAX {
+        return;
+    }
+    let b = bucket(cap);
+    while pool.len() <= b {
+        pool.push(Vec::new());
+    }
+    if pool[b].len() < POOL_MAX_PER {
+        pool[b].push(v);
+    }
+}
+
 pub struct Heap {
     pub(crate) slab: Vec<Option<Obj>>,
     pub(crate) free: Vec<u32>,
@@ -159,6 +228,8 @@ pub struct Heap {
     pub(crate) last_gc_at: u64,
     pub gc_count: u64,
     pub gc_freed_total: u64,
+    /// Inner-buffer pools (region-arena fast path).
+    pub pools: Pools,
 }
 
 /// Objects allocated within this many allocations of the current one are
@@ -168,6 +239,7 @@ pub const PIN_CAP: u64 = 1 << 20;
 impl Heap {
     pub fn new() -> Heap {
         Heap {
+            pools: Pools::default(),
             slab: vec![None],
             free: Vec::new(),
             live: 0,
@@ -292,6 +364,60 @@ impl Heap {
     pub fn is_string(&self, r: Ref) -> bool {
         matches!(self.get(r), Some(Obj::Str(_)))
     }
+
+    /// Sweep-side: return a dead object's inner buffers to the pools.
+    pub fn pool_obj(&mut self, obj: Obj) {
+        self.pools.pooled_total += 1;
+        match obj {
+            Obj::Instance { fields, .. } => {
+                let n = fields.len();
+                if n > 0 && n <= POOL_CAP_MAX {
+                    let p = self.pools.inst.entry(n as u32).or_default();
+                    if p.len() < POOL_MAX_PER_INST {
+                        p.push(fields);
+                    }
+                }
+            }
+            Obj::RefArray { elems, .. } => put_buf(&mut self.pools.ra, elems),
+            Obj::ArrayList { elems } => put_buf(&mut self.pools.al, elems),
+            Obj::Str(v) | Obj::StrBuilder(v) => put_buf(&mut self.pools.u16, v),
+            Obj::BoolArray(v) => put_buf(&mut self.pools.u8, v),
+            Obj::ByteArray(v) => put_buf(&mut self.pools.i8, v),
+            Obj::ShortArray(v) => put_buf(&mut self.pools.i16, v),
+            Obj::CharArray(v) => put_buf(&mut self.pools.u16, v),
+            Obj::IntArray(v) => put_buf(&mut self.pools.i32, v),
+            Obj::LongArray(v) => put_buf(&mut self.pools.i64, v),
+            Obj::FloatArray(v) => put_buf(&mut self.pools.f32, v),
+            Obj::DoubleArray(v) => put_buf(&mut self.pools.f64, v),
+            _ => {}
+        }
+    }
+
+    pub fn take_inst_fields(&mut self, n: usize) -> Option<Vec<Value>> {
+        if n == 0 || n > POOL_CAP_MAX {
+            return None;
+        }
+        let p = self.pools.inst.get_mut(&(n as u32))?;
+        let mut v = p.pop()?;
+        v.clear();
+        v.resize(n, Value::Ref(0));
+        Some(v)
+    }
+
+    pub fn take_ref_elems(&mut self, n: usize) -> Option<Vec<Ref>> {
+        let v = take_buf(&mut self.pools.ra, n)?;
+        self.pools.reused_total += 1;
+        Some(v)
+    }
+
+    pub fn take_u8(&mut self, n: usize) -> Option<Vec<u8>> { let v = take_buf(&mut self.pools.u8, n)?; self.pools.reused_total += 1; Some(v) }
+    pub fn take_i8(&mut self, n: usize) -> Option<Vec<i8>> { let v = take_buf(&mut self.pools.i8, n)?; self.pools.reused_total += 1; Some(v) }
+    pub fn take_i16(&mut self, n: usize) -> Option<Vec<i16>> { let v = take_buf(&mut self.pools.i16, n)?; self.pools.reused_total += 1; Some(v) }
+    pub fn take_u16(&mut self, n: usize) -> Option<Vec<u16>> { let v = take_buf(&mut self.pools.u16, n)?; self.pools.reused_total += 1; Some(v) }
+    pub fn take_i32(&mut self, n: usize) -> Option<Vec<i32>> { let v = take_buf(&mut self.pools.i32, n)?; self.pools.reused_total += 1; Some(v) }
+    pub fn take_i64(&mut self, n: usize) -> Option<Vec<i64>> { let v = take_buf(&mut self.pools.i64, n)?; self.pools.reused_total += 1; Some(v) }
+    pub fn take_f32(&mut self, n: usize) -> Option<Vec<f32>> { let v = take_buf(&mut self.pools.f32, n)?; self.pools.reused_total += 1; Some(v) }
+    pub fn take_f64(&mut self, n: usize) -> Option<Vec<f64>> { let v = take_buf(&mut self.pools.f64, n)?; self.pools.reused_total += 1; Some(v) }
 
     pub fn new_string(&mut self, utf16: Vec<u16>) -> Ref {
         self.alloc(Obj::Str(utf16))

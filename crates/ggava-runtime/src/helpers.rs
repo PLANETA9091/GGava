@@ -60,10 +60,45 @@ pub fn default_instance(vm: &Vm, class_idx: u32) -> Vec<Value> {
         .collect()
 }
 
-/// Allocates an instance with zeroed fields.
+/// Allocates an instance with zeroed fields; the fields vector comes from
+/// the sweep's buffer pools when one of the right size is available.
 pub fn alloc_instance(vm: &mut Vm, class_idx: u32) -> Ref {
-    let fields = default_instance(vm, class_idx);
-    vm.alloc(Obj::Instance { class: class_idx, fields })
+    let n = vm.classes.get(class_idx).inst_layout.len();
+    let mut fields = vm.heap.take_inst_fields(n);
+    match &mut fields {
+        Some(f) => {
+            for (i, (_, _, desc)) in vm.classes.get(class_idx).inst_layout.iter().enumerate() {
+                f[i] = Value::zero(desc);
+            }
+            vm.heap.pools.reused_total += 1;
+        }
+        None => fields = Some(default_instance(vm, class_idx)),
+    }
+    vm.alloc(Obj::Instance { class: class_idx, fields: fields.unwrap() })
+}
+
+/// anewarray with a pooled backing store.
+pub fn alloc_ref_array(vm: &mut Vm, n: usize, comp: String) -> Ref {
+    match vm.heap.take_ref_elems(n) {
+        Some(e) => vm.alloc(Obj::RefArray { elems: e, comp }),
+        None => vm.alloc(Obj::RefArray { elems: vec![NULL; n], comp }),
+    }
+}
+
+/// newarray (at: 4=Z 5=C 6=F 7=D 8=B 9=S 10=I 11=J) with a pooled backing
+/// store; buffers come back zeroed, matching fresh array semantics.
+pub fn alloc_prim_array(vm: &mut Vm, at: u8, n: usize) -> Ref {
+    match at {
+        4 => match vm.heap.take_u8(n) { Some(v) => vm.alloc(Obj::BoolArray(v)), None => vm.alloc(Obj::BoolArray(vec![0; n])) },
+        5 => match vm.heap.take_u16(n) { Some(v) => vm.alloc(Obj::CharArray(v)), None => vm.alloc(Obj::CharArray(vec![0; n])) },
+        6 => match vm.heap.take_f32(n) { Some(v) => vm.alloc(Obj::FloatArray(v)), None => vm.alloc(Obj::FloatArray(vec![0.0; n])) },
+        7 => match vm.heap.take_f64(n) { Some(v) => vm.alloc(Obj::DoubleArray(v)), None => vm.alloc(Obj::DoubleArray(vec![0.0; n])) },
+        8 => match vm.heap.take_i8(n) { Some(v) => vm.alloc(Obj::ByteArray(v)), None => vm.alloc(Obj::ByteArray(vec![0; n])) },
+        9 => match vm.heap.take_i16(n) { Some(v) => vm.alloc(Obj::ShortArray(v)), None => vm.alloc(Obj::ShortArray(vec![0; n])) },
+        10 => match vm.heap.take_i32(n) { Some(v) => vm.alloc(Obj::IntArray(v)), None => vm.alloc(Obj::IntArray(vec![0; n])) },
+        11 => match vm.heap.take_i64(n) { Some(v) => vm.alloc(Obj::LongArray(v)), None => vm.alloc(Obj::LongArray(vec![0; n])) },
+        _ => unreachable!("bad newarray atype"),
+    }
 }
 
 /// invokespecial-style lookup: exact declaration on `class_idx`, else its

@@ -2536,7 +2536,7 @@ fn special_ref_dispatch(
                     .trim_start_matches("L")
                     .trim_end_matches(';')
                     .to_string();
-                let inst = vm.alloc(Obj::RefArray { elems: vec![NULL; n], comp });
+                let inst = crate::helpers::alloc_ref_array(vm, n, comp);
                 *pc += 1;
                 push(vm, Value::Ref(inst));
                 return Ok(Some(Step::Next));
@@ -3843,14 +3843,7 @@ fn exec_insn(vm: &mut Vm, q: &QuickMethod, insn: Insn, pc: &mut usize) -> Result
                 return Err(throw_neg_array(vm, n as isize));
             }
             let r = match at {
-                4 => vm.alloc(Obj::BoolArray(vec![0; n as usize])),
-                5 => vm.alloc(Obj::CharArray(vec![0; n as usize])),
-                6 => vm.alloc(Obj::FloatArray(vec![0.0; n as usize])),
-                7 => vm.alloc(Obj::DoubleArray(vec![0.0; n as usize])),
-                8 => vm.alloc(Obj::ByteArray(vec![0; n as usize])),
-                9 => vm.alloc(Obj::ShortArray(vec![0; n as usize])),
-                10 => vm.alloc(Obj::IntArray(vec![0; n as usize])),
-                11 => vm.alloc(Obj::LongArray(vec![0; n as usize])),
+                4..=11 => crate::helpers::alloc_prim_array(vm, at, n as usize),
                 _ => {
                     return Err(bad_cp(
                         vm,
@@ -3876,7 +3869,7 @@ fn exec_insn(vm: &mut Vm, q: &QuickMethod, insn: Insn, pc: &mut usize) -> Result
             if n < 0 {
                 return Err(throw_neg_array(vm, n as isize));
             }
-            let r = vm.alloc(Obj::RefArray { elems: vec![NULL; n as usize], comp });
+            let r = crate::helpers::alloc_ref_array(vm, n as usize, comp);
             push(vm, Value::Ref(r));
             next!()
         }
@@ -4382,18 +4375,15 @@ fn build_multi_array(vm: &mut Vm, desc: &str, counts: &[i32]) -> Result<Ref, Thr
     let rest = &desc[1..];
     if counts.len() == 1 {
         let r = match rest {
-            "Z" => vm.alloc(Obj::BoolArray(vec![0; n])),
-            "B" => vm.alloc(Obj::ByteArray(vec![0; n])),
-            "S" => vm.alloc(Obj::ShortArray(vec![0; n])),
-            "C" => vm.alloc(Obj::CharArray(vec![0; n])),
-            "I" => vm.alloc(Obj::IntArray(vec![0; n])),
-            "J" => vm.alloc(Obj::LongArray(vec![0; n])),
-            "F" => vm.alloc(Obj::FloatArray(vec![0.0; n])),
-            "D" => vm.alloc(Obj::DoubleArray(vec![0.0; n])),
-            _ => {
-                let comp = rest.to_string();
-                vm.alloc(Obj::RefArray { elems: vec![NULL; n], comp })
-            }
+            "Z" => crate::helpers::alloc_prim_array(vm, 4, n),
+            "B" => crate::helpers::alloc_prim_array(vm, 8, n),
+            "S" => crate::helpers::alloc_prim_array(vm, 9, n),
+            "C" => crate::helpers::alloc_prim_array(vm, 5, n),
+            "I" => crate::helpers::alloc_prim_array(vm, 10, n),
+            "J" => crate::helpers::alloc_prim_array(vm, 11, n),
+            "F" => crate::helpers::alloc_prim_array(vm, 6, n),
+            "D" => crate::helpers::alloc_prim_array(vm, 7, n),
+            _ => crate::helpers::alloc_ref_array(vm, n, rest.to_string()),
         };
         return Ok(r);
     }

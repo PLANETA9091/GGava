@@ -1015,3 +1015,20 @@ NEXT SESSION:
 3. Push pending: GitHub credentials unavailable in this sandbox; commits
    8609462 (charset wall) + the find(int) fix are local; tarball snapshot in
    download/GGava-repo.tar.gz.
+
+### Session 29 — GitHub push + region-arena Vec pooling (the allocation fast path)
+
+Repo pushed to github.com/PLANETA9091/GGava (main, session-28 state; fresh
+lineage — the tarball excluded .git, remote's session-26 history superseded).
+
+**Region-arena pooling** (roadmap item) implemented:
+- `Heap::pools: Pools` — typed inner-buffer pools (instance fields keyed by
+  field count; ref/primitive arrays bucketed by pow2-ceiling capacity, max
+  64K elements, 128-256 buffers per bucket).
+- Sweep: dead objects hand their inner Vecs to the pools before the shell
+  drops (`Heap::pool_obj`).
+- Alloc: `alloc_instance` reuses pooled field vectors (per-slot
+  Value::zero(desc) rewrite, JVM zero-init semantics preserved);
+  anewarray/newarray/multianewarray leaves route through
+  `alloc_ref_array`/`alloc_prim_array` (pooled buffers come back zeroed).
+- GC dbg now prints pooled/reused counters; suites 18/18 + 19/19 green.
