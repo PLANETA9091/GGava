@@ -12,24 +12,46 @@ pub enum Node {
     Start,
     End,
     Group { index: usize, node: Box<Node> },
+    /// Zero-width lookaround. Java semantics: positive lookarounds record
+    /// their captures into the outer match when the assertion holds.
+    Look { node: Box<Node>, negated: bool, behind: bool },
     Repeat { node: Box<Node>, min: u32, max: u32, greedy: bool },
     Alt(Vec<Node>),
     Seq(Vec<Node>),
     Empty,
 }
 
+#[derive(Debug, Clone)]
 pub struct Regex {
     pub root: Node,
     pub n_groups: usize,
+    /// Pattern.CASE_INSENSITIVE (with UNICODE_CASE default folding).
+    pub ci: bool,
+    /// Pattern.MULTILINE: ^ and $ match at line boundaries.
+    pub multiline: bool,
+    /// Pattern.DOTALL: `.` also matches \n.
+    pub dotall: bool,
 }
 
 pub fn compile(src: &str) -> Result<Regex, String> {
+    compile_flags(src, 0)
+}
+
+/// flags: the java.util.regex.Pattern flag bits GGava understands
+/// (CASE_INSENSITIVE=2, MULTILINE=8, DOTALL=32); the rest are ignored.
+pub fn compile_flags(src: &str, flags: i32) -> Result<Regex, String> {
     let mut p = P { chars: src.chars().collect(), pos: 0, n_groups: 0 };
     let root = p.parse_alt();
     if p.pos < p.chars.len() {
         return Err(format!("unexpected '{}' at {}", p.chars[p.pos], p.pos));
     }
-    Ok(Regex { root, n_groups: p.n_groups })
+    Ok(Regex {
+        root,
+        n_groups: p.n_groups,
+        ci: flags & 2 != 0,
+        multiline: flags & 8 != 0,
+        dotall: flags & 32 != 0,
+    })
 }
 
 struct P {
@@ -154,10 +176,70 @@ impl P {
             Some('(') => {
                 if self.peek() == Some('?') {
                     self.next();
-                    let _ = self.next(); // ':' or lookaround marker
-                    let inner = self.parse_alt();
-                    self.expect(')');
-                    inner
+                    match self.peek() {
+                        // Lookarounds: zero-width assertions (previously
+                        // mis-parsed as plain groups — wrong match spans).
+                        Some('=') => {
+                            self.next();
+                            let inner = self.parse_alt();
+                            self.expect(')');
+                            Node::Look { node: Box::new(inner), negated: false, behind: false }
+                        }
+                        Some('!') => {
+                            self.next();
+                            let inner = self.parse_alt();
+                            self.expect(')');
+                            Node::Look { node: Box::new(inner), negated: true, behind: false }
+                        }
+                        Some('<') => {
+                            self.next();
+                            match self.peek() {
+                                Some('=') => {
+                                    self.next();
+                                    let inner = self.parse_alt();
+                                    self.expect(')');
+                                    Node::Look { node: Box::new(inner), negated: false, behind: true }
+                                }
+                                Some('!') => {
+                                    self.next();
+                                    let inner = self.parse_alt();
+                                    self.expect(')');
+                                    Node::Look { node: Box::new(inner), negated: true, behind: true }
+                                }
+                                // Named group (?<name>...): numbered like a
+                                // plain capturing group (Java counts it too).
+                                _ => {
+                                    let mut nm = String::new();
+                                    while let Some(c2) = self.next() {
+                                        if c2 == '>' {
+                                            break;
+                                        }
+                                        nm.push(c2);
+                                    }
+                                    self.n_groups += 1;
+                                    let idx = self.n_groups;
+                                    let inner = self.parse_alt();
+                                    self.expect(')');
+                                    Node::Group { index: idx, node: Box::new(inner) }
+                                }
+                            }
+                        }
+                        Some(':') => {
+                            self.next();
+                            let inner = self.parse_alt();
+                            self.expect(')');
+                            inner
+                        }
+                        // Unknown (?X constructs: skip the group body
+                        // (balanced) and treat as empty — lenient.
+                        _ => {
+                            self.next();
+                            let inner = self.parse_alt();
+                            self.expect(')');
+                            let _ = inner;
+                            Node::Empty
+                        }
+                    }
                 } else {
                     self.n_groups += 1;
                     let idx = self.n_groups;
@@ -260,6 +342,9 @@ const STEP_LIMIT: usize = 2_000_000;
 struct M<'a> {
     text: &'a [char],
     steps: usize,
+    ci: bool,
+    multiline: bool,
+    dotall: bool,
 }
 
 impl<'a> M<'a> {
@@ -277,18 +362,61 @@ impl<'a> M<'a> {
         match node {
             Node::Empty => k(self, pos, groups),
             Node::Char(c) => {
-                if self.text.get(pos) == Some(c) {
+                let hit = match self.text.get(pos) {
+                    Some(&t) if self.ci => t.to_lowercase().eq(c.to_lowercase()) || t == *c,
+                    Some(&t) => t == *c,
+                    None => false,
+                };
+                if hit {
                     k(self, pos + 1, groups)
                 } else {
                     false
                 }
             }
             Node::Any => {
-                if pos < self.text.len() && self.text[pos] != '\n' {
+                if pos < self.text.len() && (self.dotall || self.text[pos] != '\n') {
                     k(self, pos + 1, groups)
                 } else {
                     false
                 }
+            }
+            Node::Look { node, negated, behind } => {
+                let saved: Vec<(usize, usize)> = groups.to_vec();
+                let mut g2: Vec<(usize, usize)> = vec![(0, 0); groups.len()];
+                let hit = if *behind {
+                    let mut found = false;
+                    for st in (0..=pos).rev() {
+                        let ok = self.m(node, st, &mut g2, &mut |_s2, p2, _g2| p2 == pos);
+                        if ok {
+                            found = true;
+                            break;
+                        }
+                        if st == 0 {
+                            break;
+                        }
+                    }
+                    found
+                } else {
+                    self.m(node, pos, &mut g2, &mut |_s2, _p2, _g2| true)
+                };
+                if hit == *negated {
+                    return false;
+                }
+                let ok = if hit && !*negated {
+                    // Positive lookarounds record their captures (Java).
+                    for i in 0..groups.len() {
+                        if g2[i].0 != 0 || g2[i].1 != 0 {
+                            groups[i] = g2[i];
+                        }
+                    }
+                    k(self, pos, groups)
+                } else {
+                    k(self, pos, groups)
+                };
+                if !ok {
+                    groups.copy_from_slice(&saved);
+                }
+                ok
             }
             Node::Class { ranges, negated } => {
                 if let Some(&c) = self.text.get(pos) {
@@ -299,14 +427,17 @@ impl<'a> M<'a> {
                 false
             }
             Node::Start => {
-                if pos == 0 {
+                let at_boundary = pos == 0 || (self.multiline && pos > 0 && self.text[pos - 1] == '\n');
+                if at_boundary {
                     k(self, pos, groups)
                 } else {
                     false
                 }
             }
             Node::End => {
-                if pos == self.text.len() {
+                let at_boundary = pos == self.text.len()
+                    || (self.multiline && self.text.get(pos) == Some(&'\n'));
+                if at_boundary {
                     k(self, pos, groups)
                 } else {
                     false
@@ -434,7 +565,7 @@ pub fn find(regex: &Regex, text: &[char], from: usize, to_end: bool) -> Option<M
             return None;
         }
         let mut groups: Vec<(usize, usize)> = vec![(0, 0); regex.n_groups + 1];
-        let mut m = M { text, steps: 0 };
+        let mut m = M { text, steps: 0, ci: regex.ci, multiline: regex.multiline, dotall: regex.dotall };
         if let Some((s, e)) = m.run_at(&regex.root, start, &mut groups, to_end) {
             groups[0] = (s, e);
             return Some(MatchResult { groups });

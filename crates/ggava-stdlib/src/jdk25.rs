@@ -239,6 +239,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("getProperty", "(Ljava/lang/String;)Ljava/lang/String;", sys_get_prop_null),
         ("mapLibraryName", "(Ljava/lang/String;Ljava/lang/StringBuffer;)Ljava/lang/String;", sys_map_library_name),
         ("loadLibrary", "(Ljava/lang/String;)V", load_library_noop),
+        ("setOut0", "(Ljava/io/PrintStream;)V", sys_set_out0),
+        ("setErr0", "(Ljava/io/PrintStream;)V", sys_set_err0),
+        ("setIn0", "(Ljava/io/InputStream;)V", sys_set_in0),
         ("getProperty", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", sys_get_prop_def),
         ("setProperty", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", sys_set_prop),
     ]);
@@ -801,6 +804,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("join", "(J)V", thread_join),
         ("sleep", "(J)V", thread_sleep),
         ("currentThread", "()Ljava/lang/Thread;", thread_current),
+        ("getThreadGroup", "()Ljava/lang/ThreadGroup;", thread_get_thread_group),
         ("isAlive", "()Z", thread_is_alive),
         ("interrupt", "()V", thread_noop),
         ("interrupted", "()Z", thread_interrupted),
@@ -897,6 +901,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     // ---------- java/util/regex (mini engine) ----------
     add(&mut t, "java/util/regex/Pattern", &[
         ("compile", "(Ljava/lang/String;)Ljava/util/regex/Pattern;", rx_pattern_compile),
+        ("compile", "(Ljava/lang/String;I)Ljava/util/regex/Pattern;", rx_pattern_compile_flags),
         ("matches", "(Ljava/lang/String;Ljava/lang/CharSequence;)Z", rx_pattern_matches),
     ]);
     add(&mut t, "java/util/regex/Matcher", &[
@@ -1081,7 +1086,17 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("compareAndExchangeLong", "(Ljava/lang/Object;JJJ)J", unsafe_cas_x_long),
         ("getObject", "(Ljava/lang/Object;J)Ljava/lang/Object;", unsafe_get_obj_volatile),
         ("putObject", "(Ljava/lang/Object;JLjava/lang/Object;)V", unsafe_put_obj_volatile),
+        ("allocateMemory", "(J)J", unsafe_alloc_mem),
+        ("reallocateMemory", "(JJ)J", unsafe_alloc_mem),
+        ("freeMemory", "(J)V", unsafe_free_mem),
+        ("copyMemory", "(Ljava/lang/Object;JLjava/lang/Object;JJ)V", unsafe_copy_mem),
+        ("copyMemory", "(JJJ)V", unsafe_copy_mem_addr),
+        ("getByte", "(J)B", unsafe_get_byte_addr),
+        ("putByte", "(JB)V", unsafe_put_byte_addr),
+        ("putLong", "(JJ)V", unsafe_put_long_addr),
         ("getObjectVolatile", "(Ljava/lang/Object;J)Ljava/lang/Object;", unsafe_get_obj_volatile),
+        ("getReference", "(Ljava/lang/Object;J)Ljava/lang/Object;", unsafe_get_obj_volatile),
+        ("putReference", "(Ljava/lang/Object;JLjava/lang/Object;)V", unsafe_put_obj_volatile),
         ("getReferenceVolatile", "(Ljava/lang/Object;J)Ljava/lang/Object;", unsafe_get_obj_volatile),
         ("putObjectVolatile", "(Ljava/lang/Object;JLjava/lang/Object;)V", unsafe_put_obj_volatile),
         ("putReferenceVolatile", "(Ljava/lang/Object;JLjava/lang/Object;)V", unsafe_put_obj_volatile),
@@ -1111,6 +1126,10 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         // Loader-private value map (AbstractClassLoaderValue backing store).
         ("createOrGetClassLoaderValueMap", "(Ljava/lang/ClassLoader;)Ljava/util/concurrent/ConcurrentHashMap;", jla_create_or_get_clvm),
         ("uncheckedDecodeASCII", "([BI[CII)I", jla_unchecked_decode_ascii),
+        ("getCarrierThreadLocal", "(Ljdk/internal/misc/CarrierThreadLocal;)Ljava/lang/Object;", jla_ctl_get),
+        ("setCarrierThreadLocal", "(Ljdk/internal/misc/CarrierThreadLocal;Ljava/lang/Object;)V", jla_ctl_set),
+        ("isCarrierThreadLocalSet", "(Ljdk/internal/misc/CarrierThreadLocal;)Z", jla_ctl_isset),
+        ("removeCarrierThreadLocal", "(Ljdk/internal/misc/CarrierThreadLocal;)V", jla_ctl_remove),
         ("uncheckedEncodeASCII", "([CI[BII)I", jla_unchecked_encode_ascii),
         ("uncheckedGetBytesNoRepl", "(Ljava/lang/String;Ljava/nio/charset/Charset;)[B", jla_unchecked_get_bytes_no_repl),
         ("uncheckedCountPositives", "([BII)I", jla_count_positives),
@@ -1225,9 +1244,82 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     add(&mut t, "java/lang/invoke/MethodHandleNatives", &[
         ("registerNatives", "()V", obj_register_natives),
     ]);
+    add(&mut t, "java/lang/ThreadLocal", &[
+        ("get", "()Ljava/lang/Object;", tl_get),
+        ("set", "(Ljava/lang/Object;)V", tl_set),
+        ("remove", "()V", tl_remove),
+    ]);
+    // ThreadLocal extends CarrierThreadLocal in JDK 25; TTL.set calls
+    // super.set (invokespecial) which would run the interpreted map
+    // machinery — route it through the same side store.
+    add(&mut t, "jdk/internal/misc/CarrierThreadLocal", &[
+        ("get", "()Ljava/lang/Object;", tl_get),
+        ("set", "(Ljava/lang/Object;)V", tl_set),
+        ("remove", "()V", tl_remove),
+    ]);
     add(&mut t, "sun/nio/fs/UnixNativeDispatcher", &[
         ("init", "()I", unixnd_init),
         ("getcwd", "()[B", unixnd_getcwd),
+        ("open0", "(JII)I", unixnd_open0),
+        ("openat0", "(IJII)I", unixnd_open0),
+        ("close0", "(I)V", unixnd_close0),
+        ("read0", "(IJI)I", unixnd_read0),
+        ("pread0", "(IJIJ)I", unixnd_pread0),
+        ("write0", "(IJI)I", unixnd_write0),
+        ("stat0", "(JLsun/nio/fs/UnixFileAttributes;)Z", unixnd_stat0),
+    ]);
+    add(&mut t, "sun/nio/ch/UnixFileDispatcherImpl", &[
+        ("read0", "(Ljava/io/FileDescriptor;JI)I", unixfdi_read0),
+        ("pread0", "(Ljava/io/FileDescriptor;JIJ)I", unixfdi_pread0),
+        ("write0", "(Ljava/io/FileDescriptor;JI)I", unixfdi_write0),
+        ("pwrite0", "(Ljava/io/FileDescriptor;JIJ)I", unixfdi_pwrite0),
+        ("readv0", "(Ljava/io/FileDescriptor;JI)J", unixfdi_readv0),
+        ("writev0", "(Ljava/io/FileDescriptor;JI)J", unixfdi_writev0),
+        ("force0", "(Ljava/io/FileDescriptor;Z)I", unixfdi_force0),
+        ("seek0", "(Ljava/io/FileDescriptor;J)J", unixfdi_seek0),
+        ("truncate0", "(Ljava/io/FileDescriptor;J)I", unixfdi_truncate0),
+        ("size0", "(Ljava/io/FileDescriptor;)J", unixfdi_size0),
+        ("available0", "(Ljava/io/FileDescriptor;)I", unixfdi_available0),
+        ("isOther0", "(Ljava/io/FileDescriptor;)Z", unixfdi_isother0),
+        ("lock0", "(Ljava/io/FileDescriptor;ZJJZ)I", thread_noop_i),
+        ("release0", "(Ljava/io/FileDescriptor;JJ)V", thread_noop),
+        ("closeIntFD", "(I)V", unixfdi_closeintfd),
+        ("allocationGranularity0", "()J", ioutil_granularity),
+        ("close0", "(Ljava/io/FileDescriptor;)V", unixfdi_close0),
+    ]);
+    add(&mut t, "sun/nio/ch/NativeThread", &[
+        ("init", "()V", load_library_noop),
+        ("current", "()J", native_thread_current),
+        ("signal", "(J)V", thread_noop),
+    ]);
+    add(&mut t, "sun/nio/ch/IOUtil", &[
+        ("load", "()V", load_library_noop),
+        ("initIDs", "()V", load_library_noop),
+        ("drain", "(Ljava/io/FileDescriptor;)V", thread_noop),
+        ("configureBlocking", "(Ljava/io/FileDescriptor;Z)V", thread_noop),
+        ("iovMax", "()I", ioutil_iov_max),
+        ("writevMax", "()J", ioutil_writev_max),
+        ("fdsLimit", "()J", ioutil_fds_limit),
+    ]);
+    add(&mut t, "sun/nio/ch/FileDispatcherImpl", &[
+        ("init0", "()V", load_library_noop),
+    ]);
+    add(&mut t, "jdk/internal/access/SharedSecrets", &[
+        ("getJavaLangAccess", "()Ljdk/internal/access/JavaLangAccess;", shared_access),
+        ("getJavaLangReflectAccess", "()Ljdk/internal/access/JavaLangReflectAccess;", shared_reflect_access),
+        ("getJavaIOFileDescriptorAccess", "()Ljdk/internal/access/JavaIOFileDescriptorAccess;", shared_fd_access),
+    ]);
+    add(&mut t, "jdk/internal/access/JavaIOFileDescriptorAccess", &[
+        ("set", "(Ljava/io/FileDescriptor;I)V", fdacc_set),
+        ("get", "(Ljava/io/FileDescriptor;)I", fdacc_get),
+        ("setAppend", "(Ljava/io/FileDescriptor;Z)V", fdacc_set_append),
+        ("getAppend", "(Ljava/io/FileDescriptor;)Z", fdacc_get_append),
+        ("close", "(Ljava/io/FileDescriptor;)V", thread_noop),
+        ("registerCleanup", "(Ljava/io/FileDescriptor;)V", thread_noop),
+        ("registerCleanup", "(Ljava/io/FileDescriptor;Ljdk/internal/ref/PhantomCleanable;)V", thread_noop),
+        ("unregisterCleanup", "(Ljava/io/FileDescriptor;)V", thread_noop),
+        ("setHandle", "(Ljava/io/FileDescriptor;J)V", fdacc_set_handle),
+        ("getHandle", "(Ljava/io/FileDescriptor;)J", fdacc_get_handle),
     ]);
     add(&mut t, "jdk/internal/loader/BootLoader", &[
         ("loadLibrary", "(Ljava/lang/String;)V", load_library_noop),
@@ -1405,6 +1497,45 @@ fn ps_print_impl2(vm: &mut Vm, args: &[Value], newline: bool, mode: u8) -> Resul
         s.push('\n');
     }
     ps_write_s(vm, this, &s);
+    Ok(Value::null())
+}
+
+/// System.setOut0/setErr0/setIn0: real Java assigns the System statics in
+/// these natives, so the interpreted setErr() body never touches the field.
+/// Out/Err also re-tag the stream in print_streams so println routes to the
+/// right fd (a plain `new PrintStream(...)` defaults to fd 1).
+pub(crate) fn sys_set_out0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    sys_set_stream(vm, args, "out", 1)
+}
+pub(crate) fn sys_set_err0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    sys_set_stream(vm, args, "err", 2)
+}
+fn sys_set_stream(vm: &mut Vm, args: &[Value], name: &str, fd: u32) -> Result<Value, Throw> {
+    let sys = rcls(vm, "java/lang/System")?;
+    let key = (vm.sid(name), vm.sid("Ljava/io/PrintStream;"));
+    let sidx = vm.classes.get(sys).static_idx.get(&key).map(|&(_, s)| s as usize);
+    // Static native dispatch sometimes prepends a null receiver slot, so
+    // the stream is the LAST argument under either layout.
+    let stream = args.last().cloned().unwrap_or(Value::Vacant);
+    if let (Some(s), Value::Ref(r)) = (sidx, stream) {
+        vm.classes.get_mut(sys).statics[s].value = Value::Ref(r);
+        vm.print_streams.insert(r, fd);
+        if fd == 1 {
+            vm.stdout_ref = r;
+        } else {
+            vm.stderr_ref = r;
+        }
+    }
+    Ok(Value::null())
+}
+pub(crate) fn sys_set_in0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let sys = rcls(vm, "java/lang/System")?;
+    let key = (vm.sid("in"), vm.sid("Ljava/io/InputStream;"));
+    let sidx = vm.classes.get(sys).static_idx.get(&key).map(|&(_, s)| s as usize);
+    let stream = args.last().cloned().unwrap_or(Value::Vacant);
+    if let (Some(s), Value::Ref(r)) = (sidx, stream) {
+        vm.classes.get_mut(sys).statics[s].value = Value::Ref(r);
+    }
     Ok(Value::null())
 }
 
@@ -2037,6 +2168,27 @@ pub(crate) fn thread_sleep(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw
     Ok(Value::null())
 }
 
+/// Thread.getThreadGroup(): JDK 25 reads a ThreadContainer; a default
+/// instance yields null, and InnocuousThread's clinit then walks to a null
+/// parent and NPEs inside ThreadGroup.<init>. Real HotSpot's main thread
+/// always reports a non-null group — serve a shared root group ("main").
+pub(crate) fn thread_get_thread_group(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    static ROOT: OnceLock<Mutex<u64>> = OnceLock::new();
+    let slot = ROOT.get_or_init(|| Mutex::new(0));
+    let existing = *slot.lock().unwrap();
+    if existing != 0 {
+        return Ok(Value::Ref(existing as ggava_runtime::Ref));
+    }
+    let tg_idx = rcls(vm, "java/lang/ThreadGroup")?;
+    let fields = default_instance(vm, tg_idx);
+    let tgr = vm.alloc(Obj::Instance { class: tg_idx, fields });
+    let name = vm.jstring_utf8("main");
+    set_inst_field(vm, tgr, "name", "Ljava/lang/String;", Value::Ref(name));
+    // parent stays null: this is the root group.
+    *slot.lock().unwrap() = tgr as u64;
+    Ok(Value::Ref(tgr))
+}
+
 pub(crate) fn thread_current(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
     if vm.current_thread != 0 {
         return Ok(Value::Ref(vm.current_thread));
@@ -2444,6 +2596,629 @@ pub(crate) fn shared_access(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw
     native_iface(vm, "jdk/internal/access/JavaLangAccess")
 }
 
+// ---- ThreadLocal value side store ------------------------------------------
+// The interpreted ThreadLocal.get needs a per-thread ThreadLocalMap, which
+// GGava threads don't have. Native get/set/remove keep values in a side
+// store keyed by the ThreadLocal ref; an unset get runs the interpreted
+// initialValue() (subclass overrides like the TerminatingThreadLocal
+// REGISTRY list) and caches the result, exactly like Java's setInitialValue.
+pub(crate) fn tl_side() -> &'static std::sync::Mutex<HashMap<u64, Value>> {
+    static M: OnceLock<Mutex<HashMap<u64, Value>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn tl_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    if let Some(v) = tl_side().lock().unwrap().get(&(this as u64)).cloned() {
+        return Ok(v);
+    }
+    let v = ggava_runtime::interp::call_virtual_general(vm, this, "initialValue", "()Ljava/lang/Object;", &[Value::Ref(this)])?;
+    tl_side().lock().unwrap().insert(this as u64, v.clone());
+    Ok(v)
+}
+
+pub(crate) fn tl_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    tl_side().lock().unwrap().insert(this as u64, args[1].clone());
+    Ok(Value::null())
+}
+
+pub(crate) fn tl_remove(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    tl_side().lock().unwrap().remove(&(this as u64));
+    Ok(Value::null())
+}
+
+// ---- CarrierThreadLocal side store -----------------------------------------
+// sun.nio.fs.NativeBuffers caches per-thread native buffers through the JLA
+// carrier-locals; GGava runs the boot single-threaded, so a plain map keyed
+// by the CarrierThreadLocal ref reproduces the get/set/isset/remove family.
+pub(crate) fn ctl_side() -> &'static std::sync::Mutex<HashMap<u64, Value>> {
+    static M: OnceLock<Mutex<HashMap<u64, Value>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Static native arg layouts vary ([null, tl, v] vs [tl, v] vs [tl]); the
+/// CarrierThreadLocal is the second-to-last ref and the value the last.
+fn ctl_key(args: &[Value]) -> u64 {
+    if args.len() >= 2 {
+        args[args.len() - 2].as_ref() as u64
+    } else if args.len() == 1 {
+        args[0].as_ref() as u64
+    } else {
+        0
+    }
+}
+
+pub(crate) fn jla_ctl_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let key = ctl_key(args);
+    Ok(ctl_side().lock().unwrap().get(&key).cloned().unwrap_or(Value::null()))
+}
+pub(crate) fn jla_ctl_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let key = ctl_key(args);
+    let v = args.last().cloned().unwrap_or(Value::null());
+    ctl_side().lock().unwrap().insert(key, v);
+    Ok(Value::null())
+}
+pub(crate) fn jla_ctl_isset(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let key = ctl_key(args);
+    Ok(Value::Int(ctl_side().lock().unwrap().contains_key(&key) as i32))
+}
+pub(crate) fn jla_ctl_remove(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let key = ctl_key(args);
+    ctl_side().lock().unwrap().remove(&key);
+    Ok(Value::null())
+}
+
+// ---- Fake native memory arena ----------------------------------------------
+// Unsafe.allocateMemory hands out addresses into a byte arena; NIO's
+// NativeBuffers/UnixNativeDispatcher stage path bytes and file buffers
+// there. Addresses are BASE + arena index (never 0).
+pub(crate) const NMEM_BASE: u64 = 0x1000_0000;
+
+pub(crate) fn native_mem() -> &'static std::sync::Mutex<Vec<u8>> {
+    static M: OnceLock<std::sync::Mutex<Vec<u8>>> = OnceLock::new();
+    M.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+fn nm_idx(addr: u64) -> usize {
+    (addr - NMEM_BASE) as usize
+}
+
+pub(crate) fn unsafe_alloc_mem(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let len = args[1].as_long().max(0) as usize;
+    let mut m = native_mem().lock().unwrap();
+    let addr = NMEM_BASE + m.len() as u64;
+    m.extend(std::iter::repeat(0u8).take(len));
+    let _ = vm;
+    Ok(Value::Long(addr as i64))
+}
+
+pub(crate) fn unsafe_free_mem(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let _ = vm;
+    Ok(Value::null())
+}
+
+/// src/dst: NULL = raw arena address; ByteArray = element bytes (offset
+/// includes the HotSpot array base 16). ONE lock per branch — the arena
+/// mutex is not reentrant (a triple-lock indexing expression here once
+/// deadlocked the channel read's buffer staging on a futex).
+fn nm_copy(vm: &mut Vm, src: ggava_runtime::Ref, soff: i64, dst: ggava_runtime::Ref, doff: i64, len: usize) {
+    let sbytes: Vec<u8> = if src == NULL {
+        let i = nm_idx(soff as u64);
+        let m = native_mem().lock().unwrap();
+        let lo = i.min(m.len());
+        let hi = (i + len).min(m.len());
+        m[lo..hi].to_vec()
+    } else {
+        match vm.heap.get(src) {
+            Some(Obj::ByteArray(a)) => {
+                let i = (soff as usize).saturating_sub(16);
+                a[i.min(a.len())..(i + len).min(a.len())].iter().map(|b| *b as u8).collect()
+            }
+            _ => Vec::new(),
+        }
+    };
+    if dst == NULL {
+        let mut m = native_mem().lock().unwrap();
+        let i = nm_idx(doff as u64);
+        if i + len <= m.len() {
+            m[i..i + len].copy_from_slice(&sbytes[..len.min(sbytes.len())]);
+        }
+    } else if let Some(Obj::ByteArray(a)) = vm.heap.get_mut(dst) {
+        let i = (doff as usize).saturating_sub(16);
+        if i + len <= a.len() {
+            for k in 0..len.min(sbytes.len()) {
+                a[i + k] = sbytes[k] as i8;
+            }
+        }
+    }
+}
+
+pub(crate) fn unsafe_copy_mem(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let src = args[1].as_ref();
+    let soff = args[2].as_long();
+    let dst = args[3].as_ref();
+    let doff = args[4].as_long();
+    let len = args[5].as_long().max(0) as usize;
+    nm_copy(vm, src, soff, dst, doff, len);
+    Ok(Value::null())
+}
+
+pub(crate) fn unsafe_copy_mem_addr(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let (d, s, len) = (args[1].as_long(), args[2].as_long(), args[3].as_long().max(0) as usize);
+    nm_copy(vm, NULL, s, NULL, d, len);
+    Ok(Value::null())
+}
+
+pub(crate) fn unsafe_get_byte_addr(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let i = nm_idx(args[1].as_long() as u64);
+    let m = native_mem().lock().unwrap();
+    Ok(Value::Int(m.get(i).map(|b| *b as i8 as i32).unwrap_or(0)))
+}
+
+pub(crate) fn unsafe_put_byte_addr(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let i = nm_idx(args[1].as_long() as u64);
+    let v = args[2].as_int() as u8;
+    let mut m = native_mem().lock().unwrap();
+    if i < m.len() {
+        m[i] = v;
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn unsafe_put_long_addr(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let i = nm_idx(args[1].as_long() as u64);
+    let v = args[2].as_long() as u64;
+    let mut m = native_mem().lock().unwrap();
+    if i + 8 <= m.len() {
+        m[i..i + 8].copy_from_slice(&v.to_le_bytes());
+    }
+    Ok(Value::null())
+}
+
+// ---- UnixNativeDispatcher: real file I/O over the fd table ------------------
+pub(crate) fn unix_fds() -> &'static std::sync::Mutex<std::collections::HashMap<i32, std::fs::File>> {
+    static M: OnceLock<std::sync::Mutex<std::collections::HashMap<i32, std::fs::File>>> = OnceLock::new();
+    M.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn nm_path(vm: &mut Vm, addr: i64) -> String {
+    let i = nm_idx(addr as u64);
+    let m = native_mem().lock().unwrap();
+    let end = m[i.min(m.len())..].iter().position(|b| *b == 0).map(|p| i + p).unwrap_or(m.len());
+    String::from_utf8_lossy(&m[i.min(m.len())..end.min(m.len())]).to_string()
+}
+
+fn unix_open(path: &str, flags: i32) -> Result<std::fs::File, i32> {
+    use std::os::unix::fs::OpenOptionsExt;
+    // Linux open(2) flag bits: O_WRONLY=1, O_RDWR=2, O_CREAT=0o100,
+    // O_TRUNC=0o1000, O_APPEND=0o2000.
+    let mut o = std::fs::OpenOptions::new();
+    if flags & 0o1 != 0 {
+        o.write(true);
+    }
+    if flags & 0o2 != 0 {
+        o.write(true).read(true);
+    }
+    if flags & 0o100 != 0 {
+        o.create(true);
+    }
+    if flags & 0o1000 != 0 && flags & 0o2000 == 0 {
+        o.truncate(true);
+    }
+    if flags & 0o2000 != 0 {
+        o.append(true);
+    }
+    if flags & (0o1 | 0o2 | 0o100) == 0 {
+        o.read(true);
+    }
+    o.custom_flags(flags & !(0o1 | 0o2)).open(path).map_err(|e| {
+        if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+            eprintln!("[unixnd] rust open error: {}", e);
+        }
+        e.raw_os_error().unwrap_or(2)
+    })
+}
+
+pub(crate) fn unixnd_open0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let path = nm_path(vm, args[1].as_long());
+    let flags = args[2].as_int();
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        eprintln!("[unixnd] open path={:?} flags={:o}", path, flags);
+    }
+    match unix_open(&path, flags) {
+        Ok(f) => {
+            let mut m = unix_fds().lock().unwrap();
+            let fd = 100 + m.len() as i32;
+            m.insert(fd, f);
+            Ok(Value::Int(fd))
+        }
+        Err(errno) => Err(throw_new(vm, "sun/nio/fs/UnixException", Some(&format!("{}", errno)))),
+    }
+}
+
+pub(crate) fn unixnd_close0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    unix_fds().lock().unwrap().remove(&args[1].as_int());
+    Ok(Value::null())
+}
+
+pub(crate) fn unixnd_read0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    use std::io::Read;
+    let fd = args[1].as_int();
+    let addr = args[2].as_long() as u64;
+    let len = args[3].as_int() as usize;
+    let mut m = unix_fds().lock().unwrap();
+    match m.get_mut(&fd) {
+        Some(f) => {
+            let mut buf = vec![0u8; len];
+            let n = f.read(&mut buf).unwrap_or(0);
+            drop(m);
+            if n > 0 {
+                let mut mem = native_mem().lock().unwrap();
+                let i = nm_idx(addr);
+                if i + n <= mem.len() {
+                    mem[i..i + n].copy_from_slice(&buf[..n]);
+                }
+            }
+            Ok(Value::Int(if n == 0 { -1 } else { n as i32 }))
+        }
+        None => Ok(Value::Int(-1)),
+    }
+}
+
+pub(crate) fn unixnd_pread0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    use std::io::{Read, Seek, SeekFrom};
+    let fd = args[1].as_int();
+    let addr = args[2].as_long() as u64;
+    let len = args[3].as_int() as usize;
+    let off = args[4].as_long();
+    let mut m = unix_fds().lock().unwrap();
+    match m.get_mut(&fd) {
+        Some(f) => {
+            if f.seek(SeekFrom::Start(off as u64)).is_err() {
+                return Ok(Value::Int(-1));
+            }
+            let mut buf = vec![0u8; len];
+            let n = f.read(&mut buf).unwrap_or(0);
+            drop(m);
+            if n > 0 {
+                let mut mem = native_mem().lock().unwrap();
+                let i = nm_idx(addr);
+                if i + n <= mem.len() {
+                    mem[i..i + n].copy_from_slice(&buf[..n]);
+                }
+            }
+            Ok(Value::Int(if n == 0 { -1 } else { n as i32 }))
+        }
+        None => Ok(Value::Int(-1)),
+    }
+}
+
+pub(crate) fn unixnd_write0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    use std::io::Write;
+    let fd = args[1].as_int();
+    let addr = args[2].as_long() as u64;
+    let len = args[3].as_int() as usize;
+    let bytes: Vec<u8> = {
+        let mem = native_mem().lock().unwrap();
+        let i = nm_idx(addr);
+        mem.get(i..(i + len).min(mem.len())).map(|x| x.to_vec()).unwrap_or_default()
+    };
+    let mut m = unix_fds().lock().unwrap();
+    match m.get_mut(&fd) {
+        Some(f) => Ok(Value::Int(f.write(&bytes).unwrap_or(0) as i32)),
+        None => Ok(Value::Int(-1)),
+    }
+}
+
+/// stat0: fill a UnixFileAttributes instance from real metadata.
+pub(crate) fn unixnd_stat0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let path = nm_path(vm, args[1].as_long());
+    let attrs = args[2].as_ref();
+    match std::fs::metadata(&path) {
+        Ok(md) => {
+            let set1 = |vm2: &mut Vm, n: &str, d: &str, v: Value| set_inst_field(vm2, attrs, n, d, v);
+            set1(vm, "isRegularFile", "Z", Value::Int(md.is_file() as i32));
+            set1(vm, "isDirectory", "Z", Value::Int(md.is_dir() as i32));
+            set1(vm, "isSymbolicLink", "Z", Value::Int(0));
+            set1(vm, "size", "J", Value::Long(md.len() as i64));
+            set1(vm, "uid", "I", Value::Int(0));
+            set1(vm, "gid", "I", Value::Int(0));
+            set1(vm, "ino", "J", Value::Long(0));
+            set1(vm, "dev", "J", Value::Long(0));
+            Ok(Value::Int(1))
+        }
+        Err(_) => Ok(Value::Int(0)),
+    }
+}
+
+// ---- UnixFileDispatcherImpl: real file ops through the fd table ------------
+/// fd number from a FileDescriptor ref (fdacc_set stores it).
+fn fd_num_of(fd_ref: ggava_runtime::Ref) -> i32 {
+    fd_side().lock().unwrap().get(&(fd_ref as u64)).map(|e| e.0).unwrap_or(-1)
+}
+
+fn nm_slice(addr: i64, len: usize) -> Vec<u8> {
+    let mem = native_mem().lock().unwrap();
+    let i = nm_idx(addr as u64);
+    mem.get(i..(i + len).min(mem.len())).map(|x| x.to_vec()).unwrap_or_default()
+}
+
+fn nm_write(addr: i64, bytes: &[u8]) {
+    let mut mem = native_mem().lock().unwrap();
+    let i = nm_idx(addr as u64);
+    if i + bytes.len() <= mem.len() {
+        mem[i..i + bytes.len()].copy_from_slice(bytes);
+    }
+}
+
+pub(crate) fn unixfdi_read0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    use std::io::Read;
+    let fd = fd_num_of(args[1].as_ref());
+    let addr = args[2].as_long();
+    let len = args[3].as_int() as usize;
+    let mut m = unix_fds().lock().unwrap();
+    match m.get_mut(&fd) {
+        Some(f) => {
+            let mut buf = vec![0u8; len];
+            let n = f.read(&mut buf).unwrap_or(0);
+            drop(m);
+            if n > 0 {
+                nm_write(addr, &buf[..n]);
+            }
+            // IOStatus.EOF: 0 bytes at EOF must surface as -1 or the
+            // interpreted read loops hang (readAllBytes wall).
+            Ok(Value::Int(if n == 0 { -1 } else { n as i32 }))
+        }
+        None => Ok(Value::Int(-1)),
+    }
+}
+
+pub(crate) fn unixfdi_pread0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    use std::io::{Read, Seek, SeekFrom};
+    let fd = fd_num_of(args[1].as_ref());
+    let addr = args[2].as_long();
+    let len = args[3].as_int() as usize;
+    let off = args[4].as_long();
+    let mut m = unix_fds().lock().unwrap();
+    match m.get_mut(&fd) {
+        Some(f) => {
+            if f.seek(SeekFrom::Start(off as u64)).is_err() {
+                return Ok(Value::Int(-1));
+            }
+            let mut buf = vec![0u8; len];
+            let n = f.read(&mut buf).unwrap_or(0);
+            drop(m);
+            if n > 0 {
+                nm_write(addr, &buf[..n]);
+            }
+            Ok(Value::Int(if n == 0 { -1 } else { n as i32 }))
+        }
+        None => Ok(Value::Int(-1)),
+    }
+}
+
+pub(crate) fn unixfdi_write0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    use std::io::Write;
+    let fd = fd_num_of(args[1].as_ref());
+    let bytes = nm_slice(args[2].as_long(), args[3].as_int() as usize);
+    let mut m = unix_fds().lock().unwrap();
+    match m.get_mut(&fd) {
+        Some(f) => Ok(Value::Int(f.write(&bytes).unwrap_or(0) as i32)),
+        None => Ok(Value::Int(0)),
+    }
+}
+
+pub(crate) fn unixfdi_pwrite0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    use std::io::{Seek, SeekFrom, Write};
+    let fd = fd_num_of(args[1].as_ref());
+    let bytes = nm_slice(args[2].as_long(), args[3].as_int() as usize);
+    let off = args[4].as_long();
+    let mut m = unix_fds().lock().unwrap();
+    match m.get_mut(&fd) {
+        Some(f) => {
+            if f.seek(SeekFrom::Start(off as u64)).is_err() {
+                return Ok(Value::Int(0));
+            }
+            Ok(Value::Int(f.write(&bytes).unwrap_or(0) as i32))
+        }
+        None => Ok(Value::Int(0)),
+    }
+}
+
+/// iovec array: {ptr, len} pairs of 16 bytes in the arena.
+fn iovecs(addr: i64, count: i32) -> Vec<(i64, usize)> {
+    let mem = native_mem().lock().unwrap();
+    let base = nm_idx(addr as u64);
+    let mut out = Vec::new();
+    for k in 0..count as usize {
+        let i = base + k * 16;
+        if i + 16 > mem.len() {
+            break;
+        }
+        let ptr = u64::from_le_bytes(mem[i..i + 8].try_into().unwrap()) as i64;
+        let ln = u64::from_le_bytes(mem[i + 8..i + 16].try_into().unwrap()) as usize;
+        out.push((ptr, ln));
+    }
+    out
+}
+
+pub(crate) fn unixfdi_readv0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    use std::io::Read;
+    let _ = vm;
+    let fd = fd_num_of(args[1].as_ref());
+    let iovs = iovecs(args[2].as_long(), args[3].as_int());
+    let mut total = 0i64;
+    for (ptr, ln) in iovs {
+        let (n, buf) = {
+            let mut m = unix_fds().lock().unwrap();
+            match m.get_mut(&fd) {
+                Some(f) => {
+                    let mut buf = vec![0u8; ln];
+                    let n = f.read(&mut buf).unwrap_or(0);
+                    (n, buf)
+                }
+                None => (0, Vec::new()),
+            }
+        };
+        if n > 0 {
+            nm_write(ptr, &buf[..n]);
+        }
+        total += n as i64;
+        if n < ln {
+            break;
+        }
+    }
+    // EOF on an empty readv surfaces as -1 (IOStatus.EOF).
+    Ok(Value::Long(if total == 0 { -1 } else { total }))
+}
+
+pub(crate) fn unixfdi_writev0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    use std::io::Write;
+    let fd = fd_num_of(args[1].as_ref());
+    let iovs = iovecs(args[2].as_long(), args[3].as_int());
+    let mut all = Vec::new();
+    for (ptr, ln) in iovs {
+        all.extend(nm_slice(ptr, ln));
+    }
+    let mut m = unix_fds().lock().unwrap();
+    match m.get_mut(&fd) {
+        Some(f) => Ok(Value::Long(f.write(&all).unwrap_or(0) as i64)),
+        None => Ok(Value::Long(0)),
+    }
+}
+
+pub(crate) fn unixfdi_force0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = fd_num_of(args[1].as_ref());
+    if let Some(f) = unix_fds().lock().unwrap().get(&fd) {
+        let _ = f.sync_all();
+    }
+    Ok(Value::Int(0))
+}
+
+pub(crate) fn unixfdi_seek0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    use std::io::{Seek, SeekFrom};
+    let fd = fd_num_of(args[1].as_ref());
+    let off = args[2].as_long();
+    let mut m = unix_fds().lock().unwrap();
+    match m.get_mut(&fd) {
+        Some(f) => match f.seek(SeekFrom::Start(off.max(0) as u64)) {
+            Ok(p) => Ok(Value::Long(p as i64)),
+            Err(_) => Ok(Value::Long(-1)),
+        },
+        None => Ok(Value::Long(-1)),
+    }
+}
+
+pub(crate) fn unixfdi_truncate0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = fd_num_of(args[1].as_ref());
+    let len = args[2].as_long() as u64;
+    let mut m = unix_fds().lock().unwrap();
+    if let Some(f) = m.get_mut(&fd) {
+        let _ = f.set_len(len);
+    }
+    Ok(Value::Int(0))
+}
+
+pub(crate) fn unixfdi_size0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    use std::io::Seek;
+    let fd = fd_num_of(args[1].as_ref());
+    let mut m = unix_fds().lock().unwrap();
+    if let Some(f) = m.get_mut(&fd) {
+        let cur = f.stream_position().unwrap_or(0);
+        let sz = f.seek(std::io::SeekFrom::End(0)).unwrap_or(0);
+        let _ = f.seek(std::io::SeekFrom::Start(cur));
+        Ok(Value::Long(sz as i64))
+    } else {
+        Ok(Value::Long(0))
+    }
+}
+
+pub(crate) fn unixfdi_available0(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(0))
+}
+
+pub(crate) fn unixfdi_isother0(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(0))
+}
+
+pub(crate) fn unixfdi_close0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = fd_num_of(args[1].as_ref());
+    unix_fds().lock().unwrap().remove(&fd);
+    Ok(Value::null())
+}
+
+pub(crate) fn unixfdi_closeintfd(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    unix_fds().lock().unwrap().remove(&args[1].as_int());
+    Ok(Value::null())
+}
+
+/// thread_noop_i: noop returning Int(0) (lock0).
+pub(crate) fn thread_noop_i(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(0))
+}
+
+pub(crate) fn ioutil_granularity(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Long(4096))
+}
+
+/// IOUtil constants: IOV_MAX (scatter/gather limit) and the fd soft limit.
+pub(crate) fn ioutil_iov_max(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(1024))
+}
+pub(crate) fn ioutil_writev_max(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Long(1024))
+}
+pub(crate) fn ioutil_fds_limit(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Long(1_048_576))
+}
+
+/// NativeThread.current: a fake constant tid (single-threaded boot).
+pub(crate) fn native_thread_current(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Long(1))
+}
+
+pub(crate) fn shared_fd_access(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    native_iface(vm, "jdk/internal/access/JavaIOFileDescriptorAccess")
+}
+
+/// FileDescriptor fd/append/handle live in side stores keyed by the FD ref
+/// (the interpreted fields are opaque to the engine's raw IO natives).
+pub(crate) fn fd_side() -> &'static std::sync::Mutex<HashMap<u64, (i32, bool, i64)>> {
+    static M: OnceLock<Mutex<HashMap<u64, (i32, bool, i64)>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn fdacc_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let key = args[1].as_ref() as u64;
+    let fd = args[2].as_int();
+    fd_side().lock().unwrap().entry(key).or_insert((0, false, 0)).0 = fd;
+    Ok(Value::null())
+}
+pub(crate) fn fdacc_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let key = args[1].as_ref() as u64;
+    Ok(Value::Int(fd_side().lock().unwrap().get(&key).map(|e| e.0).unwrap_or(-1)))
+}
+pub(crate) fn fdacc_set_append(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let key = args[1].as_ref() as u64;
+    fd_side().lock().unwrap().entry(key).or_insert((0, false, 0)).1 = args[2].as_int() != 0;
+    Ok(Value::null())
+}
+pub(crate) fn fdacc_get_append(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let key = args[1].as_ref() as u64;
+    Ok(Value::Int(fd_side().lock().unwrap().get(&key).map(|e| e.1).unwrap_or(false) as i32))
+}
+pub(crate) fn fdacc_set_handle(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let key = args[1].as_ref() as u64;
+    fd_side().lock().unwrap().entry(key).or_insert((0, false, 0)).2 = args[2].as_long();
+    Ok(Value::null())
+}
+pub(crate) fn fdacc_get_handle(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let key = args[1].as_ref() as u64;
+    Ok(Value::Long(fd_side().lock().unwrap().get(&key).map(|e| e.2).unwrap_or(0)))
+}
+
 pub(crate) fn shared_reflect_access(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
     native_iface(vm, "jdk/internal/access/JavaLangReflectAccess")
 }
@@ -2842,6 +3617,8 @@ pub(crate) fn sys_clinit(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
     }
     vm.stdout_ref = outs[0];
     vm.stderr_ref = outs[1];
+    // Bootstrap streams are registered in print_streams above; later
+    // System.setOut/setErr/setIn go through the *0 natives below.
     Ok(Value::null())
 }
 
@@ -8190,8 +8967,12 @@ pub(crate) fn spli_get_comparator(vm: &mut Vm, _args: &[Value]) -> Result<Value,
 // ==================== java.util.regex (mini engine) ====================
 
 fn rx_compile(vm: &mut Vm, pattern_r: Ref) -> Result<ggava_runtime::regex::Regex, Throw> {
+    rx_compile_flags(vm, pattern_r, 0)
+}
+
+fn rx_compile_flags(vm: &mut Vm, pattern_r: Ref, flags: i32) -> Result<ggava_runtime::regex::Regex, Throw> {
     let pat = vm.str_to_string(pattern_r);
-    ggava_runtime::regex::compile(&pat).map_err(|e| {
+    ggava_runtime::regex::compile_flags(&pat, flags).map_err(|e| {
         throw_new(vm, "java/util/regex/PatternSyntaxException", Some(&e))
     })
 }
@@ -8206,6 +8987,10 @@ fn rx_text(vm: &Vm, r: Ref) -> String {
 
 fn rx_new_pattern(vm: &mut Vm, pat_r: Ref) -> Result<Ref, Throw> {
     let re = rx_compile(vm, pat_r)?;
+    rx_new_pattern_with(vm, pat_r, re)
+}
+
+fn rx_new_pattern_with(vm: &mut Vm, pat_r: Ref, re: ggava_runtime::regex::Regex) -> Result<Ref, Throw> {
     let p_idx = rcls(vm, "java/util/regex/Pattern")?;
     let fields = default_instance(vm, p_idx);
     let r = vm.alloc(Obj::Instance { class: p_idx, fields });
@@ -8215,6 +9000,20 @@ fn rx_new_pattern(vm: &mut Vm, pat_r: Ref) -> Result<Ref, Throw> {
     set_inst_field(vm, r, "compiled", "Z", Value::Int(1));
     vm.regex_patterns.insert(r, re);
     Ok(r)
+}
+
+/// Pattern.compile(String, int): the flags overload — log4j's
+/// PropertySource$Util compiled its PREFIX_PATTERN through it, and without
+/// the override the interpreted constructor left no AST behind ("no
+/// compiled pattern" at the first matcher op).
+pub(crate) fn rx_pattern_compile_flags(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let pat_r = args[1].as_ref();
+    if pat_r == NULL {
+        return Err(throw_npe(vm, None));
+    }
+    let flags = args[2].as_int();
+    let re = rx_compile_flags(vm, pat_r, flags)?;
+    Ok(Value::Ref(rx_new_pattern_with(vm, pat_r, re)?))
 }
 
 pub(crate) fn rx_pattern_compile(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
@@ -8439,7 +9238,7 @@ fn rx_matcher_pattern_ast(vm: &mut Vm, this: Ref) -> Result<ggava_runtime::regex
         _ => NULL,
     };
     match vm.regex_patterns.get(&p_r) {
-        Some(re) => Ok(ggava_runtime::regex::Regex { root: re.root.clone(), n_groups: re.n_groups }),
+        Some(re) => Ok(re.clone()),
         None => Err(throw_new(vm, "java/lang/IllegalStateException", Some("no compiled pattern"))),
     }
 }
