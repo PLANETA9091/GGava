@@ -1219,3 +1219,44 @@ JCA before it).
   returns; next lever is architectural (boot persistence or dispatch-path
   caching).
 - Suites: j25 18/18, xtest 19/19, ImTest still CLEAN.
+
+### Session 34 — env rebuild scripted + shape-construction natives (findBits, createIndexMerger, forAllBoxes)
+
+- Full wipe recovery ~25 min, all steps now persisted as scripts:
+  rebuild_jdk_base.sh (jimage extract from lib/modules — this Temurin image
+  ships NO jmods dir) + restore_mc.sh (Mojang 26.3 bundler, server.jar SHA1
+  33680f5f... pinned, nested META-INF jars via find glob — the old flat
+  *.jar glob matched nothing at depth 0) + prof_weight.py (per-method
+  chain-presence aggregation). mc-classes in the repo is a 10074-file
+  SUBSET; the full 30868-file tree incl. assets comes from the bundler.
+- The join session's profile was flat per-chain; aggregating by METHOD
+  weight showed the shape-CONSTRUCTION cluster still owns ~2/3 of sampled
+  cost: top leaves findBits (975), BitSetDVShape::lambda$join$2 (817),
+  forAllBoxes (706), IndirectMerger::forMergedIndexes (633),
+  createIndexMerger (576).
+- Three natives from bytecode: Shapes::findBits (round/abs EPS scale loop,
+  NaN keeps both range checks open per dcmpg/dcmpl polarity),
+  Shapes::createIndexMerger (cube lcm gate, NonOverlapping eps checks,
+  Identical elementwise ==, else im_init — allocs via resolve_class NOT
+  classes.find: NonOverlappingMerger may be first touched by the native;
+  NoClassDefFoundError poisoned the class entry otherwise),
+  BitSetDiscreteVoxelShape::forAllBoxes (the static greedy box-merge: runs
+  on a Rust-side bitset copy — the Java copy never escapes — z-strip/
+  xz-rectangle expansion exactly per bytecode, one consume(IIIIII) lambda
+  dispatch per box instead of the interpreted triple loop + helper calls).
+- Two placeholder-convention lessons (again): calling a NATIVE static via
+  call_slot needs the [null,...] placeholder — when createIndexMerger
+  became a native, sh_join_s's placeholder-less call shifted args and
+  as_int died on Ref; interpreted statics bind locals directly. Suite
+  diffs of a passed build can lie: the earlier "DIFF CLEAN" ran the old
+  binary while the build had failed (borrow error) — always confirm
+  BUILD-DONE before trusting a test run.
+- ShapeTest 257 lines DIFF CLEAN on the native build; j25 18/18, xtest
+  19/19, ImTest CLEAN. Boot47: 1.778B dispatches/window (boot46 2.114B,
+  boot45 2.11B, boot44 2.38B, pre-merger-native 3.6B) = -15.9% this
+  session, cumulative -51%; GC passes 4 vs 5 (no copy-BitSet allocation);
+  zero exceptions, full window.
+- Remaining cluster for next session: BitSetDVShape::join + lambda chain
+  (~5.9K presence, the construction twin of joinIsNotEmpty) and
+  IndirectMerger::forMergedIndexes (633 leaf) — same pattern as the join
+  session, needs the fillUpdateBounds side effects mapped.

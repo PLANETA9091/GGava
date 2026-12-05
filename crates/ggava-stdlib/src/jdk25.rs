@@ -943,6 +943,10 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     ]);
     add(&mut t, "net/minecraft/world/phys/shapes/BitSetDiscreteVoxelShape", &[
         ("isFull", "(III)Z", bsdv_is_full),
+        // The static greedy box-merge iterator (DiscreteVoxelShape.forAllBoxes
+        // delegates here): runs entirely on a Rust-side bitset copy and calls
+        // the IntLineConsumer once per merged box.
+        ("forAllBoxes", "(Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape$IntLineConsumer;Z)V", bsdv_for_all_boxes),
     ]);
     add(&mut t, "net/minecraft/world/phys/shapes/SubShape", &[
         ("isFull", "(III)Z", subshape_is_full),
@@ -957,7 +961,10 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         // ds2.isFullWide(x2,y2,z2))).
         ("joinIsNotEmpty", "(Lnet/minecraft/world/phys/shapes/VoxelShape;Lnet/minecraft/world/phys/shapes/VoxelShape;Lnet/minecraft/world/phys/shapes/BooleanOp;)Z", sh_join_s),
         ("joinIsNotEmpty", "(Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;Lnet/minecraft/world/phys/shapes/BooleanOp;)Z", sh_join_m),
+        ("findBits", "(DD)I", sh_find_bits),
+        ("createIndexMerger", "(ILit/unimi/dsi/fastutil/doubles/DoubleList;Lit/unimi/dsi/fastutil/doubles/DoubleList;ZZ)Lnet/minecraft/world/phys/shapes/IndexMerger;", sh_create_index_merger),
     ]);
+    
     add(&mut t, "net/minecraft/world/phys/shapes/IndirectMerger", &[
         // Bootstrap-hot index-merge constructor, reimplemented from bytecode
         // (EPS 1e-7, dcmpg/dcmpl NaN semantics, !flag skip rules, dedupe
@@ -2869,6 +2876,287 @@ pub(crate) fn unixnd_open0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
     }
 }
 
+// ---- MC Shapes::findBits / createIndexMerger + BitSetDVShape::forAllBoxes ----
+
+fn jvm_round(x: f64) -> i64 {
+    // Math.round(double): NaN -> 0, else floor(x + 0.5) saturating.
+    if x.is_nan() { 0 } else { (x + 0.5).floor() as i64 }
+}
+
+fn igcd(a: i32, b: i32) -> i32 {
+    let (mut a, mut b) = (a, b);
+    if a == 0 { return b.abs(); }
+    if b == 0 { return a.abs(); }
+    a = a.abs(); b = b.abs();
+    while b != 0 { let t = a % b; a = b; b = t; }
+    a
+}
+
+fn sh_set_field(vm: &mut Vm, r: Ref, name: &str, desc: &str, v: Value) -> Result<(), Throw> {
+    let key = (vm.sid(name), vm.sid(desc));
+    let cls_idx = match vm.heap.get(r) {
+        Some(Obj::Instance { class, .. }) => *class,
+        _ => return Err(throw_npe(vm, None)),
+    };
+    let off = match vm.classes.get(cls_idx).inst_idx.get(&key).copied() {
+        Some(o) => o,
+        None => return Err(throw_new(vm, "java/lang/NoSuchFieldError", Some(name))),
+    };
+    if let Some(Obj::Instance { fields, .. }) = vm.heap.get_mut(r) {
+        fields[off as usize] = v;
+        return Ok(());
+    }
+    Err(throw_npe(vm, None))
+}
+
+fn sh_alloc(vm: &mut Vm, cls: &str) -> Result<Ref, Throw> {
+    // resolve_class loads on demand (classes.find only sees loaded classes;
+    // NonOverlappingMerger et al. may be first touched by this native).
+    let ci = match vm.resolve_class(cls) {
+        Ok(c) => c,
+        Err(_) => return Err(throw_new(vm, "java/lang/NoClassDefFoundError", Some(cls))),
+    };
+    vm.ensure_init(ci)?;
+    Ok(interp::alloc_special(vm, ci))
+}
+
+/// Shapes.findBits(lo, hi) — smallest i in 0..=3 with both values landing on
+/// integers at scale 1<<i within EPS*scale; -1 out of range. NaN keeps both
+/// range checks open (dcmpg/dcmpl polarity), matching the bytecode.
+pub(crate) fn sh_find_bits(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let (lo, hi) = (args[1].as_double(), args[2].as_double());
+    if lo < -1.0E-7 || hi > 1.0000001 {
+        return Ok(Value::Int(-1));
+    }
+    for i in 0..=3i32 {
+        let scale = (1i32 << i) as f64;
+        let lo2 = lo * scale;
+        let hi2 = hi * scale;
+        if (lo2 - jvm_round(lo2) as f64).abs() < 1.0E-7 * scale
+            && (hi2 - jvm_round(hi2) as f64).abs() < 1.0E-7 * scale
+        {
+            return Ok(Value::Int(i));
+        }
+    }
+    Ok(Value::Int(-1))
+}
+
+/// Shapes.createIndexMerger(mult, l1, l2, b5, b6) — bytecoded logic: cube-pair
+/// lcm gate (mult*lcm <= 256), two NonOverlapping eps checks, Identical
+/// (equal sizes + elementwise ==), else IndirectMerger via the im_init native.
+pub(crate) fn sh_create_index_merger(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    const EPS: f64 = 1.0E-7;
+    let mult = args[1].as_int();
+    let l1 = args[2].as_ref();
+    let l2 = args[3].as_ref();
+    let (b5, b6) = (args[4].as_int() != 0, args[5].as_int() != 0);
+    let n1 = sh_list_size(vm, l1)?;
+    let n2 = sh_list_size(vm, l2)?;
+    let (i5, i6) = (n1 - 1, n2 - 1);
+    let cpr_ci = vm.resolve_class("net/minecraft/world/phys/shapes/CubePointRange").ok();
+    let is_cpr = |vm: &Vm, r: Ref| match cpr_ci {
+        Some(ci) => sh_obj_class_idx(vm, r) == ci,
+        None => false,
+    };
+    if is_cpr(vm, l1) && is_cpr(vm, l2) {
+        let g = igcd(i5, i6).max(1) as i64;
+        let lcm = (i5 as i64) / g * (i6 as i64);
+        if (mult as i64) * lcm <= 256 {
+            // new DiscreteCubeMerger(i5, i6)
+            let inst = sh_alloc(vm, "net/minecraft/world/phys/shapes/DiscreteCubeMerger")?;
+            let cpr = sh_alloc(vm, "net/minecraft/world/phys/shapes/CubePointRange")?;
+            sh_set_field(vm, cpr, "parts", "I", Value::Int(lcm as i32))?;
+            sh_set_field(vm, inst, "result", "Lnet/minecraft/world/phys/shapes/CubePointRange;", Value::Ref(cpr))?;
+            sh_set_field(vm, inst, "firstDiv", "I", Value::Int((i5 / g as i32)))?;
+            sh_set_field(vm, inst, "secondDiv", "I", Value::Int((i6 / g as i32)))?;
+            return Ok(Value::Ref(inst));
+        }
+    }
+    let get_d = |vm: &mut Vm, l: Ref, i: i32| -> Result<f64, Throw> {
+        Ok(interp::call_virtual_general(vm, l, "getDouble", "(I)D", &[Value::Ref(l), Value::Int(i)])?.as_double())
+    };
+    if get_d(vm, l1, i5)? < get_d(vm, l2, 0)? - EPS {
+        return sh_new_non_overlapping(vm, l1, l2, false);
+    }
+    if get_d(vm, l2, i6)? < get_d(vm, l1, 0)? - EPS {
+        return sh_new_non_overlapping(vm, l2, l1, true);
+    }
+    if i5 == i6 && sh_dlist_eq(vm, l1, l2)? {
+        let inst = sh_alloc(vm, "net/minecraft/world/phys/shapes/IdenticalMerger")?;
+        sh_set_field(vm, inst, "coords", "Lit/unimi/dsi/fastutil/doubles/DoubleList;", Value::Ref(l1))?;
+        return Ok(Value::Ref(inst));
+    }
+    let inst = sh_alloc(vm, "net/minecraft/world/phys/shapes/IndirectMerger")?;
+    im_init(vm, &[Value::Ref(inst), Value::Ref(l1), Value::Ref(l2), Value::Int(b5 as i32), Value::Int(b6 as i32)])?;
+    Ok(Value::Ref(inst))
+}
+
+fn sh_new_non_overlapping(vm: &mut Vm, lower: Ref, upper: Ref, swap: bool) -> Result<Value, Throw> {
+    let inst = sh_alloc(vm, "net/minecraft/world/phys/shapes/NonOverlappingMerger")?;
+    sh_set_field(vm, inst, "lower", "Lit/unimi/dsi/fastutil/doubles/DoubleList;", Value::Ref(lower))?;
+    sh_set_field(vm, inst, "upper", "Lit/unimi/dsi/fastutil/doubles/DoubleList;", Value::Ref(upper))?;
+    sh_set_field(vm, inst, "swap", "Z", Value::Int(swap as i32))?;
+    Ok(Value::Ref(inst))
+}
+
+fn sh_dlist_eq(vm: &mut Vm, a: Ref, b: Ref) -> Result<bool, Throw> {
+    let n = sh_list_size(vm, a)?;
+    if n != sh_list_size(vm, b)? {
+        return Ok(false);
+    }
+    for i in 0..n {
+        let da = interp::call_virtual_general(vm, a, "getDouble", "(I)D", &[Value::Ref(a), Value::Int(i)])?.as_double();
+        let db = interp::call_virtual_general(vm, b, "getDouble", "(I)D", &[Value::Ref(b), Value::Int(i)])?.as_double();
+        if da != db {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+// ---- BitSetDiscreteVoxelShape.forAllBoxes (static) — greedy box merge -------
+
+struct BsdBits {
+    words: Vec<u64>,
+    xs: usize,
+    ys: usize,
+    zs: usize,
+    total: usize,
+}
+
+impl BsdBits {
+    fn idx(&self, x: usize, y: usize, z: usize) -> usize {
+        (x * self.ys + y) * self.zs + z
+    }
+    fn get(&self, x: usize, y: usize, z: usize) -> bool {
+        if x >= self.xs || y >= self.ys || z >= self.zs {
+            return false;
+        }
+        let i = self.idx(x, y, z);
+        (self.words[i / 64] >> (i % 64)) & 1 != 0
+    }
+    fn clear_range(&mut self, zmin: usize, zmax: usize, x: usize, y: usize) {
+        if x >= self.xs || y >= self.ys {
+            return;
+        }
+        let base = (x * self.ys + y) * self.zs;
+        let from = base + zmin;
+        let to = (base + zmax).min(self.total);
+        for b in from..to {
+            self.words[b / 64] &= !(1u64 << (b % 64));
+        }
+    }
+    /// BitSet.nextClearBit over the storage words (beyond-words bits are clear).
+    fn next_clear(&self, from: usize) -> usize {
+        let mut i = from;
+        while i / 64 < self.words.len() {
+            let m = !(self.words[i / 64] | ((1u64 << (i % 64)) - 1));
+            if m != 0 {
+                return i / 64 * 64 + m.trailing_zeros() as usize;
+            }
+            i = (i / 64 + 1) * 64;
+        }
+        i
+    }
+    /// isZStripFull(zMin, zMax, x, y): bounds gate then nextClearBit test.
+    fn z_strip_full(&self, zmin: usize, zmax: usize, x: usize, y: usize) -> bool {
+        if x >= self.xs || y >= self.ys {
+            return false;
+        }
+        self.next_clear(self.idx(x, y, zmin)) >= self.idx(x, y, zmax)
+    }
+    /// isXZRectangleFull(xLo, xHi, zLo, zHi, y): every x-column full over z.
+    fn xz_rect_full(&self, xlo: usize, xhi: usize, zlo: usize, zhi: usize, y: usize) -> bool {
+        for xx in xlo..xhi {
+            if !self.z_strip_full(zlo, zhi, xx, y) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Static native ([null, src, consumer, merge] args). Greedy box merge over a
+/// Rust-side copy of the shape's bitset; emits one consume(IIIIII) per box.
+pub(crate) fn bsdv_for_all_boxes(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let src = args[1].as_ref();
+    let consumer = args[2].as_ref();
+    let merge = args[3].as_int() != 0;
+    let xs = fvi_i(vm, src, "xSize").max(0) as usize;
+    let ys = fvi_i(vm, src, "ySize").max(0) as usize;
+    let zs = fvi_i(vm, src, "zSize").max(0) as usize;
+    let total = xs.saturating_mul(ys).saturating_mul(zs);
+    let mut bits = BsdBits { words: vec![0u64; total.div_ceil(64)], xs, ys, zs, total };
+    let bsdv_ci = vm.classes.find("net/minecraft/world/phys/shapes/BitSetDiscreteVoxelShape");
+    if bsdv_ci == Some(sh_obj_class_idx(vm, src)) {
+        if let Ok(storage) = sh_ref_field(vm, src, "storage", "Ljava/util/BitSet;") {
+            if let Value::Ref(wr) = get_field_value_local(vm, storage, "words", "[J") {
+                if let Some(Obj::LongArray(w)) = vm.heap.get(wr).map(|c| c.clone()) {
+                    for (i, &w) in w.iter().enumerate() {
+                        if i < bits.words.len() {
+                            bits.words[i] = w as u64;
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        for x in 0..xs {
+            for y in 0..ys {
+                for z in 0..zs {
+                    let full = interp::call_virtual_general(vm, src, "isFull", "(III)Z",
+                        &[Value::Ref(src), Value::Int(x as i32), Value::Int(y as i32), Value::Int(z as i32)])?.as_int() != 0;
+                    if full {
+                        let i = bits.idx(x, y, z);
+                        bits.words[i / 64] |= 1u64 << (i % 64);
+                    }
+                }
+            }
+        }
+    }
+    let consume = |vm: &mut Vm, c: Ref, x1: usize, y1: usize, z1: usize, x2: usize, y2: usize, z2: usize| -> Result<(), Throw> {
+        interp::call_virtual_general(vm, c, "consume", "(IIIIII)V",
+            &[Value::Ref(c), Value::Int(x1 as i32), Value::Int(y1 as i32), Value::Int(z1 as i32),
+              Value::Int(x2 as i32), Value::Int(y2 as i32), Value::Int(z2 as i32)])?;
+        Ok(())
+    };
+    for y in 0..ys {
+        for x in 0..xs {
+            let mut zstart: i64 = -1;
+            for z in 0..=zs {
+                let full = z < zs && bits.get(x, y, z);
+                if full {
+                    if merge {
+                        if zstart == -1 {
+                            zstart = z as i64;
+                        }
+                    } else {
+                        consume(vm, consumer, x, y, z, x + 1, y + 1, z + 1)?;
+                    }
+                } else if zstart != -1 {
+                    let zs_ = zstart as usize;
+                    let mut xend = x;
+                    let mut yend = y;
+                    bits.clear_range(zs_, z, x, y);
+                    while bits.z_strip_full(zs_, z, xend + 1, y) {
+                        bits.clear_range(zs_, z, xend + 1, y);
+                        xend += 1;
+                    }
+                    while bits.xz_rect_full(x, xend + 1, zs_, z, yend + 1) {
+                        for x2 in x..=xend {
+                            bits.clear_range(zs_, z, x2, yend + 1);
+                        }
+                        yend += 1;
+                    }
+                    consume(vm, consumer, x, y, zs_, xend + 1, yend + 1, z)?;
+                    zstart = -1;
+                }
+            }
+        }
+    }
+    Ok(Value::null())
+}
+
 // ---- MC Shapes::joinIsNotEmpty natives --------------------------------------
 
 fn sh_obj_class_idx(vm: &Vm, r: Ref) -> u32 {
@@ -3027,9 +3315,9 @@ pub(crate) fn sh_join_s(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
         let ax = sh_axis(vm, an)?;
         let c1 = interp::call_virtual_general(vm, s1, "getCoords", coords_desc, &[Value::Ref(s1), ax])?;
         let c2 = interp::call_virtual_general(vm, s2, "getCoords", coords_desc, &[Value::Ref(s2), ax])?;
-        // Interpreted static target: args bind locals directly (the [null,
-        // ...] placeholder convention is for native slots only).
-        mergers[i] = interp::call_slot(vm, cim, &[Value::Int(1), c1, c2, Value::Int(b5 as i32), Value::Int(b6 as i32)])?.as_ref();
+        // createIndexMerger is itself a native slot now: static native calls
+        // carry the [null, ...] placeholder (interpreted statics don't).
+        mergers[i] = interp::call_slot(vm, cim, &[Value::null(), Value::Int(1), c1, c2, Value::Int(b5 as i32), Value::Int(b6 as i32)])?.as_ref();
     }
     let jm_desc = "(Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;Lnet/minecraft/world/phys/shapes/BooleanOp;)Z";
     let jm = lookup_special(vm, shapes_ci, "joinIsNotEmpty", jm_desc)
