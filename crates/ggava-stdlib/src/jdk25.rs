@@ -944,6 +944,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     add(&mut t, "net/minecraft/world/phys/shapes/BitSetDiscreteVoxelShape", &[
         ("isFull", "(III)Z", bsdv_is_full),
     ]);
+    add(&mut t, "net/minecraft/world/phys/shapes/SubShape", &[
+        ("isFull", "(III)Z", subshape_is_full),
+    ]);
     add(&mut t, "net/minecraft/world/phys/shapes/IndirectMerger", &[
         // Bootstrap-hot index-merge constructor, reimplemented from bytecode
         // (EPS 1e-7, dcmpg/dcmpl NaN semantics, !flag skip rules, dedupe
@@ -2866,14 +2869,32 @@ pub(crate) fn im_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let n1 = interp::call_virtual_general(vm, first, "size", "()I", &[Value::Ref(first)])?.as_int() as usize;
     let n2 = interp::call_virtual_general(vm, second, "size", "()I", &[Value::Ref(second)])?.as_int() as usize;
     let total = n1 + n2;
-    let mut a: Vec<f64> = Vec::with_capacity(n1);
-    for i in 0..n1 {
-        a.push(interp::call_virtual_general(vm, first, "getDouble", "(I)D", &[Value::Ref(first), Value::Int(i as i32)])?.as_double());
+    // Direct fastutil DoubleArrayList read when possible (field `a` [D] +
+    // inherited `size` I); virtual getDouble loop as the generic fallback.
+    fn read_list(vm: &mut Vm, list: ggava_runtime::Ref, n: usize) -> Result<Vec<f64>, Throw> {
+        let mut out = Vec::with_capacity(n);
+        let direct = match get_field_value_local(vm, list, "a", "[D") {
+            Value::Ref(ar) if ar != ggava_runtime::NULL => {
+                match get_field_value_local(vm, list, "size", "I").as_int() as usize {
+                    sz if sz == n => match vm.heap.get(ar) {
+                        Some(Obj::DoubleArray(x)) if x.len() >= sz => Some(x[..sz].to_vec()),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(v) = direct {
+            return Ok(v);
+        }
+        for i in 0..n {
+            out.push(interp::call_virtual_general(vm, list, "getDouble", "(I)D", &[Value::Ref(list), Value::Int(i as i32)])?.as_double());
+        }
+        Ok(out)
     }
-    let mut b: Vec<f64> = Vec::with_capacity(n2);
-    for i in 0..n2 {
-        b.push(interp::call_virtual_general(vm, second, "getDouble", "(I)D", &[Value::Ref(second), Value::Int(i as i32)])?.as_double());
-    }
+    let a = read_list(vm, first, n1)?;
+    let b = read_list(vm, second, n2)?;
     let (skip_first, skip_second) = (!flag1, !flag2);
     let mut result = vec![0.0f64; total];
     let mut fi = vec![0i32; total];
@@ -2962,6 +2983,18 @@ pub(crate) fn bsdv_is_full(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
         _ => return Ok(Value::Int(0)),
     };
     Ok(if (word & (1i64 << (idx & 63))) != 0 { Value::Int(1) } else { Value::Int(0) })
+}
+
+/// SubShape.isFull(x,y,z) = parent.isFull(startX+x, startY+y, startZ+z).
+pub(crate) fn subshape_is_full(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let (x, y, z) = (args[1].as_int(), args[2].as_int(), args[3].as_int());
+    let parent = match get_field_value_local(vm, recv, "parent", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;") {
+        Value::Ref(pr) if pr != ggava_runtime::NULL => pr,
+        _ => return Ok(Value::Int(0)),
+    };
+    let (sx, sy, sz) = (fvi_i(vm, recv, "startX"), fvi_i(vm, recv, "startY"), fvi_i(vm, recv, "startZ"));
+    interp::call_virtual_general(vm, parent, "isFull", "(III)Z", &[Value::Ref(parent), Value::Int(x + sx), Value::Int(y + sy), Value::Int(z + sz)])
 }
 
 fn rk_dbg_on() -> bool {

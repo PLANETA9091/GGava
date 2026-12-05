@@ -1174,3 +1174,17 @@ JCA before it).
   + joinIsNotEmpty lambdas next native targets).
 - Suites: j25 18/18, xtest 19/19 (corpus/classes is gitignored — run
   build_corpus.sh after a clone; xtest needs GGAVA_JAVA/JAVAC exports).
+
+### Session 32 (cont.) — quick wins + scope decision
+
+- SubShape.isFull native (offset + virtual parent dispatch) and direct
+  fastutil DoubleArrayList reads in im_init (field `a` [D] + inherited
+  `size` I, virtual getDouble fallback). ImTest still DIFF CLEAN.
+- Boot44: 2.38B dispatches/window (marginal vs 2.45B), full window, no
+  exceptions — the boot still dies just past Language under the watchdog.
+- Surveyed Shapes::joinIsNotEmpty + DiscreteCubeMerger::forMergedIndexes
+  for a native rewrite: the orchestration spans overloads + recursive
+  mergers + captured lambdas — a dedicated-session project with a shape-
+  level diff harness (construct shapes, compare joinIsNotEmpty vs Temurin)
+  rather than an end-of-session rush. Next session: that harness + the
+  join native; else a boot-persistence design.
