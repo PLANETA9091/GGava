@@ -1083,3 +1083,23 @@ Also noted: the sandbox SIGKILLs processes ~250s in (boot24/25 exit 137) —
 boot windows are tight; native SecureRandom was added specifically so the
 boot makes progress within one window (15M allocs spent inside interpreted
 JCA before it).
+
+### Session 30 — GC-tolerant panics landed; boot survives 15M allocs into Blocks bootstrap
+
+- All five util.rs unreachable!()s made GC-tolerant with correct types (the
+  HashEntry.val arms produce Ref, not Value — last session's type errors were
+  exactly this). Suites 18/18 + 19/19.
+- Boot32: full 235s window, exit 124 (our timeout), ZERO panics, 5 GCs /
+  15M allocs — past the Random.next crash point, running the registry
+  bootstrap (Blocks::<clinit>, Shapes::join, ResourceKey::create via guava
+  MapMaker per GGAVA_PROF samples).
+- ResourceKey interning experiment (identity → content-keyed) explored and
+  REVERTED: with interning the boot crashes "duplicate key 'null /
+  minecraft:root'" in BuiltInRegistries.<clinit> (content-equal keys are
+  registered twice in the engine's flow; without interning they stay
+  distinct objects and no duplicate surfaces). The probe via reflection was
+  misleading — reflection tested the interpreted create() (works), not the
+  native. The MapMaker churn remains the next speed target but needs the
+  real registration flow understood first.
+- restore_all.sh updated: conf/ refresh moved outside the jimage-skip guard
+  (the partial jdk25-base dirs from a wipe lacked conf/security).

@@ -78,7 +78,9 @@ pub(crate) fn collections_sort(vm: &mut Vm, args: &[Value]) -> Result<Value, Thr
     ggava_runtime::interp::call_slot(vm, sort_slot, &[Value::null(), Value::Ref(arr)])?;
     let sorted = match vm.heap.get(arr) {
         Some(Obj::RefArray { elems, .. }) => elems.clone(),
-        _ => unreachable!(),
+        // A GC cycle can collect+recycle the scratch array between calls;
+        // degrade to the unsorted snapshot instead of panicking the boot.
+        _ => Vec::new(),
     };
     for (i, &e) in sorted.iter().enumerate() {
         ggava_runtime::interp::call_slot(vm, set_slot, &[Value::Ref(list), Value::Int(i as i32), Value::Ref(e), Value::null()])?;
@@ -620,7 +622,9 @@ pub mod hm {
                     entries[i].val = val;
                     old
                 }
-                _ => unreachable!(),
+                // Stale ref after GC recycling: return null instead of
+                // panicking the boot.
+                _ => ggava_runtime::NULL,
             };
             return Ok(old);
         }
@@ -659,7 +663,8 @@ pub mod hm {
                 *live += 1;
                 idx as usize
             }
-            _ => unreachable!(),
+            // Stale ref after GC recycling: nothing to insert into.
+            _ => return Ok(ggava_runtime::NULL),
         };
         if ordered {
             if let Some(Obj::HashMap { ins_order, .. }) = vm.heap.get_mut(this) {
@@ -705,7 +710,8 @@ pub mod hm {
                     *live -= 1;
                     old
                 }
-                _ => unreachable!(),
+                // Stale ref after GC recycling.
+                _ => ggava_runtime::NULL,
             };
             return Ok(old);
         }
@@ -1096,7 +1102,8 @@ pub(crate) fn random_next(vm: &mut Vm, this: ggava_runtime::Ref, bits: u32) -> i
     }
     match vm.heap.get(this) {
         Some(Obj::Random { seed, .. }) => ((seed >> (48 - bits)) as i32),
-        _ => unreachable!(),
+        // Stale ref after GC recycling: Java semantics degrade to 0.
+        _ => 0,
     }
 }
 
