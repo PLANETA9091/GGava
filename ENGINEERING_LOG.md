@@ -1317,3 +1317,42 @@ JCA before it).
 - ShapeTest 257 lines DIFF CLEAN, ImTest CLEAN, OpTruth CLEAN, j25 18/18,
   xtest 19/19. Boot50: 1.107B dispatches/window (boot48/49 1.611B) =
   -31.3% session, cumulative -69% from 3.6B; zero exceptions, full window.
+
+### Session 37 — Cache.<init> ctor native + static-call convention fix (-50.8% total dispatch)
+
+- Environment wiped again; recovered via clone @1000011 (mc-classes now in
+  git, 30,868 classfiles came with the clone) + scripts/restore_toolchain.sh
+  (one run: rust, Temurin, jdk25-base 27,015, corpus, harnesses). Boot51
+  reproduced boot50's 1,107,296,256 window exactly - third bit-level repro.
+- Profile leaf list: DoubleArrayList.getDouble (19), StateHolder.valueIndex
+  (12), Cache::<init> (10), DiscreteVoxelShape.getSize/isEmpty, the three
+  getCoords impls, BitSet.isEmpty, CubePointRange::<init>.
+- Nine new natives from bytecode: dal_get_double (fastutil bounds message
+  exact), sh_value_index (identity scan of propertyKeys), dv_get_size,
+  dv_is_empty (firstFull >= lastFull per axis), cpr_init ("Need at least
+  1 part"), cvs_get_coords (fresh CubePointRange per call!), avs_get_coords
+  (xs/ys/zs by ordinal), bitset_is_empty, and cache_init - the WHOLE
+  BlockBehaviour$BlockStateBase$Cache constructor: collisionShape via
+  block.getCollisionShape, the dynamicShape IllegalStateException with the
+  exact format string, largeCollisionShape (lambda$new$0 inlined: min < 0 ||
+  max > 1 per axis, dcmpg/dcmpl NaN semantics), the faceSturdy grid
+  (dir.ordinal * SUPPORT_TYPE_COUNT + type.ordinal, SupportType.isSupporting
+  x18 per state), isCollisionShapeFullBlock via Block.isShapeFullBlock.
+- Static-field helper static_get_named (intern + static_idx, superchain
+  walk). Two bugs found by the boot: (1) DIRECTIONS/SUPPORT_TYPE_COUNT are
+  declared on the CACHE class, not Direction - found via a temporary
+  sfn-debug key dump; (2) THE STATIC CALL CONVENTION: call_slot on an
+  INTERPRETED static maps args[0] directly to param slot 0 - passing the
+  native-slot [null, ...] receiver placeholder made aload_0 read null as
+  the guava cache key (NPE at Preconditions.checkNotNull inside
+  LocalCache.get). Fixed by passing params bare. The [null, ...] convention
+  stays only for native slots written to skip the placeholder.
+- BootProbe probe: Bootstrap.bootStrap() reproduces the boot path in 30s
+  (used for all debugging); IsFullProbe byte-exact vs Temurin.
+- Suites: ShapeTest/ImTest/IsFullProbe/OpTruth CLEAN, j25 18/18, xtest 19/19.
+- Boot52 (same 235s window): TOTAL dispatch 9,261,023,232 (24 windows) vs
+  boot51's 18,824,036,352 (34 windows) = **-50.8%**; the boot advances past
+  Blocks::<clinit> + FireBlock.bootStrap into DedicatedServerSettings.<init>
+  for the first time. Next walls: the interpreted initCache continuation
+  (calculateSolid/occlusionShapesByFace), CollectCollectors in WallBlock
+  makeShapes, guava Segment::get.
