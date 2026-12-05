@@ -1188,3 +1188,34 @@ JCA before it).
   level diff harness (construct shapes, compare joinIsNotEmpty vs Temurin)
   rather than an end-of-session rush. Next session: that harness + the
   join native; else a boot-persistence design.
+
+### Session 33 — joinIsNotEmpty chain goes native; profile goes flat
+
+- Shapes::joinIsNotEmpty (both overloads) + the lambda chain implemented
+  natively from bytecode. Key derivations: the private 3-merger overload
+  collapses to "true iff some merged cell satisfies op.apply(
+  ds1.isFullWide(x1,y1,z1), ds2.isFullWide(x2,y2,z2))"; merger pair
+  conventions: DiscreteCubeMerger (i/secondDiv, i/firstDiv) for i < size-1,
+  IndirectMerger (firstIndices[i], secondIndices[i]) for i < resultLength-1,
+  NonOverlappingMerger (i,-1) then (lowerN-1, i<upperN-1) with swap flipping
+  the first two args (lambda$forMergedIndexes$0 = merge(b,a,c)),
+  IdenticalMerger (i,i); isFullWide = negative reject + bounds + isFull.
+- Two bugs caught by the harness, both now documented: (1) the [null,...]
+  placeholder convention applies to NATIVE static slots only — interpreted
+  statics bind locals directly (the placeholder shifted createIndexMerger's
+  locals and the interpreter died on aload of Int(1)); (2) the axis-
+  separation early-return is op(T,F) || op(F,T) — NOT the (!b5 && b6) I
+  first decoded from the sed-flattened javap (Truth tables printed via
+  OpTT.java settled it: disjoint pairs keep shape1/shape2 cells).
+- ShapeTest harness (17 shape pairs x 16 BooleanOps = 257 lines: all four
+  merger types, axis-exit, empty/identical/eps cases, IAE paths, nested
+  joins) is DIFF CLEAN on the interpreted engine (baseline) AND on the
+  native build. BooleanOp is an interface of lambda singletons — print by
+  index, not toString (identity hash).
+- Boot45: 2.11B dispatches/window (was 2.38B boot44, 3.6B pre-merger-
+  native), full window, zero exceptions. The PROF top is now FLAT (max 13
+  samples: forAllBoxes / SupportType min / guava cache get) — the join
+  chains are gone from the profile. Native-level work is at diminishing
+  returns; next lever is architectural (boot persistence or dispatch-path
+  caching).
+- Suites: j25 18/18, xtest 19/19, ImTest still CLEAN.

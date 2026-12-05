@@ -947,6 +947,17 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     add(&mut t, "net/minecraft/world/phys/shapes/SubShape", &[
         ("isFull", "(III)Z", subshape_is_full),
     ]);
+    add(&mut t, "net/minecraft/world/phys/shapes/Shapes", &[
+        // joinIsNotEmpty orchestration, natively from bytecode. The public
+        // shape-level overload runs the truth-table + axis-separation checks
+        // and delegates merger construction to the interpreted
+        // createIndexMerger; the private 3-merger overload runs the nested
+        // cell loop (the compiled lambda chain collapses to: true iff some
+        // merged cell satisfies op.apply(ds1.isFullWide(x1,y1,z1),
+        // ds2.isFullWide(x2,y2,z2))).
+        ("joinIsNotEmpty", "(Lnet/minecraft/world/phys/shapes/VoxelShape;Lnet/minecraft/world/phys/shapes/VoxelShape;Lnet/minecraft/world/phys/shapes/BooleanOp;)Z", sh_join_s),
+        ("joinIsNotEmpty", "(Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;Lnet/minecraft/world/phys/shapes/BooleanOp;)Z", sh_join_m),
+    ]);
     add(&mut t, "net/minecraft/world/phys/shapes/IndirectMerger", &[
         // Bootstrap-hot index-merge constructor, reimplemented from bytecode
         // (EPS 1e-7, dcmpg/dcmpl NaN semantics, !flag skip rules, dedupe
@@ -2856,6 +2867,176 @@ pub(crate) fn unixnd_open0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
         }
         Err(errno) => Err(throw_new(vm, "sun/nio/fs/UnixException", Some(&format!("{}", errno)))),
     }
+}
+
+// ---- MC Shapes::joinIsNotEmpty natives --------------------------------------
+
+fn sh_obj_class_idx(vm: &Vm, r: Ref) -> u32 {
+    match vm.heap.get(r) {
+        Some(Obj::Instance { class, .. }) => *class,
+        _ => u32::MAX,
+    }
+}
+
+fn sh_axis(vm: &mut Vm, name: &str) -> Result<Value, Throw> {
+    let ci = match vm.classes.find("net/minecraft/core/Direction$Axis") {
+        Some(c) => c,
+        None => return Err(throw_new(vm, "java/lang/NoClassDefFoundError", Some("Direction$Axis"))),
+    };
+    let key = (vm.sid(name), vm.sid("Lnet/minecraft/core/Direction$Axis;"));
+    let slot = match vm.classes.get(ci).static_idx.get(&key).copied() {
+        Some(s) => s,
+        None => return Err(throw_new(vm, "java/lang/NoSuchFieldError", Some(name))),
+    };
+    Ok(vm.classes.get(slot.0).statics[slot.1 as usize].value.clone())
+}
+
+fn sh_is_full_wide(vm: &mut Vm, ds: Ref, x: i32, y: i32, z: i32) -> Result<bool, Throw> {
+    Ok(interp::call_virtual_general(vm, ds, "isFullWide", "(III)Z", &[Value::Ref(ds), Value::Int(x), Value::Int(y), Value::Int(z)])?.as_int() != 0)
+}
+
+fn sh_op_apply(vm: &mut Vm, op: Ref, a: bool, b: bool) -> Result<bool, Throw> {
+    Ok(interp::call_virtual_general(vm, op, "apply", "(ZZ)Z", &[Value::Ref(op), Value::Int(a as i32), Value::Int(b as i32)])?.as_int() != 0)
+}
+
+fn sh_list_size(vm: &mut Vm, list: Ref) -> Result<i32, Throw> {
+    Ok(interp::call_virtual_general(vm, list, "size", "()I", &[Value::Ref(list)])?.as_int())
+}
+
+fn sh_ref_field(vm: &mut Vm, r: Ref, name: &str, desc: &str) -> Result<Ref, Throw> {
+    match get_field_value_local(vm, r, name, desc) {
+        Value::Ref(fr) => Ok(fr),
+        _ => Err(throw_new(vm, "java/lang/NullPointerException", Some(name))),
+    }
+}
+
+/// (firstIdx, secondIdx) pairs each IndexMerger impl feeds its consumer,
+/// per bytecode conventions (all exclude the final boundary point).
+fn sh_merger_pairs(vm: &mut Vm, m: Ref) -> Result<Vec<(i32, i32)>, Throw> {
+    let cls = vm.classes.get(sh_obj_class_idx(vm, m)).name.to_string();
+    match cls.as_str() {
+        "net/minecraft/world/phys/shapes/DiscreteCubeMerger" => {
+            let result = sh_ref_field(vm, m, "result", "Lnet/minecraft/world/phys/shapes/CubePointRange;")?;
+            let parts = fvi_i(vm, result, "parts").max(0);
+            let second_div = fvi_i(vm, m, "secondDiv").max(1);
+            let first_div = fvi_i(vm, m, "firstDiv").max(1);
+            Ok((0..parts).map(|i| ((i / second_div) as i32, (i / first_div) as i32)).collect())
+        }
+        "net/minecraft/world/phys/shapes/IndirectMerger" => {
+            let rl = fvi_i(vm, m, "resultLength").max(1);
+            let fr = sh_ref_field(vm, m, "firstIndices", "[I")?;
+            let sr = sh_ref_field(vm, m, "secondIndices", "[I")?;
+            let (fi, si) = match (vm.heap.get(fr), vm.heap.get(sr)) {
+                (Some(Obj::IntArray(a)), Some(Obj::IntArray(b))) => (a.clone(), b.clone()),
+                _ => (Vec::new(), Vec::new()),
+            };
+            Ok((0..(rl as usize).saturating_sub(1))
+                .filter(|&i| i < fi.len() && i < si.len())
+                .map(|i| (fi[i], si[i])).collect())
+        }
+        "net/minecraft/world/phys/shapes/NonOverlappingMerger" => {
+            let lower = sh_ref_field(vm, m, "lower", "Lit/unimi/dsi/fastutil/doubles/DoubleList;")?;
+            let upper = sh_ref_field(vm, m, "upper", "Lit/unimi/dsi/fastutil/doubles/DoubleList;")?;
+            let swap = fvi_i(vm, m, "swap") != 0;
+            let ln = sh_list_size(vm, lower)?.max(0);
+            let un = sh_list_size(vm, upper)?.max(0);
+            let mut out = Vec::new();
+            for i in 0..ln {
+                out.push(if swap { (-1, i) } else { (i, -1) });
+            }
+            for i in 0..(un - 1).max(0) {
+                out.push(if swap { (i, ln - 1) } else { (ln - 1, i) });
+            }
+            Ok(out)
+        }
+        "net/minecraft/world/phys/shapes/IdenticalMerger" => {
+            let coords = sh_ref_field(vm, m, "coords", "Lit/unimi/dsi/fastutil/doubles/DoubleList;")?;
+            let n = sh_list_size(vm, coords)?.max(0);
+            Ok((0..(n - 1).max(0)).map(|i| (i, i)).collect())
+        }
+        _ => Err(throw_new(vm, "java/lang/UnsupportedOperationException", Some(&format!("sh merger class {}", cls)))),
+    }
+}
+
+/// Private Shapes.joinIsNotEmpty(m1, m2, m3, ds1, ds2, op) — static native
+/// ([null, ...] args). True iff any merged cell satisfies op.
+pub(crate) fn sh_join_m(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let (m1, m2, m3) = (args[1].as_ref(), args[2].as_ref(), args[3].as_ref());
+    let (ds1, ds2, op) = (args[4].as_ref(), args[5].as_ref(), args[6].as_ref());
+    let px = sh_merger_pairs(vm, m1)?;
+    let py = sh_merger_pairs(vm, m2)?;
+    let pz = sh_merger_pairs(vm, m3)?;
+    for (x1, x2) in &px {
+        for (y1, y2) in &py {
+            for (z1, z2) in &pz {
+                let f1 = sh_is_full_wide(vm, ds1, *x1, *y1, *z1)?;
+                let f2 = sh_is_full_wide(vm, ds2, *x2, *y2, *z2)?;
+                if sh_op_apply(vm, op, f1, f2)? {
+                    return Ok(Value::Int(1));
+                }
+            }
+        }
+    }
+    Ok(Value::Int(0))
+}
+
+/// Public Shapes.joinIsNotEmpty(VoxelShape, VoxelShape, BooleanOp) — static
+/// native ([null, ...] args). Bytecode-exact orchestration; merger
+/// construction stays with the interpreted createIndexMerger.
+pub(crate) fn sh_join_s(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    const EPS: f64 = 1.0E-7;
+    let (s1, s2, op) = (args[1].as_ref(), args[2].as_ref(), args[3].as_ref());
+    if sh_op_apply(vm, op, false, false)? {
+        return Err(throw_illegal_arg(vm, "op(false,false) must be false"));
+    }
+    let e1 = interp::call_virtual_general(vm, s1, "isEmpty", "()Z", &[Value::Ref(s1)])?.as_int() != 0;
+    let e2 = interp::call_virtual_general(vm, s2, "isEmpty", "()Z", &[Value::Ref(s2)])?.as_int() != 0;
+    if e1 || e2 {
+        return Ok(Value::Int(sh_op_apply(vm, op, !e1, !e2)? as i32));
+    }
+    if s1 == s2 {
+        return Ok(Value::Int(sh_op_apply(vm, op, true, true)? as i32));
+    }
+    let b5 = sh_op_apply(vm, op, true, false)?;
+    let b6 = sh_op_apply(vm, op, false, true)?;
+    for an in ["X", "Y", "Z"] {
+        let ax = sh_axis(vm, an)?;
+        let a_max = interp::call_virtual_general(vm, s1, "max", "(Lnet/minecraft/core/Direction$Axis;)D", &[Value::Ref(s1), ax])?.as_double();
+        let b_min = interp::call_virtual_general(vm, s2, "min", "(Lnet/minecraft/core/Direction$Axis;)D", &[Value::Ref(s2), ax])?.as_double();
+        if a_max < b_min - EPS {
+            // axis-separated: only (T,F)/(F,T) cells exist; (F,F) is excluded
+            // by the method precondition, (T,T) cannot occur.
+            return Ok(Value::Int((b5 || b6) as i32));
+        }
+        let b_max = interp::call_virtual_general(vm, s2, "max", "(Lnet/minecraft/core/Direction$Axis;)D", &[Value::Ref(s2), ax])?.as_double();
+        let a_min = interp::call_virtual_general(vm, s1, "min", "(Lnet/minecraft/core/Direction$Axis;)D", &[Value::Ref(s1), ax])?.as_double();
+        if b_max < a_min - EPS {
+            // axis-separated: only (T,F)/(F,T) cells exist; (F,F) is excluded
+            // by the method precondition, (T,T) cannot occur.
+            return Ok(Value::Int((b5 || b6) as i32));
+        }
+    }
+    let shapes_ci = vm.classes.find("net/minecraft/world/phys/shapes/Shapes")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Shapes")))?;
+    let cim_desc = "(ILit/unimi/dsi/fastutil/doubles/DoubleList;Lit/unimi/dsi/fastutil/doubles/DoubleList;ZZ)Lnet/minecraft/world/phys/shapes/IndexMerger;";
+    let cim = lookup_special(vm, shapes_ci, "createIndexMerger", cim_desc)
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("createIndexMerger")))?;
+    let coords_desc = "(Lnet/minecraft/core/Direction$Axis;)Lit/unimi/dsi/fastutil/doubles/DoubleList;";
+    let mut mergers = [NULL, NULL, NULL];
+    for (i, an) in ["X", "Y", "Z"].iter().enumerate() {
+        let ax = sh_axis(vm, an)?;
+        let c1 = interp::call_virtual_general(vm, s1, "getCoords", coords_desc, &[Value::Ref(s1), ax])?;
+        let c2 = interp::call_virtual_general(vm, s2, "getCoords", coords_desc, &[Value::Ref(s2), ax])?;
+        // Interpreted static target: args bind locals directly (the [null,
+        // ...] placeholder convention is for native slots only).
+        mergers[i] = interp::call_slot(vm, cim, &[Value::Int(1), c1, c2, Value::Int(b5 as i32), Value::Int(b6 as i32)])?.as_ref();
+    }
+    let jm_desc = "(Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;Lnet/minecraft/world/phys/shapes/BooleanOp;)Z";
+    let jm = lookup_special(vm, shapes_ci, "joinIsNotEmpty", jm_desc)
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("joinIsNotEmpty")))?;
+    let ds1 = get_field_value_local(vm, s1, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;");
+    let ds2 = get_field_value_local(vm, s2, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;");
+    interp::call_slot(vm, jm, &[Value::null(), Value::Ref(mergers[0]), Value::Ref(mergers[1]), Value::Ref(mergers[2]), ds1, ds2, Value::Ref(op)])
 }
 
 // ---- MC IndirectMerger native -----------------------------------------------
