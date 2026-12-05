@@ -1121,3 +1121,23 @@ JCA before it).
   the boot can't outlive the ~250s sandbox window, so either a background
   run survives the watchdog (testing now) or the shape kernel needs a
   native/JIT fast path.
+
+### Session 31 (cont.) — shape-kernel leaf natives land
+
+- Boot40 (background run) died at the same ~250s watchdog: no way past the
+  per-run ceiling.
+- Boot39's full-run histogram: ~90% of sampled dispatch in the shape-merge
+  kernel complex, driven by BlockStateBase.initCache (SupportType joins) and
+  WallBlock.makeShapes.
+- Landed the leaf-chain natives (semantics match the bytecode exactly):
+  DiscreteVoxelShape.isFullWide(III)Z (bounds check + virtual isFull) and
+  BitSetDiscreteVoxelShape.isFull(III)Z (words bit test, index =
+  (x*ySize+y)*zSize+z, skipping the interpreted java.util.BitSet entirely).
+  Gotcha: call_virtual_general expects the RECEIVER in args[0] (panicked
+  with "expected Ref, got Int(0)" until fixed).
+- Boot41: isFullWide/isFull/getIndex/BitSet::get GONE from the profile;
+  IndirectMerger::<init> is now the top cost (~52% of remaining samples) —
+  the next native-ization target. Phase progress still 15M allocs/window;
+  the Blocks bootstrap is long, not just slow.
+- Suites 18/18 + 19/19. Next session: IndirectMerger/createIndexMerger
+  native, or a persistent-boot design.

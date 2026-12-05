@@ -935,6 +935,15 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     add(&mut t, "net/minecraft/resources/ResourceKey", &[
         ("create", "(Lnet/minecraft/resources/Identifier;Lnet/minecraft/resources/Identifier;)Lnet/minecraft/resources/ResourceKey;", rk_create),
     ]);
+    add(&mut t, "net/minecraft/world/phys/shapes/DiscreteVoxelShape", &[
+        // Bounds-check then virtual isFull — the bootstrap's hot leaf chain
+        // (isFullWide -> isFull -> getIndex -> BitSet.get) was ~40% of all
+        // sampled dispatch per the profiler.
+        ("isFullWide", "(III)Z", dv_is_full_wide),
+    ]);
+    add(&mut t, "net/minecraft/world/phys/shapes/BitSetDiscreteVoxelShape", &[
+        ("isFull", "(III)Z", bsdv_is_full),
+    ]);
     add(&mut t, "java/security/SecureRandom", &[
         ("<init>", "()V", secrand_init0),
         ("nextBytes", "([B)V", secrand_next_bytes),
@@ -2838,6 +2847,51 @@ pub(crate) fn unixnd_open0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
         }
         Err(errno) => Err(throw_new(vm, "sun/nio/fs/UnixException", Some(&format!("{}", errno)))),
     }
+}
+
+// ---- MC shape kernel natives ------------------------------------------------
+// The Blocks bootstrap spends most dispatch in voxel-shape leaf tests. These
+// natives replace the 4-frame interpreted chain per voxel with direct field
+// reads + a bit test. Semantics match the bytecode exactly.
+
+fn fvi_i(vm: &mut Vm, recv: Ref, name: &str) -> i32 {
+    get_field_value_local(vm, recv, name, "I").as_int()
+}
+
+/// DiscreteVoxelShape.isFullWide(III)Z: bounds-check, then virtual isFull.
+pub(crate) fn dv_is_full_wide(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let (x, y, z) = (args[1].as_int(), args[2].as_int(), args[3].as_int());
+    let (xs, ys, zs) = (fvi_i(vm, recv, "xSize"), fvi_i(vm, recv, "ySize"), fvi_i(vm, recv, "zSize"));
+    if x < 0 || y < 0 || z < 0 || x >= xs || y >= ys || z >= zs {
+        return Ok(Value::Int(0));
+    }
+    interp::call_virtual_general(vm, recv, "isFull", "(III)Z", &[Value::Ref(recv), Value::Int(x), Value::Int(y), Value::Int(z)])
+}
+
+/// BitSetDiscreteVoxelShape.isFull(III)Z: words bit test, index = (x*ySize+y)*zSize+z.
+pub(crate) fn bsdv_is_full(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let (x, y, z) = (args[1].as_int(), args[2].as_int(), args[3].as_int());
+    let (ys, zs) = (fvi_i(vm, recv, "ySize"), fvi_i(vm, recv, "zSize"));
+    let idx = (x as i64 * ys as i64 + y as i64) * zs as i64 + z as i64;
+    if idx < 0 {
+        return Ok(Value::Int(0));
+    }
+    let storage = match get_field_value_local(vm, recv, "storage", "Ljava/util/BitSet;") {
+        Value::Ref(sr) if sr != ggava_runtime::NULL => sr,
+        _ => return Ok(Value::Int(0)),
+    };
+    let words = match get_field_value_local(vm, storage, "words", "[J") {
+        Value::Ref(wr) if wr != ggava_runtime::NULL => wr,
+        _ => return Ok(Value::Int(0)),
+    };
+    let wi = (idx >> 6) as usize;
+    let word: i64 = match vm.heap.get(words) {
+        Some(Obj::LongArray(a)) if wi < a.len() => a[wi],
+        _ => return Ok(Value::Int(0)),
+    };
+    Ok(if (word & (1i64 << (idx & 63))) != 0 { Value::Int(1) } else { Value::Int(0) })
 }
 
 fn rk_dbg_on() -> bool {
