@@ -947,6 +947,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         // delegates here): runs entirely on a Rust-side bitset copy and calls
         // the IntLineConsumer once per merged box.
         ("forAllBoxes", "(Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape$IntLineConsumer;Z)V", bsdv_for_all_boxes),
+        ("join", "(Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/BooleanOp;)Lnet/minecraft/world/phys/shapes/BitSetDiscreteVoxelShape;", bsdv_join),
     ]);
     add(&mut t, "net/minecraft/world/phys/shapes/SubShape", &[
         ("isFull", "(III)Z", subshape_is_full),
@@ -3200,7 +3201,9 @@ fn sh_ref_field(vm: &mut Vm, r: Ref, name: &str, desc: &str) -> Result<Ref, Thro
 
 /// (firstIdx, secondIdx) pairs each IndexMerger impl feeds its consumer,
 /// per bytecode conventions (all exclude the final boundary point).
-fn sh_merger_pairs(vm: &mut Vm, m: Ref) -> Result<Vec<(i32, i32)>, Throw> {
+fn sh_merger_pairs(vm: &mut Vm, m: Ref) -> Result<Vec<(i32, i32, i32)>, Throw> {
+    // Triples follow IndexMerger$IndexConsumer.merge(i1, i2, i3): (i1, i2) are
+    // the s1/s2 index pair, i3 the merged-cell coordinate on that axis.
     let cls = vm.classes.get(sh_obj_class_idx(vm, m)).name.to_string();
     match cls.as_str() {
         "net/minecraft/world/phys/shapes/DiscreteCubeMerger" => {
@@ -3208,7 +3211,7 @@ fn sh_merger_pairs(vm: &mut Vm, m: Ref) -> Result<Vec<(i32, i32)>, Throw> {
             let parts = fvi_i(vm, result, "parts").max(0);
             let second_div = fvi_i(vm, m, "secondDiv").max(1);
             let first_div = fvi_i(vm, m, "firstDiv").max(1);
-            Ok((0..parts).map(|i| ((i / second_div) as i32, (i / first_div) as i32)).collect())
+            Ok((0..parts).map(|i| ((i / second_div) as i32, (i / first_div) as i32, i as i32)).collect())
         }
         "net/minecraft/world/phys/shapes/IndirectMerger" => {
             let rl = fvi_i(vm, m, "resultLength").max(1);
@@ -3220,27 +3223,31 @@ fn sh_merger_pairs(vm: &mut Vm, m: Ref) -> Result<Vec<(i32, i32)>, Throw> {
             };
             Ok((0..(rl as usize).saturating_sub(1))
                 .filter(|&i| i < fi.len() && i < si.len())
-                .map(|i| (fi[i], si[i])).collect())
+                .map(|i| (fi[i], si[i], i as i32)).collect())
         }
         "net/minecraft/world/phys/shapes/NonOverlappingMerger" => {
             let lower = sh_ref_field(vm, m, "lower", "Lit/unimi/dsi/fastutil/doubles/DoubleList;")?;
             let upper = sh_ref_field(vm, m, "upper", "Lit/unimi/dsi/fastutil/doubles/DoubleList;")?;
-            let swap = fvi_i(vm, m, "swap") != 0;
+            let swap = get_field_value_local(vm, m, "swap", "Z").as_int() != 0;
             let ln = sh_list_size(vm, lower)?.max(0);
             let un = sh_list_size(vm, upper)?.max(0);
+            // forNonSwappedIndexes: (i, -1, i) over the lower run, then
+            // (nLower-1, j, nLower+j) over the upper run; the swap wrapper
+            // exchanges the first two args only.
             let mut out = Vec::new();
             for i in 0..ln {
-                out.push(if swap { (-1, i) } else { (i, -1) });
+                out.push(if swap { (-1, i, i) } else { (i, -1, i) });
             }
-            for i in 0..(un - 1).max(0) {
-                out.push(if swap { (i, ln - 1) } else { (ln - 1, i) });
+            for j in 0..(un - 1).max(0) {
+                let third = ln + j;
+                out.push(if swap { (j, ln - 1, third) } else { (ln - 1, j, third) });
             }
             Ok(out)
         }
         "net/minecraft/world/phys/shapes/IdenticalMerger" => {
             let coords = sh_ref_field(vm, m, "coords", "Lit/unimi/dsi/fastutil/doubles/DoubleList;")?;
             let n = sh_list_size(vm, coords)?.max(0);
-            Ok((0..(n - 1).max(0)).map(|i| (i, i)).collect())
+            Ok((0..(n - 1).max(0)).map(|i| (i, i, i)).collect())
         }
         _ => Err(throw_new(vm, "java/lang/UnsupportedOperationException", Some(&format!("sh merger class {}", cls)))),
     }
@@ -3254,9 +3261,9 @@ pub(crate) fn sh_join_m(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let px = sh_merger_pairs(vm, m1)?;
     let py = sh_merger_pairs(vm, m2)?;
     let pz = sh_merger_pairs(vm, m3)?;
-    for (x1, x2) in &px {
-        for (y1, y2) in &py {
-            for (z1, z2) in &pz {
+    for (x1, x2, _) in &px {
+        for (y1, y2, _) in &py {
+            for (z1, z2, _) in &pz {
                 let f1 = sh_is_full_wide(vm, ds1, *x1, *y1, *z1)?;
                 let f2 = sh_is_full_wide(vm, ds2, *x2, *y2, *z2)?;
                 if sh_op_apply(vm, op, f1, f2)? {
@@ -3266,6 +3273,79 @@ pub(crate) fn sh_join_m(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
         }
     }
     Ok(Value::Int(0))
+}
+
+/// BitSetDiscreteVoxelShape.join(s1, s2, m1, m2, m3, op) — static native
+/// ([null, ...] args), bytecoded construction twin of joinIsNotEmpty: fills a
+/// Rust-side bitset over the merged triple loop, tracks the bounds array the
+/// lambda chain maintained, then materializes storage + xMin..zMax fields.
+pub(crate) fn bsdv_join(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let (s1, s2) = (args[1].as_ref(), args[2].as_ref());
+    let (m1, m2, m3) = (args[3].as_ref(), args[4].as_ref(), args[5].as_ref());
+    let op = args[6].as_ref();
+    let size_of = |vm: &mut Vm, m: Ref| -> Result<i32, Throw> {
+        Ok(interp::call_virtual_general(vm, m, "size", "()I", &[Value::Ref(m)])?.as_int() - 1)
+    };
+    let (n1, n2, n3) = (size_of(vm, m1)?, size_of(vm, m2)?, size_of(vm, m3)?);
+    let tx = sh_merger_pairs(vm, m1)?;
+    let ty = sh_merger_pairs(vm, m2)?;
+    let tz = sh_merger_pairs(vm, m3)?;
+    let total = (n1.max(0) as usize) * (n2.max(0) as usize) * (n3.max(0) as usize);
+    let mut words = vec![0u64; total.div_ceil(64)];
+    // bounds = {MAX, MAX, MAX, MIN, MIN, MIN}
+    let (mut b0, mut b1, mut b2) = (i32::MAX, i32::MAX, i32::MAX);
+    let (mut b3, mut b4, mut b5) = (i32::MIN, i32::MIN, i32::MIN);
+    for (x1, x2, xc) in &tx {
+        let mut any_x = false;
+        for (y1, y2, yc) in &ty {
+            let mut any_y = false;
+            for (z1, z2, zc) in &tz {
+                let f1 = sh_is_full_wide(vm, s1, *x1, *y1, *z1)?;
+                let f2 = sh_is_full_wide(vm, s2, *x2, *y2, *z2)?;
+                if sh_op_apply(vm, op, f1, f2)? {
+                    // result.getIndex(xc, yc, zc) = (x*ySize + y)*zSize + z
+                    let idx = (((*xc).max(0) as usize) * (n2.max(0) as usize)
+                        + (*yc).max(0) as usize) * (n3.max(0) as usize)
+                        + (*zc).max(0) as usize;
+                    if idx < total {
+                        words[idx / 64] |= 1u64 << (idx % 64);
+                        b2 = b2.min(*zc);
+                        b5 = b5.max(*zc);
+                        any_y = true;
+                    }
+                }
+            }
+            if any_y {
+                b1 = b1.min(*yc);
+                b4 = b4.max(*yc);
+                any_x = true;
+            }
+        }
+        if any_x {
+            b0 = b0.min(*xc);
+            b3 = b3.max(*xc);
+        }
+    }
+    // Materialize the result: fields set directly (ctor is super + storage
+    // alloc only); BitSet fields words/wordsInUse/sizeIsSticky written to match
+    // the interpreted no-arg constructor's invariants.
+    let inst = sh_alloc(vm, "net/minecraft/world/phys/shapes/BitSetDiscreteVoxelShape")?;
+    let bs = sh_alloc(vm, "java/util/BitSet")?;
+    let used = words.iter().rposition(|w| *w != 0).map(|p| p + 1).unwrap_or(0);
+    let wa = vm.heap.alloc(Obj::LongArray(words.iter().map(|w| *w as i64).collect()));
+    sh_set_field(vm, bs, "words", "[J", Value::Ref(wa))?;
+    sh_set_field(vm, bs, "wordsInUse", "I", Value::Int(used as i32))?;
+    sh_set_field(vm, inst, "storage", "Ljava/util/BitSet;", Value::Ref(bs))?;
+    sh_set_field(vm, inst, "xSize", "I", Value::Int(n1))?;
+    sh_set_field(vm, inst, "ySize", "I", Value::Int(n2))?;
+    sh_set_field(vm, inst, "zSize", "I", Value::Int(n3))?;
+    sh_set_field(vm, inst, "xMin", "I", Value::Int(b0))?;
+    sh_set_field(vm, inst, "yMin", "I", Value::Int(b1))?;
+    sh_set_field(vm, inst, "zMin", "I", Value::Int(b2))?;
+    sh_set_field(vm, inst, "xMax", "I", Value::Int(b3.wrapping_add(1)))?;
+    sh_set_field(vm, inst, "yMax", "I", Value::Int(b4.wrapping_add(1)))?;
+    sh_set_field(vm, inst, "zMax", "I", Value::Int(b5.wrapping_add(1)))?;
+    Ok(Value::Ref(inst))
 }
 
 /// Public Shapes.joinIsNotEmpty(VoxelShape, VoxelShape, BooleanOp) — static

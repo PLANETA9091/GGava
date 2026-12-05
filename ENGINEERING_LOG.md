@@ -1260,3 +1260,29 @@ JCA before it).
   (~5.9K presence, the construction twin of joinIsNotEmpty) and
   IndirectMerger::forMergedIndexes (633 leaf) — same pattern as the join
   session, needs the fillUpdateBounds side effects mapped.
+
+### Session 35 — BitSetDVShape::join native lands; construction wall absorbed
+
+- Native join(s1, s2, m1, m2, m3, op) from bytecode: sh_merger_pairs
+  extended to TRIPLES per IndexConsumer.merge(i1, i2, i3) — Indirect
+  (fi[k], si[k], k) k<resultLength-1; Cube (k/secondDiv, k/firstDiv, k);
+  Identical (i, i, i); NonOverlapping forNonSwappedIndexes = (i, -1, i)
+  over the whole lower run then (nLower-1, j, nLower+j) over the upper,
+  swap wrapper exchanges args 1-2 only. The lambda chain's third arg is
+  the result cell coordinate; bounds[0/3]=x, [1/4]=y, [2/5]=z tracked per
+  level; result fields written directly (ctor is super+storage only).
+  bsdv_join fills a Rust-side bitset then materializes storage/words/
+  wordsInUse + xMin..zMax. joinIsNotEmpty and join now share the triples.
+- Bug 1: jdk25-base's BitSet has NO sizeIsSticky field (removed). Bug 2:
+  fvi_i read "swap" with desc "I" on a Z field — desc-exact field lookup
+  returned NULL; the arm never ran before because joinIsNotEmpty exits on
+  axis separation, but joinUnoptimized creates mergers WITHOUT that
+  check, so NonOverlapping mergers DO reach join. Fixed to desc "Z".
+  (Also re-confirmed: a suite diff run against a failed build lies —
+  BUILD-DONE gate before every test.)
+- ShapeTest 257 lines DIFF CLEAN (fresh build), j25 18/18, xtest 19/19,
+  ImTest CLEAN. Boot48: 1.611B dispatches/window (boot47 1.778B,
+  boot46 2.114B, boot45 2.11B) = -9.4% session, cumulative -55%; GC 4
+  passes; zero exceptions, full window. The whole construction wall
+  (join static + lambda chain ~5.9K presence + IM forMergedIndexes 633
+  leaf) is absorbed by one native; forMergedIndexes itself untouched.
