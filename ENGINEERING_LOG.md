@@ -1141,3 +1141,36 @@ JCA before it).
   the Blocks bootstrap is long, not just slow.
 - Suites 18/18 + 19/19. Next session: IndirectMerger/createIndexMerger
   native, or a persistent-boot design.
+
+### Session 32 — full env wipe recovered; IndirectMerger native lands; Language wall passed
+
+- Sandbox wiped everything except download/ + the token. Recovered in ~35
+  min: clone@411f8b1, rustup 1.100.1 (the fixup run left the toolchain half-
+  downloaded — `rustup default stable` completed it), Temurin 25.0.5.1+2
+  (github releases direct URL), jdk25-base rebuilt via jimage extract +
+  flatten (27016 classes), MC 26.3 server.jar (SHA1 33680f5f... verified)
+  -> mc-classes 30868 classfiles. Gotchas: the background-task stdout
+  redirect fails if /tmp/restore doesn't exist first; PATH=$VAR in the same
+  export expands before assignment. restore_all.sh + restore_fixup.sh
+  recreated in /home/z/my-project/scripts/.
+- IndirectMerger::<init> reimplemented natively from bytecode: EPS 1e-7
+  double merge, takeFirst = !exf && (exs || a < b + EPS) with dcmpg NaN
+  semantics, skip rules (!flag inverted), dedupe overwrites the last
+  entry's indices without touching result/last, resultLength = max(1,k).
+  Lists read via virtual size()/getDouble. Probe ImTest (13 cases incl.
+  empty lists, eps-dups, NaN, all flag combos) runs on Temurin and GGava —
+  DIFF CLEAN via the public API (getList + forMergedIndexes); reflection
+  probes die on JavaLangReflectAccess.getRoot (unimplemented, noted).
+  Also: GGava's String.format("%.10g") pads differently than HotSpot —
+  probe switched to %.10f.
+- Boot42 (merger native): 2.4B dispatches vs boot41's 2.9B per window AND
+  the boot CLEARED the whole Blocks/Items shape phase + CreativeModeTabs —
+  new wall: Language.loadDefault -> InputStreamReader(null): en_us.json
+  missing from mc-classes (assets/ dir dropped in extraction).
+- Fixed: assets/ copied into mc-classes (en_us.json present), restore
+  scripts patched for future wipes. Boot43: full window survived, no
+  crash/exception, past the Language point. The cumulative profile still
+  shows Blocks shape math dominating (DiscreteCubeMerger::forMergedIndexes
+  + joinIsNotEmpty lambdas next native targets).
+- Suites: j25 18/18, xtest 19/19 (corpus/classes is gitignored — run
+  build_corpus.sh after a clone; xtest needs GGAVA_JAVA/JAVAC exports).

@@ -1,0 +1,34 @@
+Manifest-Version: 1.0
+Created-By: Apache Maven Bundle Plugin 5.1.8
+Built-By: root
+Build-Jdk: 11.0.30
+Specification-Title: Netty/Buffer
+Specification-Version: 4.2
+Specification-Vendor: The Netty Project
+Implementation-Title: Netty/Buffer
+Implementation-Version: 4.2.16.Final
+Implementation-Vendor-Id: io.netty
+Implementation-Vendor: The Netty Project
+Implementation-URL: https://netty.io/netty-buffer/
+Multi-Release: true
+Bnd-LastModified: 1783382890115
+Build-Jdk-Spec: 11
+Bundle-Description: Netty is an asynchronous event-driven network applic
+ ation framework for    rapid development of maintainable high performan
+ ce protocol servers and    clients.
+Bundle-DocURL: https://netty.io/
+Bundle-License: https://www.apache.org/licenses/LICENSE-2.0
+Bundle-ManifestVersion: 2
+Bundle-Name: Netty/Buffer
+Bundle-SymbolicName: io.netty.buffer
+Bundle-Vendor: The Netty Project
+Bundle-Version: 4.2.16.Final
+Export-Package: io.netty.buffer;uses:="io.netty.util,io.netty.util.inter
+ nal";version="4.2.16",io.netty.buffer.search;uses:="io.netty.util";vers
+ ion="4.2.16"
+Import-Package: jdk.jfr;resolution:=optional,io.netty.util;version="[4.2
+ ,5)",io.netty.util.concurrent;version="[4.2,5)",io.netty.util.internal;
+ version="[4.2,5)",io.netty.util.internal.logging;version="[4.2,5)"
+Require-Capability: osgi.ee;filter:="(&(osgi.ee=JavaSE)(version=1.8))"
+Tool: Bnd-6.3.1.202206071316
+

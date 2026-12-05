@@ -944,6 +944,12 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     add(&mut t, "net/minecraft/world/phys/shapes/BitSetDiscreteVoxelShape", &[
         ("isFull", "(III)Z", bsdv_is_full),
     ]);
+    add(&mut t, "net/minecraft/world/phys/shapes/IndirectMerger", &[
+        // Bootstrap-hot index-merge constructor, reimplemented from bytecode
+        // (EPS 1e-7, dcmpg/dcmpl NaN semantics, !flag skip rules, dedupe
+        // overwrites the last entry's indices, resultLength = max(1,k)).
+        ("<init>", "(Lit/unimi/dsi/fastutil/doubles/DoubleList;Lit/unimi/dsi/fastutil/doubles/DoubleList;ZZ)V", im_init),
+    ]);
     add(&mut t, "java/security/SecureRandom", &[
         ("<init>", "()V", secrand_init0),
         ("nextBytes", "([B)V", secrand_next_bytes),
@@ -2847,6 +2853,70 @@ pub(crate) fn unixnd_open0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
         }
         Err(errno) => Err(throw_new(vm, "sun/nio/fs/UnixException", Some(&format!("{}", errno)))),
     }
+}
+
+// ---- MC IndirectMerger native -----------------------------------------------
+
+pub(crate) fn im_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // Instance native: [recv, first, second, flag1, flag2].
+    const EPS: f64 = 1.0E-7;
+    let recv = args[0].as_ref();
+    let (first, second) = (args[1].as_ref(), args[2].as_ref());
+    let (flag1, flag2) = (args[3].as_int() != 0, args[4].as_int() != 0);
+    let n1 = interp::call_virtual_general(vm, first, "size", "()I", &[Value::Ref(first)])?.as_int() as usize;
+    let n2 = interp::call_virtual_general(vm, second, "size", "()I", &[Value::Ref(second)])?.as_int() as usize;
+    let total = n1 + n2;
+    let mut a: Vec<f64> = Vec::with_capacity(n1);
+    for i in 0..n1 {
+        a.push(interp::call_virtual_general(vm, first, "getDouble", "(I)D", &[Value::Ref(first), Value::Int(i as i32)])?.as_double());
+    }
+    let mut b: Vec<f64> = Vec::with_capacity(n2);
+    for i in 0..n2 {
+        b.push(interp::call_virtual_general(vm, second, "getDouble", "(I)D", &[Value::Ref(second), Value::Int(i as i32)])?.as_double());
+    }
+    let (skip_first, skip_second) = (!flag1, !flag2);
+    let mut result = vec![0.0f64; total];
+    let mut fi = vec![0i32; total];
+    let mut si = vec![0i32; total];
+    let mut last = f64::NAN;
+    let mut k = 0usize;
+    let (mut i13, mut i14) = (0usize, 0usize);
+    loop {
+        let exf = i13 >= n1;
+        let exs = i14 >= n2;
+        if exf && exs { break; }
+        // takeFirst = !exf && (exs || first[i13] < second[i14] + EPS)
+        // (dcmpg NaN -> +1 -> ifge -> takeSecond)
+        let take_first = !exf && (exs || {
+            let (x, y) = (a[i13], b[i14] + EPS);
+            if x.is_nan() || y.is_nan() { false } else { x < y }
+        });
+        if take_first {
+            i13 += 1;
+            if skip_first && (i14 == 0 || exs) { continue; }
+        } else {
+            i14 += 1;
+            if skip_second && (i13 == 0 || exf) { continue; }
+        }
+        let (i18, i19) = ((i13 - 1) as i32, (i14 - 1) as i32);
+        let value = if take_first { a[i13 - 1] } else { b[i14 - 1] };
+        // dcmpl(last, value-EPS) >= 0 -> merge into last entry (dcmpl NaN -> -1 -> append)
+        if !last.is_nan() && last >= value - EPS {
+            fi[k - 1] = i18;
+            si[k - 1] = i19;
+        } else {
+            fi[k] = i18; si[k] = i19; result[k] = value;
+            k += 1; last = value;
+        }
+    }
+    let rr = vm.alloc(Obj::DoubleArray(result));
+    let fr = vm.alloc(Obj::IntArray(fi));
+    let sr = vm.alloc(Obj::IntArray(si));
+    set_inst_field(vm, recv, "result", "[D", Value::Ref(rr));
+    set_inst_field(vm, recv, "firstIndices", "[I", Value::Ref(fr));
+    set_inst_field(vm, recv, "secondIndices", "[I", Value::Ref(sr));
+    set_inst_field(vm, recv, "resultLength", "I", Value::Int(std::cmp::max(1, k as i32)));
+    Ok(Value::null())
 }
 
 // ---- MC shape kernel natives ------------------------------------------------
