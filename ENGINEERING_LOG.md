@@ -1286,3 +1286,34 @@ JCA before it).
   passes; zero exceptions, full window. The whole construction wall
   (join static + lambda chain ~5.9K presence + IM forMergedIndexes 633
   leaf) is absorbed by one native; forMergedIndexes itself untouched.
+
+### Session 36 — full wipe recovery + boot-leaf cluster natives (-31.3%)
+
+- Environment: complete sandbox wipe (workspace itself). Recovered 100%:
+  source via GitHub clone @ac6be6c, rustup stable, Temurin 25.0.5.1+2,
+  jdk25-base rebuilt (jimage extract + flatten, 27,016 classes +
+  conf/security), MC classes re-extracted from the official 26.3
+  server.jar (SHA1 33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c verified,
+  39 libs + nested jar = 30,868 classfiles). mc-test/mc-classes is now
+  FORCE-ADDED to git (*.class override) and scripts/restore_toolchain.sh
+  documents the whole procedure — future recycles cost one clone + build.
+  Boot49 reproduced boot48's 1,610,612,736 dispatches exactly (bit-level
+  reproducibility across a full environment rebuild).
+- Profile: all remaining samples funnel through Blocks::<clinit> ->
+  BlockStateBase.initCache -> Cache::<init> -> SupportType$N::isSupporting
+  -> VoxelShape face-shape logic (min/max/getCoords paths) + guava cache.
+- Boot-leaf cluster natives, all from bytecode:
+  CubePointRange.getDouble (i/parts); Direction$Axis.choose (III/DDD/ZZZ,
+  ordinal table-switch); SubShape.clampToShape (Mth.clamp - start);
+  BitSetDiscreteVoxelShape.firstFull/lastFull (bounds choose);
+  VoxelShape.min/max(Axis) (firstFull>=size -> +Inf / lastFull<=0 -> -Inf,
+  getCoords.getDouble inlined); and the 16 BooleanOp lambda impls - the
+  complete binary boolean function set, tables verified by an OpTruth
+  probe (all 16 named constants, 4 combos each, byte-exact vs Temurin;
+  reflection-based probe was empty on GGava - MC-class getFields returns
+  nothing, hardcoded names instead). Names: FALSE, NOT_OR, ONLY_SECOND,
+  NOT_FIRST, ONLY_FIRST, NOT_SECOND, NOT_SAME, NOT_AND(NAND), AND, SAME,
+  SECOND, CAUSES(!a||b), FIRST, CAUSED_BY(a||!b), OR, TRUE.
+- ShapeTest 257 lines DIFF CLEAN, ImTest CLEAN, OpTruth CLEAN, j25 18/18,
+  xtest 19/19. Boot50: 1.107B dispatches/window (boot48/49 1.611B) =
+  -31.3% session, cumulative -69% from 3.6B; zero exceptions, full window.

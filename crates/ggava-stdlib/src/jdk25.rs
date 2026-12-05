@@ -948,9 +948,43 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         // the IntLineConsumer once per merged box.
         ("forAllBoxes", "(Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape$IntLineConsumer;Z)V", bsdv_for_all_boxes),
         ("join", "(Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/BooleanOp;)Lnet/minecraft/world/phys/shapes/BitSetDiscreteVoxelShape;", bsdv_join),
+        ("firstFull", "(Lnet/minecraft/core/Direction$Axis;)I", bsdv_first_full),
+        ("lastFull", "(Lnet/minecraft/core/Direction$Axis;)I", bsdv_last_full),
     ]);
     add(&mut t, "net/minecraft/world/phys/shapes/SubShape", &[
         ("isFull", "(III)Z", subshape_is_full),
+        ("clampToShape", "(Lnet/minecraft/core/Direction$Axis;I)I", sub_clamp),
+    ]);
+    add(&mut t, "net/minecraft/world/phys/shapes/CubePointRange", &[
+        ("getDouble", "(I)D", cpr_get_double),
+    ]);
+    add(&mut t, "net/minecraft/core/Direction$Axis", &[
+        ("choose", "(III)I", axis_choose_i),
+        ("choose", "(DDD)D", axis_choose_d),
+        ("choose", "(ZZZ)Z", axis_choose_z),
+    ]);
+    add(&mut t, "net/minecraft/world/phys/shapes/BooleanOp", &[
+        // The 16 lambda impls (complete binary boolean function set).
+        ("lambda$static$0", "(ZZ)Z", bo_lambda0),
+        ("lambda$static$1", "(ZZ)Z", bo_lambda1),
+        ("lambda$static$2", "(ZZ)Z", bo_lambda2),
+        ("lambda$static$3", "(ZZ)Z", bo_lambda3),
+        ("lambda$static$4", "(ZZ)Z", bo_lambda4),
+        ("lambda$static$5", "(ZZ)Z", bo_lambda5),
+        ("lambda$static$6", "(ZZ)Z", bo_lambda6),
+        ("lambda$static$7", "(ZZ)Z", bo_lambda7),
+        ("lambda$static$8", "(ZZ)Z", bo_lambda8),
+        ("lambda$static$9", "(ZZ)Z", bo_lambda9),
+        ("lambda$static$10", "(ZZ)Z", bo_lambda10),
+        ("lambda$static$11", "(ZZ)Z", bo_lambda11),
+        ("lambda$static$12", "(ZZ)Z", bo_lambda12),
+        ("lambda$static$13", "(ZZ)Z", bo_lambda13),
+        ("lambda$static$14", "(ZZ)Z", bo_lambda14),
+        ("lambda$static$15", "(ZZ)Z", bo_lambda15),
+    ]);
+    add(&mut t, "net/minecraft/world/phys/shapes/VoxelShape", &[
+        ("min", "(Lnet/minecraft/core/Direction$Axis;)D", vs_min),
+        ("max", "(Lnet/minecraft/core/Direction$Axis;)D", vs_max),
     ]);
     add(&mut t, "net/minecraft/world/phys/shapes/Shapes", &[
         // joinIsNotEmpty orchestration, natively from bytecode. The public
@@ -3405,6 +3439,157 @@ pub(crate) fn sh_join_s(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let ds1 = get_field_value_local(vm, s1, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;");
     let ds2 = get_field_value_local(vm, s2, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;");
     interp::call_slot(vm, jm, &[Value::null(), Value::Ref(mergers[0]), Value::Ref(mergers[1]), Value::Ref(mergers[2]), ds1, ds2, Value::Ref(op)])
+}
+
+// ---- Boot-leaf cluster natives (SupportType/initCache hot chain) ------------
+
+/// CubePointRange.getDouble(I)D: (double) index / (double) parts.
+pub(crate) fn cpr_get_double(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let parts = fvi_i(vm, args[0].as_ref(), "parts") as f64;
+    if parts == 0.0 {
+        return Ok(Value::Double(f64::NAN));
+    }
+    Ok(Value::Double(args[1].as_int() as f64 / parts))
+}
+
+/// Direction$Axis.choose: ordinal table-switch over the three args.
+fn axis_choose_pick(vm: &mut Vm, recv: Ref, a: usize) -> Result<usize, Throw> {
+    let ord = get_field_value_local(vm, recv, "ordinal", "I").as_int();
+    if ord < 0 || ord > 2 {
+        return Err(throw_new(vm, "java/lang/MatchException", Some("axis choose")));
+    }
+    Ok(a + ord as usize)
+}
+pub(crate) fn axis_choose_i(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let k = axis_choose_pick(vm, args[0].as_ref(), 1)?;
+    Ok(Value::Int(args[k].as_int()))
+}
+pub(crate) fn axis_choose_d(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let k = axis_choose_pick(vm, args[0].as_ref(), 1)?;
+    Ok(Value::Double(args[k].as_double()))
+}
+pub(crate) fn axis_choose_z(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let k = axis_choose_pick(vm, args[0].as_ref(), 1)?;
+    Ok(Value::Int((args[k].as_int() != 0) as i32))
+}
+
+/// The 16 BooleanOp lambda impls are the complete binary boolean function set
+/// (each decoded from bytecode; truth tables verified by the OpTT probe):
+/// 0 F, 1 NOR, 2 b&&!a, 3 !a, 4 a&&!b, 5 !b, 6 XOR, 7 NAND, 8 AND, 9 SAME,
+/// 10 b, 11 !a||b, 12 a, 13 a||!b, 14 OR, 15 T.
+fn bo_truth(n: usize, a: bool, b: bool) -> bool {
+    match n {
+        0 => false,
+        1 => !(a || b),
+        2 => b && !a,
+        3 => !a,
+        4 => a && !b,
+        5 => !b,
+        6 => a != b,
+        7 => !(a && b),
+        8 => a && b,
+        9 => a == b,
+        10 => b,
+        11 => !a || b,
+        12 => a,
+        13 => a || !b,
+        14 => a || b,
+        _ => true,
+    }
+}
+macro_rules! bo_lambda {
+    ($name:ident, $n:literal) => {
+        pub(crate) fn $name(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+            // Static lambda impls arrive either with the [null, a, b]
+            // placeholder convention or raw [a, b]; accept both.
+            let (a, b) = if args.len() >= 3 {
+                (args[1].as_int() != 0, args[2].as_int() != 0)
+            } else {
+                (args[0].as_int() != 0, args[1].as_int() != 0)
+            };
+            Ok(Value::Int(bo_truth($n, a, b) as i32))
+        }
+    };
+}
+bo_lambda!(bo_lambda0, 0);
+bo_lambda!(bo_lambda1, 1);
+bo_lambda!(bo_lambda2, 2);
+bo_lambda!(bo_lambda3, 3);
+bo_lambda!(bo_lambda4, 4);
+bo_lambda!(bo_lambda5, 5);
+bo_lambda!(bo_lambda6, 6);
+bo_lambda!(bo_lambda7, 7);
+bo_lambda!(bo_lambda8, 8);
+bo_lambda!(bo_lambda9, 9);
+bo_lambda!(bo_lambda10, 10);
+bo_lambda!(bo_lambda11, 11);
+bo_lambda!(bo_lambda12, 12);
+bo_lambda!(bo_lambda13, 13);
+bo_lambda!(bo_lambda14, 14);
+bo_lambda!(bo_lambda15, 15);
+
+/// SubShape.clampToShape(Axis, I)I:
+/// Mth.clamp(v, choose(start), choose(end)) - choose(start).
+pub(crate) fn sub_clamp(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let r = args[0].as_ref();
+    let axis = args[1].as_ref();
+    let pick = |vm: &mut Vm, x: i32, y: i32, z: i32| -> Result<i32, Throw> {
+        let ord = get_field_value_local(vm, axis, "ordinal", "I").as_int();
+        Ok(match ord { 0 => x, 1 => y, _ => z })
+    };
+    let (sx, sy, sz) = (fvi_i(vm, r, "startX"), fvi_i(vm, r, "startY"), fvi_i(vm, r, "startZ"));
+    let (ex, ey, ez) = (fvi_i(vm, r, "endX"), fvi_i(vm, r, "endY"), fvi_i(vm, r, "endZ"));
+    let start = pick(vm, sx, sy, sz)?;
+    let end = pick(vm, ex, ey, ez)?;
+    let v = args[2].as_int();
+    let clamped = if v < start { start } else if v > end { end } else { v };
+    Ok(Value::Int(clamped - start))
+}
+
+/// BitSetDiscreteVoxelShape.firstFull/lastFull(Axis)I: choose over the bounds.
+pub(crate) fn bsdv_first_full(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let r = args[0].as_ref();
+    let ord = get_field_value_local(vm, args[1].as_ref(), "ordinal", "I").as_int();
+    Ok(Value::Int(match ord {
+        0 => fvi_i(vm, r, "xMin"),
+        1 => fvi_i(vm, r, "yMin"),
+        _ => fvi_i(vm, r, "zMin"),
+    }))
+}
+pub(crate) fn bsdv_last_full(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let r = args[0].as_ref();
+    let ord = get_field_value_local(vm, args[1].as_ref(), "ordinal", "I").as_int();
+    Ok(Value::Int(match ord {
+        0 => fvi_i(vm, r, "xMax"),
+        1 => fvi_i(vm, r, "yMax"),
+        _ => fvi_i(vm, r, "zMax"),
+    }))
+}
+
+/// VoxelShape.min/max(Axis)D, from bytecode. min: firstFull >= size -> +Inf;
+/// max: lastFull <= 0 -> -Inf; else getCoords(axis).getDouble(i) inlined.
+pub(crate) fn vs_min(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let axis = args[1].as_ref();
+    let shape = get_field_value_local(vm, this, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;").as_ref();
+    let ff = interp::call_virtual_general(vm, shape, "firstFull", "(Lnet/minecraft/core/Direction$Axis;)I", &[Value::Ref(shape), Value::Ref(axis)])?.as_int();
+    let size = interp::call_virtual_general(vm, shape, "getSize", "(Lnet/minecraft/core/Direction$Axis;)I", &[Value::Ref(shape), Value::Ref(axis)])?.as_int();
+    if ff >= size {
+        return Ok(Value::Double(f64::INFINITY));
+    }
+    let coords = interp::call_virtual_general(vm, this, "getCoords", "(Lnet/minecraft/core/Direction$Axis;)Lit/unimi/dsi/fastutil/doubles/DoubleList;", &[Value::Ref(this), Value::Ref(axis)])?;
+    Ok(interp::call_virtual_general(vm, coords.as_ref(), "getDouble", "(I)D", &[Value::Ref(coords.as_ref()), Value::Int(ff)])?)
+}
+pub(crate) fn vs_max(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let axis = args[1].as_ref();
+    let shape = get_field_value_local(vm, this, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;").as_ref();
+    let lf = interp::call_virtual_general(vm, shape, "lastFull", "(Lnet/minecraft/core/Direction$Axis;)I", &[Value::Ref(shape), Value::Ref(axis)])?.as_int();
+    if lf <= 0 {
+        return Ok(Value::Double(f64::NEG_INFINITY));
+    }
+    let coords = interp::call_virtual_general(vm, this, "getCoords", "(Lnet/minecraft/core/Direction$Axis;)Lit/unimi/dsi/fastutil/doubles/DoubleList;", &[Value::Ref(this), Value::Ref(axis)])?;
+    Ok(interp::call_virtual_general(vm, coords.as_ref(), "getDouble", "(I)D", &[Value::Ref(coords.as_ref()), Value::Int(lf)])?)
 }
 
 // ---- MC IndirectMerger native -----------------------------------------------
