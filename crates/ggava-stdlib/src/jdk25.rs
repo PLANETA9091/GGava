@@ -932,6 +932,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     ]);
 
     // ---------- JDK internal access seams ----------
+    add(&mut t, "net/minecraft/resources/ResourceKey", &[
+        ("create", "(Lnet/minecraft/resources/Identifier;Lnet/minecraft/resources/Identifier;)Lnet/minecraft/resources/ResourceKey;", rk_create),
+    ]);
     add(&mut t, "java/security/SecureRandom", &[
         ("<init>", "()V", secrand_init0),
         ("nextBytes", "([B)V", secrand_next_bytes),
@@ -2835,6 +2838,53 @@ pub(crate) fn unixnd_open0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
         }
         Err(errno) => Err(throw_new(vm, "sun/nio/fs/UnixException", Some(&format!("{}", errno)))),
     }
+}
+
+fn rk_dbg_on() -> bool {
+    std::env::var("GGAVA_RK_DBG").ok().as_deref() == Some("1")
+}
+
+// ---- MC ResourceKey interning ----------------------------------------------
+// createRegistryKey/create funnels here; intern by Identifier content to skip
+// guava's MapMaker churn. GGAVA_RK_DBG=1 traces the first 60 content keys.
+pub(crate) fn rk_create(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // Static natives receive [null_placeholder, a0, a1, ...] (see call_slot).
+    let (rn, id) = (args[1].as_ref(), args[2].as_ref());
+    let k = (rk_ident_str(vm, rn), rk_ident_str(vm, id));
+    let hit = vm.rk_intern.contains_key(&k);
+    if rk_dbg_on() && vm.rk_dbg_n < 20 {
+        vm.rk_dbg_n += 1;
+        eprintln!("[rk] ns=\"{}\" id=\"{}\" {}", k.0, k.1, if hit { "HIT" } else { "MISS" });
+    }
+    if hit {
+        let r = vm.rk_intern[&k];
+        return Ok(Value::Ref(r));
+    }
+    let cls = rcls(vm, "net/minecraft/resources/ResourceKey")?;
+    let fields = default_instance(vm, cls);
+    let r = vm.alloc(Obj::Instance { class: cls, fields });
+    set_inst_field(vm, r, "registryName", "Lnet/minecraft/resources/Identifier;", Value::Ref(rn));
+    set_inst_field(vm, r, "identifier", "Lnet/minecraft/resources/Identifier;", Value::Ref(id));
+    vm.rk_intern.insert(k, r);
+    Ok(Value::Ref(r))
+}
+
+/// namespace:path of an Identifier instance ("" for null).
+fn rk_ident_str(vm: &mut Vm, r: ggava_runtime::Ref) -> String {
+    if r == ggava_runtime::NULL {
+        return String::new();
+    }
+    let ns_v = get_field_value_local(vm, r, "namespace", "Ljava/lang/String;");
+    let path_v = get_field_value_local(vm, r, "path", "Ljava/lang/String;");
+    let ns = match ns_v {
+        Value::Ref(sr) if sr != ggava_runtime::NULL => vm.str_to_string(sr),
+        _ => String::new(),
+    };
+    let path = match path_v {
+        Value::Ref(sr) if sr != ggava_runtime::NULL => vm.str_to_string(sr),
+        _ => String::new(),
+    };
+    format!("{ns}\u{1}{path}")
 }
 
 // ---- SecureRandom: native RNG ----------------------------------------------

@@ -209,6 +209,9 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
         root_refs.push(*k as u32);
         roots.push(v.clone());
     }
+    for v in vm.rk_intern.values() {
+        root_refs.push(*v);
+    }
     root_refs.extend(vm.id_hashes.keys().copied());
 
     for v in &roots {

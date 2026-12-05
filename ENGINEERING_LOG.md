@@ -1103,3 +1103,21 @@ JCA before it).
   real registration flow understood first.
 - restore_all.sh updated: conf/ refresh moved outside the jimage-skip guard
   (the partial jdk25-base dirs from a wipe lacked conf/security).
+
+### Session 31 — duplicate-key root-caused; ResourceKey interning LANDED
+
+- The duplicate 'null / minecraft:root' crash was MY args bug: static natives
+  receive [null_placeholder, a0, a1, ...] (call_slot contract) and rk_create
+  read args[0]/args[1] instead of args[1]/args[2]. Every createRegistryKey
+  call interned to the same entry, so SOUND_EVENT's key became the root key
+  and BuiltInRegistries.<clinit> line 193 threw the duplicate. Traced via
+  [rk] arg refs (r0=0 constant, r1=11552 constant) + 4-deep caller chain.
+- Fix: args[1]/args[2]. Probe (direct calls, not reflection): RK-OK —
+  content-equal keys intern to one object, distinct keys stay distinct.
+- Boot38: full window, no duplicate, no exceptions. Suites 18/18 + 19/19.
+- Boot39 profile: the bootstrap is now dispatch-bound in the collision-shape
+  kernel (DiscreteVoxelShape::isFullWide via Shapes::joinIsNotEmpty lambdas,
+  3.6B dispatches/window) — allocation is NOT the gate anymore. Next lever:
+  the boot can't outlive the ~250s sandbox window, so either a background
+  run survives the watchdog (testing now) or the shape kernel needs a
+  native/JIT fast path.

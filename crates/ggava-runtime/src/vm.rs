@@ -139,6 +139,10 @@ pub struct Vm {
     /// the Vm so the GC roots both the keys and the stored refs; a static
     /// map let the sweep collect stored NativeBuffer[] arrays mid-use).
     pub tl_side: HashMap<u64, Value>,
+    /// MC ResourceKey intern map: (registryName, identifier) content → key
+    /// obj. Skips guava's MapMaker churn in the bootstrap.
+    pub rk_intern: HashMap<(String, String), u32>,
+    pub rk_dbg_n: u32,
     /// Real String ctors compact ASCII to LATIN1: the per-string coder as
     /// written by the real constructor path (default 1 = UTF16).
     pub str_coders: HashMap<Ref, i32>,
@@ -202,6 +206,8 @@ impl Vm {
             native_ifaces: HashMap::new(),
             regex_patterns: HashMap::new(),
             tl_side: HashMap::new(),
+            rk_intern: HashMap::new(),
+            rk_dbg_n: 0,
             str_coders: HashMap::new(),
             str_pending_value: HashMap::new(),
             strb_class: HashMap::new(),
