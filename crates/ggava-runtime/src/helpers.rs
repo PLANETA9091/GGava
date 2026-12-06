@@ -23,7 +23,7 @@ pub fn throw_new(vm: &mut Vm, class_name: &str, msg: Option<&str>) -> Throw {
     }
 }
 
-fn throw_new_ok(vm: &mut Vm, class_name: &str, msg: Option<&str>) -> Result<Ref, Throw> {
+pub fn throw_new_ok(vm: &mut Vm, class_name: &str, msg: Option<&str>) -> Result<Ref, Throw> {
     let class_idx = vm
         .resolve_class(class_name)
         .map_err(|_| Throw::new(NULL))?;

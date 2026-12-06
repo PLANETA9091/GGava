@@ -416,6 +416,11 @@ fn wide(v: Value) -> bool {
 /// Runs frames until the stack depth returns to `base`.
 pub fn run_until(vm: &mut Vm, base: usize) -> Result<Value, Throw> {
     let trace = trace_dbg();
+    // Time-sampled top-frame dump: catches native-side stalls that produce
+    // no dispatch samples (GGAVA_SPIN_DBG=1).
+    let spin_dbg = std::env::var("GGAVA_SPIN_DBG").ok().as_deref() == Some("1");
+    let mut last_spin_print = std::time::Instant::now();
+    let mut steps_since_print: u64 = 0;
     loop {
         if vm.frames.len() <= base {
             let mut f = vm.frames.pop().unwrap();
@@ -426,6 +431,19 @@ pub fn run_until(vm: &mut Vm, base: usize) -> Result<Value, Throw> {
             }
             return Ok(v);
         }
+        if spin_dbg {
+            steps_since_print += 1;
+            if steps_since_print >= 2_000_000 {
+                steps_since_print = 0;
+                let now = std::time::Instant::now();
+                if now.duration_since(last_spin_print).as_millis() > 2000 {
+                    last_spin_print = now;
+                    if let Some(f) = vm.frames.last() {
+                        eprintln!("[spin] depth={} at {}::{} bc_pc={}", vm.frames.len(), vm.classes.get(f.slot.class_idx).name, vm.name_int(f.slot.name_id), f.pc);
+                    }
+                }
+            }
+        }
         let quick = vm.frames.last().unwrap().quick.clone();
         let mut pc = vm.frames.last().unwrap().pc;
         // Hot-loop state lives in locals; frame writes happen only at
@@ -433,6 +451,20 @@ pub fn run_until(vm: &mut Vm, base: usize) -> Result<Value, Throw> {
         // two indexed accesses on every executed instruction).
         let mut cur_bc_pc: u16 = vm.frames.last().unwrap().ex_bc_pc;
         loop {
+            // Spin sampler at instruction level: catches no-dispatch loops.
+            if spin_dbg {
+                steps_since_print += 1;
+                if steps_since_print >= 4_000_000 {
+                    steps_since_print = 0;
+                    let now = std::time::Instant::now();
+                    if now.duration_since(last_spin_print).as_millis() > 2000 {
+                        last_spin_print = now;
+                        if let Some(f) = vm.frames.last() {
+                            eprintln!("[spin] depth={} at {}::{} bc_pc={}", vm.frames.len(), vm.classes.get(f.slot.class_idx).name, vm.name_int(f.slot.name_id), f.pc);
+                        }
+                    }
+                }
+            }
             // Mark-sweep GC at a safe point: between instructions, when all
             // interpreter-visible refs live on frames/statics/caches.
             if vm.gc_interval != 0

@@ -977,10 +977,45 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("wrap", "([D)Lit/unimi/dsi/fastutil/doubles/DoubleArrayList;", dal_wrap),
         ("wrap", "([DI)Lit/unimi/dsi/fastutil/doubles/DoubleArrayList;", dal_wrap2),
     ]);
+    add(&mut t, "java/security/MessageDigest", &[
+        // Provider-free digest layer: the SUN provider's static init trips on
+        // BigInteger (CurveDB) during JCA enumeration.
+        ("getInstance", "(Ljava/lang/String;)Ljava/security/MessageDigest;", md_get_instance),
+        ("getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/MessageDigest;", md_get_instance2),
+        ("update", "([B)V", md_update),
+        ("digest", "()[B", md_digest),
+        ("digest", "([B)[B", md_digest2),
+        ("reset", "()V", md_reset),
+        ("getDigestLength", "()I", md_digest_length),
+    ]);
+    add(&mut t, "net/minecraft/world/phys/shapes/VoxelShape", &[
+        ("lambda$forAllBoxes$0", "(Lnet/minecraft/world/phys/shapes/Shapes$DoubleLineConsumer;Lit/unimi/dsi/fastutil/doubles/DoubleList;Lit/unimi/dsi/fastutil/doubles/DoubleList;Lit/unimi/dsi/fastutil/doubles/DoubleList;IIIIII)V", vsl_for_all_boxes_0),
+        ("lambda$optimize$0", "([Lnet/minecraft/world/phys/shapes/VoxelShape;DDDDDD)V", vsl_optimize_0),
+    ]);
+    add(&mut t, "com/google/common/collect/CartesianList", &[
+        ("access$000", "(Lcom/google/common/collect/CartesianList;)Lcom/google/common/collect/ImmutableList;", cl_access_000),
+    ]);
+    add(&mut t, "java/util/EnumMap", &[
+        ("get", "(Ljava/lang/Object;)Ljava/lang/Object;", enummap_get),
+        ("isValidKey", "(Ljava/lang/Object;)Z", enummap_is_valid_key),
+        ("unmaskNull", "(Ljava/lang/Object;)Ljava/lang/Object;", enummap_unmask_null),
+    ]);
+    add(&mut t, "com/google/common/collect/Hashing", &[
+        ("smear", "(I)I", hashing_smear),
+    ]);
+    add(&mut t, "it/unimi/dsi/fastutil/HashCommon", &[
+        ("mix", "(I)I", hc_mix),
+    ]);
+    add(&mut t, "com/google/common/collect/RegularImmutableList", &[
+        ("size", "()I", ril_size),
+    ]);
+    add(&mut t, "com/google/common/base/Preconditions", &[
+        ("checkElementIndex", "(II)I", precond_check_element_index),
+    ]);
     add(&mut t, "net/minecraft/world/level/block/state/StateHolder", &[
         ("valueIndex", "(Lnet/minecraft/world/level/block/state/properties/Property;)I", sh_value_index),
         ("getNullableValue", "(Lnet/minecraft/world/level/block/state/properties/Property;)Ljava/lang/Comparable;", sh_get_nullable_value),
-        ("getValue", "(Lnet/minecraft/world/level/block/state/properties/Property;)Ljava/lang/Comparable;", sh_get_value),
+        // BISECT: getValue/setValueInternal/setValue natives disabled
     ]);
     add(&mut t, "java/util/BitSet", &[
         ("isEmpty", "()Z", bitset_is_empty),
@@ -1024,6 +1059,11 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("min", "(Lnet/minecraft/core/Direction$Axis;)D", vs_min),
         ("max", "(Lnet/minecraft/core/Direction$Axis;)D", vs_max),
         ("<init>", "(Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;)V", voxelshape_init),
+        ("isEmpty", "()Z", vs_is_empty),
+        ("getFaceShape", "(Lnet/minecraft/core/Direction;)Lnet/minecraft/world/phys/shapes/VoxelShape;", vs_get_face_shape),
+    ]);
+    add(&mut t, "net/minecraft/world/phys/shapes/ArrayVoxelShape", &[
+        ("<init>", "(Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;Lit/unimi/dsi/fastutil/doubles/DoubleList;Lit/unimi/dsi/fastutil/doubles/DoubleList;Lit/unimi/dsi/fastutil/doubles/DoubleList;)V", avs_init),
     ]);
     add(&mut t, "net/minecraft/world/level/block/Block", &[
         // Direct computation - bypasses the guava LoadingCache machinery.
@@ -1047,6 +1087,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     ]);
     add(&mut t, "com/google/common/collect/CartesianList$1", &[
         ("get", "(I)Ljava/lang/Object;", cl1_get),
+        ("size", "()I", cl1_size),
     ]);
     add(&mut t, "java/lang/Enum", &[
         ("hashCode", "()I", enum_hashcode),
@@ -1061,6 +1102,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         // ds2.isFullWide(x2,y2,z2))).
         ("joinIsNotEmpty", "(Lnet/minecraft/world/phys/shapes/VoxelShape;Lnet/minecraft/world/phys/shapes/VoxelShape;Lnet/minecraft/world/phys/shapes/BooleanOp;)Z", sh_join_s),
         ("joinIsNotEmpty", "(Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;Lnet/minecraft/world/phys/shapes/BooleanOp;)Z", sh_join_m),
+        ("box", "(DDDDDD)Lnet/minecraft/world/phys/shapes/VoxelShape;", shapes_box),
+        ("create", "(DDDDDD)Lnet/minecraft/world/phys/shapes/VoxelShape;", shapes_create),
+        ("joinUnoptimized", "(Lnet/minecraft/world/phys/shapes/VoxelShape;Lnet/minecraft/world/phys/shapes/VoxelShape;Lnet/minecraft/world/phys/shapes/BooleanOp;)Lnet/minecraft/world/phys/shapes/VoxelShape;", sh_join_unoptimized),
         ("findBits", "(DD)I", sh_find_bits),
         ("createIndexMerger", "(ILit/unimi/dsi/fastutil/doubles/DoubleList;Lit/unimi/dsi/fastutil/doubles/DoubleList;ZZ)Lnet/minecraft/world/phys/shapes/IndexMerger;", sh_create_index_merger),
     ]);
@@ -3788,7 +3832,8 @@ pub(crate) fn cl1_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
         .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Preconditions")))?;
     let ce_slot = lookup_special(vm, pre_ci, "checkElementIndex", "(II)I")
         .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("checkElementIndex")))?;
-    interp::call_slot(vm, ce_slot, &[Value::Int(i), Value::Int(size)])?;
+    // checkElementIndex(II) is now a native static slot: [null, i, size].
+    interp::call_slot(vm, ce_slot, &[Value::null(), Value::Int(i), Value::Int(size)])?;
     let this0 = get_field_value_local(vm, recv, "this$0", "Lcom/google/common/collect/CartesianList;");
     let index = get_field_value_local(vm, recv, "val$index", "I").as_int();
     let cl_ci = vm.resolve_class("com/google/common/collect/CartesianList")
@@ -3798,7 +3843,7 @@ pub(crate) fn cl1_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let d = interp::call_slot(vm, a100, &[Value::Ref(this0.as_ref()), Value::Int(index), Value::Int(i)])?.as_int();
     let a000 = lookup_special(vm, cl_ci, "access$000", "(Lcom/google/common/collect/CartesianList;)Lcom/google/common/collect/ImmutableList;")
         .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("access$000")))?;
-    let axes = interp::call_slot(vm, a000, &[Value::Ref(this0.as_ref())])?;
+    let axes = interp::call_slot(vm, a000, &[Value::null(), Value::Ref(this0.as_ref())])?;
     let row = interp::call_virtual_general(vm, axes.as_ref(), "get", "(I)Ljava/lang/Object;", &[Value::Ref(axes.as_ref()), Value::Int(i)])?;
     interp::call_virtual_general(vm, row.as_ref(), "get", "(I)Ljava/lang/Object;", &[Value::Ref(row.as_ref()), Value::Int(d)])
 }
@@ -3891,6 +3936,707 @@ pub(crate) fn emi_has_next(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
         }
         sh_set_field(vm, recv, "index", "I", Value::Int(index + 1))?;
     }
+}
+
+/// VoxelShape.isEmpty(): shape.isEmpty().
+pub(crate) fn vs_is_empty(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let shape = get_field_value_local(vm, args[0].as_ref(), "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;");
+    interp::call_virtual_general(vm, shape.as_ref(), "isEmpty", "()Z", &[Value::Ref(shape.as_ref())])
+}
+
+/// VoxelShape.getFaceShape(Direction): the memoized face-orchestration.
+pub(crate) fn vs_get_face_shape(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let shape = get_field_value_local(vm, recv, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;");
+    let empty_now = interp::call_virtual_general(vm, shape.as_ref(), "isEmpty", "()Z", &[Value::Ref(shape.as_ref())])?.as_int() != 0;
+    if empty_now {
+        return Ok(Value::Ref(recv));
+    }
+    let shapes_ci = vm.resolve_class("net/minecraft/world/phys/shapes/Shapes")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Shapes")))?;
+    vm.ensure_init(shapes_ci)?;
+    let blk_slot = lookup_special(vm, shapes_ci, "block", "()Lnet/minecraft/world/phys/shapes/VoxelShape;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("block")))?;
+    let block_shape = interp::call_slot(vm, blk_slot, &[])?.as_ref();
+    if block_shape == recv {
+        return Ok(Value::Ref(recv));
+    }
+    let dir = args[1].as_ref();
+    let ord = interp::call_virtual_general(vm, dir, "ordinal", "()I", &[Value::Ref(dir)])?.as_int();
+    let faces_desc = "[Lnet/minecraft/world/phys/shapes/VoxelShape;";
+    let mut faces = get_field_value_local(vm, recv, "faces", faces_desc);
+    if faces.as_ref() == ggava_runtime::NULL {
+        let nf = ggava_runtime::Obj::RefArray { elems: vec![ggava_runtime::NULL; 6], comp: faces_desc.to_string() };
+        let r = vm.alloc(nf);
+        sh_set_field(vm, recv, "faces", faces_desc, Value::Ref(r))?;
+        faces = Value::Ref(r);
+    }
+    let cached: Value = match vm.heap.get(faces.as_ref()) {
+        Some(ggava_runtime::Obj::RefArray { elems, .. }) if (ord as usize) < elems.len() => Value::Ref(elems[ord as usize]),
+        _ => Value::null(),
+    };
+    if cached.as_ref() != ggava_runtime::NULL {
+        return Ok(cached);
+    }
+    let f = interp::call_virtual_general(vm, recv, "calculateFace", "(Lnet/minecraft/core/Direction;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(recv), Value::Ref(dir)])?;
+    if let Some(ggava_runtime::Obj::RefArray { elems, .. }) = vm.heap.get_mut(faces.as_ref()) {
+        if (ord as usize) < elems.len() { elems[ord as usize] = f.as_ref(); }
+    }
+    Ok(f)
+}
+
+/// Shapes.box(d1..d6): validate mins then create(min1,min2,min3,max1,max2,max3).
+pub(crate) fn shapes_box(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let (d1, d2, d3, d4, d5, d6) = (args[1].as_double(), args[2].as_double(), args[3].as_double(), args[4].as_double(), args[5].as_double(), args[6].as_double());
+    if d1 > d4 || d2 > d5 || d3 > d6 {
+        return Err(throw_new(vm, "java/lang/IllegalArgumentException", Some("The min values need to be smaller or equals to the max values")));
+    }
+    let shapes_ci = vm.resolve_class("net/minecraft/world/phys/shapes/Shapes")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Shapes")))?;
+    let slot = lookup_special(vm, shapes_ci, "create", "(DDDDDD)Lnet/minecraft/world/phys/shapes/VoxelShape;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("create")))?;
+    // create is a native static slot: [null, params...] convention.
+    interp::call_slot(vm, slot, &[Value::null(), Value::Double(d1), Value::Double(d2), Value::Double(d3), Value::Double(d4), Value::Double(d5), Value::Double(d6)])
+}
+
+/// Shapes.create(d1..d6): the box-shape constructor with findBits/round logic.
+pub(crate) fn shapes_create(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let (d1, d2, d3, d4, d5, d6) = (args[1].as_double(), args[2].as_double(), args[3].as_double(), args[4].as_double(), args[5].as_double(), args[6].as_double());
+    let shapes_ci = vm.resolve_class("net/minecraft/world/phys/shapes/Shapes")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Shapes")))?;
+    vm.ensure_init(shapes_ci)?;
+    let fb_slot = lookup_special(vm, shapes_ci, "findBits", "(DD)I")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("findBits")))?;
+    let e_slot = lookup_special(vm, shapes_ci, "empty", "()Lnet/minecraft/world/phys/shapes/VoxelShape;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("empty")))?;
+    let blk_slot = lookup_special(vm, shapes_ci, "block", "()Lnet/minecraft/world/phys/shapes/VoxelShape;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("block")))?;
+    if d4 - d1 < 1.0E-7 || d5 - d2 < 1.0E-7 || d6 - d3 < 1.0E-7 {
+        return interp::call_slot(vm, e_slot, &[]);
+    }
+    // findBits is a native static slot: [null, lo, hi] convention.
+    let bx = interp::call_slot(vm, fb_slot, &[Value::null(), Value::Double(d1), Value::Double(d4)])?.as_int();
+    let by = interp::call_slot(vm, fb_slot, &[Value::null(), Value::Double(d2), Value::Double(d5)])?.as_int();
+    let bz = interp::call_slot(vm, fb_slot, &[Value::null(), Value::Double(d3), Value::Double(d6)])?.as_int();
+    // bx<0 || by<0 jumps into the SAME 2-point AVS block (offset 78); the
+    // fall-through for bz<0 lands a few bytes before it. Only the size
+    // checks (1e-7) produce Shapes.empty().
+    if bx < 0 || by < 0 || bz < 0 {
+        // Partial shape: AVS over BLOCK.shape with 2-point coords.
+        let blk = interp::call_slot(vm, blk_slot, &[])?;
+        let ds = get_field_value_local(vm, blk.as_ref(), "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;");
+        let mk = |vm: &mut Vm, a: f64, b: f64| -> Result<Value, Throw> {
+            let arr = vm.alloc(ggava_runtime::Obj::DoubleArray(vec![a, b]));
+            dal_wrap(vm, &[Value::null(), Value::Ref(arr)])
+        };
+        let xs = mk(vm, d1, d4)?;
+        let ys = mk(vm, d2, d5)?;
+        let zs = mk(vm, d3, d6)?;
+        let inst = sh_alloc(vm, "net/minecraft/world/phys/shapes/ArrayVoxelShape")?;
+        avs_init(vm, &[Value::Ref(inst), ds, xs, ys, zs])?;
+        return Ok(Value::Ref(inst));
+    }
+    if bx == 0 && by == 0 && bz == 0 {
+        return interp::call_slot(vm, blk_slot, &[]);
+    }
+    let (sx, sy, sz) = ((1i32 << bx) as f64, (1i32 << by) as f64, (1i32 << bz) as f64);
+    let rd = |x: f64, scale: f64| -> i32 { (x * scale + 0.5).floor() as i64 as i32 };
+    let (i1, i2, i3, i4, i5, i6) = (rd(d1, sx), rd(d2, sy), rd(d3, sz), rd(d4, sx), rd(d5, sy), rd(d6, sz));
+    let bsdv_ci = vm.resolve_class("net/minecraft/world/phys/shapes/BitSetDiscreteVoxelShape")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("BitSetDiscreteVoxelShape")))?;
+    let w_slot = lookup_special(vm, bsdv_ci, "withFilledBounds", "(IIIIIIIII)Lnet/minecraft/world/phys/shapes/BitSetDiscreteVoxelShape;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("withFilledBounds")))?;
+    let ds = interp::call_slot(vm, w_slot, &[
+        Value::Int(1i32 << bx), Value::Int(1i32 << by), Value::Int(1i32 << bz),
+        Value::Int(i1), Value::Int(i2), Value::Int(i3), Value::Int(i4), Value::Int(i5), Value::Int(i6)])?;
+    let inst = sh_alloc(vm, "net/minecraft/world/phys/shapes/CubeVoxelShape")?;
+    let cvs_ci = vm.resolve_class("net/minecraft/world/phys/shapes/CubeVoxelShape")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("CubeVoxelShape")))?;
+    let ctor = lookup_special(vm, cvs_ci, "<init>", "(Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;)V")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("CubeVoxelShape.<init>")))?;
+    interp::call_slot(vm, ctor, &[Value::Ref(inst), ds])?;
+    Ok(Value::Ref(inst))
+}
+
+/// ArrayVoxelShape.<init>(DV, DoubleList x3): super + length validation + assign.
+pub(crate) fn avs_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    voxelshape_init(vm, &[Value::Ref(this), args[1]])?;
+    let (xs, ys, zs) = (args[2].as_ref(), args[3].as_ref(), args[4].as_ref());
+    let ds = args[1].as_ref();
+    let xs_ok = interp::call_virtual_general(vm, ds, "getXSize", "()I", &[Value::Ref(ds)])?.as_int() + 1
+        == interp::call_virtual_general(vm, xs, "size", "()I", &[Value::Ref(xs)])?.as_int();
+    let ys_ok = interp::call_virtual_general(vm, ds, "getYSize", "()I", &[Value::Ref(ds)])?.as_int() + 1
+        == interp::call_virtual_general(vm, ys, "size", "()I", &[Value::Ref(ys)])?.as_int();
+    let zs_ok = interp::call_virtual_general(vm, ds, "getZSize", "()I", &[Value::Ref(ds)])?.as_int() + 1
+        == interp::call_virtual_general(vm, zs, "size", "()I", &[Value::Ref(zs)])?.as_int();
+    if !(xs_ok && ys_ok && zs_ok) {
+        let iae = throw_new_ok(vm, "java/lang/IllegalArgumentException", Some("Lengths of point arrays must be consistent with the size of the VoxelShape."))?;
+        let util_ci = vm.resolve_class("net/minecraft/util/Util")
+            .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Util")))?;
+        if let Some(p) = lookup_special(vm, util_ci, "pauseInIde", "(Ljava/lang/Throwable;)Ljava/lang/Throwable;") {
+            interp::call_slot(vm, p, &[Value::Ref(iae)])?;
+        }
+        return Err(ggava_runtime::Throw::new(iae));
+    }
+    let dl = "Lit/unimi/dsi/fastutil/doubles/DoubleList;";
+    sh_set_field(vm, this, "xs", dl, args[2])?;
+    sh_set_field(vm, this, "ys", dl, args[3])?;
+    sh_set_field(vm, this, "zs", dl, args[4])?;
+    Ok(Value::null())
+}
+
+/// Shapes.joinUnoptimized(s1, s2, op): full orchestration, all-hot parts native.
+pub(crate) fn sh_join_unoptimized(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let (s1, s2, op) = (args[1].as_ref(), args[2].as_ref(), args[3].as_ref());
+    let shapes_ci = vm.resolve_class("net/minecraft/world/phys/shapes/Shapes")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Shapes")))?;
+    vm.ensure_init(shapes_ci)?;
+    let cim_slot = lookup_special(vm, shapes_ci, "createIndexMerger", "(ILit/unimi/dsi/fastutil/doubles/DoubleList;Lit/unimi/dsi/fastutil/doubles/DoubleList;ZZ)Lnet/minecraft/world/phys/shapes/IndexMerger;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("createIndexMerger")))?;
+    let e_slot = lookup_special(vm, shapes_ci, "empty", "()Lnet/minecraft/world/phys/shapes/VoxelShape;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("empty")))?;
+    let coords = |vm: &mut Vm, s: Ref, axis: Value| -> Result<Value, Throw> {
+        interp::call_virtual_general(vm, s, "getCoords", "(Lnet/minecraft/core/Direction$Axis;)Lit/unimi/dsi/fastutil/doubles/DoubleList;", &[Value::Ref(s), axis])
+    };
+    let axis_v = |vm: &mut Vm, name: &str| -> Result<Value, Throw> {
+        static_get_named(vm, "net/minecraft/core/Direction$Axis", name, "Lnet/minecraft/core/Direction$Axis;")
+    };
+    if sh_op_apply(vm, op, false, false)? {
+        let iae = throw_new_ok(vm, "java/lang/IllegalArgumentException", None)?;
+        let util_ci = vm.resolve_class("net/minecraft/util/Util")
+            .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Util")))?;
+        if let Some(p) = lookup_special(vm, util_ci, "pauseInIde", "(Ljava/lang/Throwable;)Ljava/lang/Throwable;") {
+            interp::call_slot(vm, p, &[Value::Ref(iae)])?;
+        }
+        return Err(ggava_runtime::Throw::new(iae));
+    }
+    if s1 == s2 {
+        return Ok(if sh_op_apply(vm, op, true, true)? { Value::Ref(s1) } else { interp::call_slot(vm, e_slot, &[])? });
+    }
+    let tf = sh_op_apply(vm, op, true, false)?;
+    let ft = sh_op_apply(vm, op, false, true)?;
+    let s1e = vs_is_empty(vm, &[Value::Ref(s1)])?.as_int() != 0;
+    if s1e {
+        return Ok(if ft { Value::Ref(s2) } else { interp::call_slot(vm, e_slot, &[])? });
+    }
+    let s2e = vs_is_empty(vm, &[Value::Ref(s2)])?.as_int() != 0;
+    if s2e {
+        return Ok(if tf { Value::Ref(s1) } else { interp::call_slot(vm, e_slot, &[])? });
+    }
+    let ax = axis_v(vm, "X")?;
+    let ay = axis_v(vm, "Y")?;
+    let az = axis_v(vm, "Z")?;
+    let x1 = coords(vm, s1, ax.clone())?;
+    let x2 = coords(vm, s2, ax.clone())?;
+    // createIndexMerger is a native static slot: [null, params...] convention.
+    let m1 = interp::call_slot(vm, cim_slot, &[Value::null(), Value::Int(1), x1, x2, Value::Int(tf as i32), Value::Int(ft as i32)])?;
+    let n1 = sh_list_size(vm, m1.as_ref())? - 1;
+    let y1 = coords(vm, s1, ay.clone())?;
+    let y2 = coords(vm, s2, ay.clone())?;
+    let m2 = interp::call_slot(vm, cim_slot, &[Value::null(), Value::Int(n1), y1, y2, Value::Int(tf as i32), Value::Int(ft as i32)])?;
+    let n2 = sh_list_size(vm, m2.as_ref())? - 1;
+    let z1 = coords(vm, s1, az.clone())?;
+    let z2 = coords(vm, s2, az.clone())?;
+    let m3 = interp::call_slot(vm, cim_slot, &[Value::null(), Value::Int(n1 * n2), z1, z2, Value::Int(tf as i32), Value::Int(ft as i32)])?;
+    let ds1 = get_field_value_local(vm, s1, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;");
+    let ds2 = get_field_value_local(vm, s2, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;");
+    let ds = bsdv_join(vm, &[Value::null(), ds1, ds2, Value::Ref(m1.as_ref()), Value::Ref(m2.as_ref()), Value::Ref(m3.as_ref()), Value::Ref(op)])?;
+    let is_cube = |vm: &Vm, m: Ref| -> bool {
+        match vm.heap.get(m) {
+            Some(ggava_runtime::Obj::Instance { class, .. }) => vm.classes.get(*class).name.as_ref() == "net/minecraft/world/phys/shapes/DiscreteCubeMerger",
+            _ => false,
+        }
+    };
+    if is_cube(vm, m1.as_ref()) && is_cube(vm, m2.as_ref()) && is_cube(vm, m3.as_ref()) {
+        let inst = sh_alloc(vm, "net/minecraft/world/phys/shapes/CubeVoxelShape")?;
+        let cvs_ci = vm.resolve_class("net/minecraft/world/phys/shapes/CubeVoxelShape")
+            .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("CubeVoxelShape")))?;
+        let ctor = lookup_special(vm, cvs_ci, "<init>", "(Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;)V")
+            .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("CubeVoxelShape.<init>")))?;
+        interp::call_slot(vm, ctor, &[Value::Ref(inst), ds])?;
+        return Ok(Value::Ref(inst));
+    }
+    let gl = |vm: &mut Vm, m: Ref| -> Result<Value, Throw> {
+        interp::call_virtual_general(vm, m, "getList", "()Lit/unimi/dsi/fastutil/doubles/DoubleList;", &[Value::Ref(m)])
+    };
+    let l1 = gl(vm, m1.as_ref())?;
+    let l2 = gl(vm, m2.as_ref())?;
+    let l3 = gl(vm, m3.as_ref())?;
+    let inst = sh_alloc(vm, "net/minecraft/world/phys/shapes/ArrayVoxelShape")?;
+    avs_init(vm, &[Value::Ref(inst), ds, l1, l2, l3])?;
+    Ok(Value::Ref(inst))
+}
+
+/// CartesianList$1.size(): axes.size().
+pub(crate) fn cl1_size(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let this0 = get_field_value_local(vm, recv, "this$0", "Lcom/google/common/collect/CartesianList;");
+    let cl_ci = vm.resolve_class("com/google/common/collect/CartesianList")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("CartesianList")))?;
+    let a000 = lookup_special(vm, cl_ci, "access$000", "(Lcom/google/common/collect/CartesianList;)Lcom/google/common/collect/ImmutableList;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("access$000")))?;
+    // access$000 is now a native static slot: [null, cl] convention.
+    let axes = interp::call_slot(vm, a000, &[Value::null(), Value::Ref(this0.as_ref())])?;
+    sh_list_size(vm, axes.as_ref()).map(|n| Value::Int(n))
+}
+
+/// StateHolder.setValueInternal(prop, idx, value): neighbors[idx][getInternalIndex].
+pub(crate) fn shh_set_value_internal(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let prop = args[1].as_ref();
+    let idx = args[2].as_int();
+    let value = args[3].as_ref();
+    let i = interp::call_virtual_general(vm, prop, "getInternalIndex", "(Ljava/lang/Comparable;)I", &[Value::Ref(prop), Value::Ref(value)])?.as_int();
+    if i < 0 {
+        let ps = interp::call_virtual_general(vm, prop, "toString", "()Ljava/lang/String;", &[Value::Ref(prop)])?;
+        let vs = interp::call_virtual_general(vm, value, "toString", "()Ljava/lang/String;", &[Value::Ref(value)])?;
+        let owner = get_field_value_local(vm, recv, "owner", "Ljava/lang/Object;");
+        let os = interp::call_virtual_general(vm, owner.as_ref(), "toString", "()Ljava/lang/String;", &[owner])?;
+        return Err(throw_new(vm, "java/lang/IllegalArgumentException",
+            Some(&format!("Cannot set property {} to {} on {}, it is not an allowed value",
+                vm.str_to_string(ps.as_ref()), vm.str_to_string(vs.as_ref()), vm.str_to_string(os.as_ref())))));
+    }
+    let neighbors = get_field_value_local(vm, recv, "neighbors", "[[Ljava/lang/Object;");
+    let row: Value = match vm.heap.get(neighbors.as_ref()) {
+        Some(ggava_runtime::Obj::RefArray { elems, .. }) if (idx as usize) < elems.len() => Value::Ref(elems[idx as usize]),
+        _ => return Err(throw_new(vm, "java/lang/ArrayIndexOutOfBoundsException", Some("neighbors"))),
+    };
+    match vm.heap.get(row.as_ref()) {
+        Some(ggava_runtime::Obj::RefArray { elems, .. }) if (i as usize) < elems.len() => Ok(Value::Ref(elems[i as usize])),
+        _ => Err(throw_new(vm, "java/lang/ArrayIndexOutOfBoundsException", Some("neighbors[i]"))),
+    }
+}
+
+/// VoxelShape.lambda$forAllBoxes$0: shapes[0] = ju(shapes[0], box(...), OR).
+pub(crate) fn vsl_for_all_boxes_0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // static lambda dispatch: [null, consumer, l1, l2, l3, i1..i6]
+    let (l1, l2, l3) = (args[2].as_ref(), args[3].as_ref(), args[4].as_ref());
+    let gd = |vm: &mut Vm, l: Ref, i: Value| -> Result<f64, Throw> {
+        Ok(interp::call_virtual_general(vm, l, "getDouble", "(I)D", &[Value::Ref(l), i])?.as_double())
+    };
+    let (d1, d2, d3) = (gd(vm, l1, args[5])?, gd(vm, l2, args[6])?, gd(vm, l3, args[7])?);
+    let (d4, d5, d6) = (gd(vm, l1, args[8])?, gd(vm, l2, args[9])?, gd(vm, l3, args[10])?);
+    let consumer = args[1].as_ref();
+    let shapes_ci = vm.resolve_class("net/minecraft/world/phys/shapes/Shapes")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Shapes")))?;
+    vm.ensure_init(shapes_ci)?;
+    let box_slot = lookup_special(vm, shapes_ci, "box", "(DDDDDD)Lnet/minecraft/world/phys/shapes/VoxelShape;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("box")))?;
+    let bx = interp::call_slot(vm, box_slot, &[Value::null(), Value::Double(d1), Value::Double(d2), Value::Double(d3), Value::Double(d4), Value::Double(d5), Value::Double(d6)])?;
+    let or_op = static_get_named(vm, "net/minecraft/world/phys/shapes/BooleanOp", "OR", "Lnet/minecraft/world/phys/shapes/BooleanOp;")?;
+    // The bytecode forwards the 6 doubles to consumer.consume(d1..d6).
+    interp::call_virtual_general(vm, consumer, "consume", "(DDDDDD)V", &[Value::Ref(consumer), Value::Double(d1), Value::Double(d2), Value::Double(d3), Value::Double(d4), Value::Double(d5), Value::Double(d6)])?;
+    Ok(Value::null())
+}
+
+/// VoxelShape.lambda$optimize$0: shapes[0] = ju(shapes[0], box(d1..d6), OR).
+pub(crate) fn vsl_optimize_0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // static lambda dispatch: [null, arr, d1..d6]
+    let arr = args[1].as_ref();
+    let (d1, d2, d3, d4, d5, d6) = (args[2].as_double(), args[3].as_double(), args[4].as_double(), args[5].as_double(), args[6].as_double(), args[7].as_double());
+    let shapes_ci = vm.resolve_class("net/minecraft/world/phys/shapes/Shapes")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Shapes")))?;
+    vm.ensure_init(shapes_ci)?;
+    let box_slot = lookup_special(vm, shapes_ci, "box", "(DDDDDD)Lnet/minecraft/world/phys/shapes/VoxelShape;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("box")))?;
+    let bx = interp::call_slot(vm, box_slot, &[Value::null(), Value::Double(d1), Value::Double(d2), Value::Double(d3), Value::Double(d4), Value::Double(d5), Value::Double(d6)])?;
+    let or_op = static_get_named(vm, "net/minecraft/world/phys/shapes/BooleanOp", "OR", "Lnet/minecraft/world/phys/shapes/BooleanOp;")?;
+    let cur: Value = match vm.heap.get(arr) {
+        Some(Obj::RefArray { elems, .. }) if !elems.is_empty() => Value::Ref(elems[0]),
+        _ => Value::null(),
+    };
+    let joined = sh_join_unoptimized(vm, &[Value::null(), cur, Value::Ref(bx.as_ref()), or_op])?;
+    if let Some(Obj::RefArray { elems, .. }) = vm.heap.get_mut(arr) {
+        if !elems.is_empty() { elems[0] = joined.as_ref(); }
+    }
+    Ok(Value::null())
+}
+
+/// CartesianList.access$000: return this.axes.
+pub(crate) fn cl_access_000(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // static accessor dispatch: [null, cl]
+    Ok(get_field_value_local(vm, args[1].as_ref(), "axes", "Lcom/google/common/collect/ImmutableList;"))
+}
+
+/// EnumMap.isValidKey: null check + getClass==keyType || getClass().getSuperclass()==keyType.
+pub(crate) fn enummap_is_valid_key(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let key = args[1].as_ref();
+    if key == ggava_runtime::NULL {
+        return Ok(Value::Int(0));
+    }
+    let kclass = interp::call_virtual_general(vm, key, "getClass", "()Ljava/lang/Class;", &[Value::Ref(key)])?.as_ref();
+    let key_type = get_field_value_local(vm, args[0].as_ref(), "keyType", "Ljava/lang/Class;");
+    if kclass == key_type.as_ref() {
+        return Ok(Value::Int(1));
+    }
+    let sup = interp::call_virtual_general(vm, kclass, "getSuperclass", "()Ljava/lang/Class;", &[Value::Ref(kclass)])?.as_ref();
+    Ok(Value::Int((sup == key_type.as_ref()) as i32))
+}
+
+/// EnumMap.get(key): isValidKey ? unmaskNull(vals[ordinal]) : null.
+pub(crate) fn enummap_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let key = args[1].as_ref();
+    if enummap_is_valid_key(vm, &[Value::Ref(recv), Value::Ref(key)])?.as_int() == 0 {
+        return Ok(Value::null());
+    }
+    let ord = interp::call_virtual_general(vm, key, "ordinal", "()I", &[Value::Ref(key)])?.as_int();
+    let vals = get_field_value_local(vm, recv, "vals", "[Ljava/lang/Object;");
+    let v: Value = match vm.heap.get(vals.as_ref()) {
+        Some(Obj::RefArray { elems, .. }) if (ord as usize) < elems.len() => Value::Ref(elems[ord as usize]),
+        _ => return Err(throw_new(vm, "java/lang/ArrayIndexOutOfBoundsException", Some("vals"))),
+    };
+    enummap_unmask_null(vm, &[Value::Ref(recv), v])
+}
+
+/// EnumMap.unmaskNull(v): v == NULL ? null : v.
+pub(crate) fn enummap_unmask_null(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let null_key = static_get_named(vm, "java/util/EnumMap", "NULL", "Ljava/lang/Object;")?;
+    if args[1].as_ref() == null_key.as_ref() {
+        return Ok(Value::null());
+    }
+    Ok(args[1])
+}
+
+/// Hashing.smear(int): (int)(461845907L * rotateLeft((int)(h * -862048943L), 15)).
+pub(crate) fn hashing_smear(_vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let h = args[1].as_int();
+    let rotated = (h as i64).wrapping_mul(-862048943) as i32;
+    let r = rotated.rotate_left(15);
+    Ok(Value::Int((461845907i64 * r as i64) as i32))
+}
+
+/// HashCommon.mix(int): h *= -1640531527; h ^= h >>> 16.
+pub(crate) fn hc_mix(_vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let h = args[1].as_int().wrapping_mul(-1640531527);
+    Ok(Value::Int(h ^ (h as u32 >> 16) as i32))
+}
+
+/// RegularImmutableList.size(): array.length.
+pub(crate) fn ril_size(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let arr = get_field_value_local(vm, args[0].as_ref(), "array", "[Ljava/lang/Object;");
+    let n = match vm.heap.get(arr.as_ref()) {
+        Some(Obj::RefArray { elems, .. }) => elems.len() as i32,
+        _ => 0,
+    };
+    Ok(Value::Int(n))
+}
+
+/// Preconditions.checkElementIndex(index, size): delegate the error path to
+/// the interpreted (IILjava/lang/String;) overload with desc "index".
+pub(crate) fn precond_check_element_index(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let (i, sz) = (args[1].as_int(), args[2].as_int());
+    if i >= 0 && i < sz {
+        return Ok(Value::Int(i));
+    }
+    let pre_ci = vm.resolve_class("com/google/common/base/Preconditions")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Preconditions")))?;
+    let slot = lookup_special(vm, pre_ci, "checkElementIndex", "(IILjava/lang/String;)I")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("checkElementIndex")))?;
+    let msg = vm.jstring_utf8("index");
+    interp::call_slot(vm, slot, &[Value::Int(i), Value::Int(sz), Value::Ref(msg)])
+}
+
+/// StateHolder.setValue(prop, value): valueIndex row lookup + exact IAE recipe.
+pub(crate) fn shh_set_value(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let prop = args[1].as_ref();
+    let value = args[2].as_ref();
+    let i = sh_value_index(vm, &[Value::Ref(recv), Value::Ref(prop)])?.as_int();
+    if i == -1 {
+        let ps = interp::call_virtual_general(vm, prop, "toString", "()Ljava/lang/String;", &[Value::Ref(prop)])?;
+        let owner = get_field_value_local(vm, recv, "owner", "Ljava/lang/Object;");
+        let os = interp::call_virtual_general(vm, owner.as_ref(), "toString", "()Ljava/lang/String;", &[owner])?;
+        return Err(throw_new(vm, "java/lang/IllegalArgumentException",
+            Some(&format!("Cannot set property {} as it does not exist in {}", vm.str_to_string(ps.as_ref()), vm.str_to_string(os.as_ref())))));
+    }
+    let vi = interp::call_virtual_general(vm, value, "getInternalIndex", "(Ljava/lang/Comparable;)I", &[Value::Ref(value), Value::Ref(value)])?.as_int();
+    let neighbors = get_field_value_local(vm, recv, "neighbors", "[[Ljava/lang/Object;");
+    let row: Value = match vm.heap.get(neighbors.as_ref()) {
+        Some(Obj::RefArray { elems, .. }) if (i as usize) < elems.len() => Value::Ref(elems[i as usize]),
+        _ => return Err(throw_new(vm, "java/lang/ArrayIndexOutOfBoundsException", Some("neighbors"))),
+    };
+    match vm.heap.get(row.as_ref()) {
+        Some(Obj::RefArray { elems, .. }) if (vi as usize) < elems.len() => Ok(Value::Ref(elems[vi as usize])),
+        _ => Err(throw_new(vm, "java/lang/ArrayIndexOutOfBoundsException", Some("neighbors[vi]"))),
+    }
+}
+
+// ---------- JCA MessageDigest bypass ----------
+// getInstance() normally enumerates providers; the SUN provider's static init
+// trips on the engine's BigInteger (CurveDB). Nativize the digest layer:
+// no provider lookup, hashers stored Rust-side keyed by instance ref.
+
+fn digesters() -> &'static std::sync::Mutex<std::collections::HashMap<u64, Digester>> {
+    static M: OnceLock<std::sync::Mutex<std::collections::HashMap<u64, Digester>>> = OnceLock::new();
+    M.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+enum Digester {
+    Md5(md5::Md5),
+    Sha1(sha1::Sha1),
+    Sha256(sha256::Sha256),
+}
+
+impl Digester {
+    fn update(&mut self, data: &[u8]) {
+        match self {
+            Digester::Md5(h) => h.update(data),
+            Digester::Sha1(h) => h.update(data),
+            Digester::Sha256(h) => h.update(data),
+        }
+    }
+    fn finalize(&self) -> Vec<u8> {
+        match self {
+            Digester::Md5(h) => h.finalize().to_vec(),
+            Digester::Sha1(h) => h.finalize().to_vec(),
+            Digester::Sha256(h) => h.finalize().to_vec(),
+        }
+    }
+}
+
+// Minimal MD5 (RFC 1321).
+mod md5 {
+    pub struct Md5 { pub buf: Vec<u8>, }
+    impl Md5 {
+        pub fn new() -> Self { Md5 { buf: Vec::new() } }
+        pub fn update(&mut self, d: &[u8]) { self.buf.extend_from_slice(d); }
+        pub fn finalize(&self) -> [u8; 16] {
+            let msg = &self.buf;
+            let orig = (msg.len() as u64).wrapping_mul(8);
+            let mut m = msg.to_vec();
+            m.push(0x80);
+            while m.len() % 64 != 56 { m.push(0); }
+            m.extend_from_slice(&orig.to_le_bytes());
+            let (mut a0, mut b0, mut c0, mut d0) = (0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32);
+            for chunk in m.chunks_exact(64) {
+                let mut mm = [0u32; 16];
+                for (i, w) in mm.iter_mut().enumerate() {
+                    *w = u32::from_le_bytes([chunk[i*4], chunk[i*4+1], chunk[i*4+2], chunk[i*4+3]]);
+                }
+                let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
+                for i in 0..64 {
+                    let (f, g) = match i / 16 {
+                        0 => ((b & c) | (!b & d), i),
+                        1 => ((d & b) | (!d & c), (5*i + 1) % 16),
+                        2 => (b ^ c ^ d, (3*i + 5) % 16),
+                        _ => (c ^ (b | !d), (7*i) % 16),
+                    };
+                    let tmp = d; d = c; c = b;
+                    let s: [u32; 4] = [7, 12, 17, 22];
+                    let s2: [u32; 4] = [5, 9, 14, 20];
+                    let s3: [u32; 4] = [4, 11, 16, 23];
+                    let s4: [u32; 4] = [6, 10, 15, 21];
+                    let sh = [s, s2, s3, s4][i / 16][i % 4];
+                    b = b.wrapping_add(a.wrapping_add(f).wrapping_add(mm[g]).wrapping_add(K[i]).rotate_left(sh));
+                    a = tmp;
+                }
+                a0 = a0.wrapping_add(a); b0 = b0.wrapping_add(b); c0 = c0.wrapping_add(c); d0 = d0.wrapping_add(d);
+            }
+            let mut out = [0u8; 16];
+            out[0..4].copy_from_slice(&a0.to_le_bytes());
+            out[4..8].copy_from_slice(&b0.to_le_bytes());
+            out[8..12].copy_from_slice(&c0.to_le_bytes());
+            out[12..16].copy_from_slice(&d0.to_le_bytes());
+            out
+        }
+    }
+    const K: [u32; 64] = [
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+    ];
+}
+
+mod sha1 {
+    pub struct Sha1 { pub buf: Vec<u8>, }
+    impl Sha1 {
+        pub fn new() -> Self { Sha1 { buf: Vec::new() } }
+        pub fn update(&mut self, d: &[u8]) { self.buf.extend_from_slice(d); }
+        pub fn finalize(&self) -> [u8; 20] {
+            let msg = &self.buf;
+            let orig = (msg.len() as u64).wrapping_mul(8);
+            let mut m = msg.to_vec();
+            m.push(0x80);
+            while m.len() % 64 != 56 { m.push(0); }
+            m.extend_from_slice(&orig.to_be_bytes());
+            let mut h: [u32; 5] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
+            for chunk in m.chunks_exact(64) {
+                let mut w = [0u32; 80];
+                for i in 0..16 {
+                    w[i] = u32::from_be_bytes([chunk[i*4], chunk[i*4+1], chunk[i*4+2], chunk[i*4+3]]);
+                }
+                for i in 16..80 { w[i] = (w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16]).rotate_left(1); }
+                let (mut a, mut b, mut c, mut d, mut e) = (h[0], h[1], h[2], h[3], h[4]);
+                for i in 0..80 {
+                    let (f, k) = match i / 20 {
+                        0 => ((b & c) | (!b & d), 0x5a827999u32),
+                        1 => (b ^ c ^ d, 0x6ed9eba1),
+                        2 => ((b & c) | (b & d) | (c & d), 0x8f1bbcdc),
+                        _ => (b ^ c ^ d, 0xca62c1d6),
+                    };
+                    let tmp = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(w[i]);
+                    e = d; d = c; c = b.rotate_left(30); b = a; a = tmp;
+                }
+                h[0] = h[0].wrapping_add(a); h[1] = h[1].wrapping_add(b); h[2] = h[2].wrapping_add(c); h[3] = h[3].wrapping_add(d); h[4] = h[4].wrapping_add(e);
+            }
+            let mut out = [0u8; 20];
+            for (i, x) in h.iter().enumerate() { out[i*4..i*4+4].copy_from_slice(&x.to_be_bytes()); }
+            out
+        }
+    }
+}
+
+mod sha256 {
+    pub struct Sha256 { pub buf: Vec<u8>, }
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    impl Sha256 {
+        pub fn new() -> Self { Sha256 { buf: Vec::new() } }
+        pub fn update(&mut self, d: &[u8]) { self.buf.extend_from_slice(d); }
+        pub fn finalize(&self) -> [u8; 32] {
+            let msg = &self.buf;
+            let orig = (msg.len() as u64).wrapping_mul(8);
+            let mut m = msg.to_vec();
+            m.push(0x80);
+            while m.len() % 64 != 56 { m.push(0); }
+            m.extend_from_slice(&orig.to_be_bytes());
+            let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+            for chunk in m.chunks_exact(64) {
+                let mut w = [0u32; 64];
+                for i in 0..16 {
+                    w[i] = u32::from_be_bytes([chunk[i*4], chunk[i*4+1], chunk[i*4+2], chunk[i*4+3]]);
+                }
+                for i in 16..64 {
+                    let s0 = w[i-15].rotate_right(7) ^ w[i-15].rotate_right(18) ^ (w[i-15] >> 3);
+                    let s1 = w[i-2].rotate_right(17) ^ w[i-2].rotate_right(19) ^ (w[i-2] >> 10);
+                    w[i] = w[i-16].wrapping_add(s0).wrapping_add(w[i-7]).wrapping_add(s1);
+                }
+                let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+                    (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+                for i in 0..64 {
+                    let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+                    let ch = (e & f) ^ (!e & g);
+                    let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+                    let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+                    let maj = (a & b) ^ (a & c) ^ (b & c);
+                    let t2 = s0.wrapping_add(maj);
+                    hh = g; g = f; f = e; e = d.wrapping_add(t1);
+                    d = c; c = b; b = a; a = t1.wrapping_add(t2);
+                }
+                h[0] = h[0].wrapping_add(a); h[1] = h[1].wrapping_add(b); h[2] = h[2].wrapping_add(c); h[3] = h[3].wrapping_add(d);
+                h[4] = h[4].wrapping_add(e); h[5] = h[5].wrapping_add(f); h[6] = h[6].wrapping_add(g); h[7] = h[7].wrapping_add(hh);
+            }
+            let mut out = [0u8; 32];
+            for (i, x) in h.iter().enumerate() { out[i*4..i*4+4].copy_from_slice(&x.to_be_bytes()); }
+            out
+        }
+    }
+}
+
+fn md_new(vm: &mut Vm, algo: &str) -> Result<Value, Throw> {
+    let d = match algo {
+        "MD5" => Digester::Md5(md5::Md5::new()),
+        "SHA-1" | "SHA1" => Digester::Sha1(sha1::Sha1::new()),
+        "SHA-256" | "SHA256" => Digester::Sha256(sha256::Sha256::new()),
+        _ => return Err(throw_new(vm, "java/security/NoSuchAlgorithmException", Some(algo))),
+    };
+    let md_ci = vm.resolve_class("java/security/MessageDigest")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("MessageDigest")))?;
+    vm.ensure_init(md_ci)?;
+    let inst = sh_alloc(vm, "java/security/MessageDigest")?;
+    let ctor = lookup_special(vm, md_ci, "<init>", "(Ljava/lang/String;)V")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("MessageDigest.<init>")))?;
+    let name = vm.jstring_utf8(algo);
+    interp::call_slot(vm, ctor, &[Value::Ref(inst), Value::Ref(name)])?;
+    digesters().lock().unwrap().insert(inst as u64, d);
+    Ok(Value::Ref(inst))
+}
+
+/// MessageDigest.getInstance(String): no provider enumeration.
+pub(crate) fn md_get_instance(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let algo = vm.str_to_string(args[1].as_ref());
+    md_new(vm, &algo)
+}
+
+/// MessageDigest.getInstance(String, String): provider arg ignored.
+pub(crate) fn md_get_instance2(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let algo = vm.str_to_string(args[1].as_ref());
+    md_new(vm, &algo)
+}
+
+/// MessageDigest.update(byte[]): accumulate.
+pub(crate) fn md_update(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let data: Vec<u8> = match vm.heap.get(args[1].as_ref()) {
+        Some(Obj::ByteArray(v)) => v.iter().map(|b| *b as u8).collect(),
+        _ => Vec::new(),
+    };
+    let mut g = digesters().lock().unwrap();
+    if let Some(d) = g.get_mut(&(args[0].as_ref() as u64)) { d.update(&data); }
+    Ok(Value::null())
+}
+
+/// MessageDigest.digest(): finalize + reset.
+pub(crate) fn md_digest(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let out;
+    let mut g = digesters().lock().unwrap();
+    match g.get_mut(&(args[0].as_ref() as u64)) {
+        Some(d) => { out = d.finalize(); *d = match d { Digester::Md5(_) => Digester::Md5(md5::Md5::new()), Digester::Sha1(_) => Digester::Sha1(sha1::Sha1::new()), Digester::Sha256(_) => Digester::Sha256(sha256::Sha256::new()) }; }
+        None => out = Vec::new(),
+    }
+    drop(g);
+    Ok(Value::Ref(vm.alloc(Obj::ByteArray(out.iter().map(|b| *b as i8).collect()))))
+}
+
+/// MessageDigest.digest(byte[]): one-shot.
+pub(crate) fn md_digest2(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let data: Vec<u8> = match vm.heap.get(args[1].as_ref()) {
+        Some(Obj::ByteArray(v)) => v.iter().map(|b| *b as u8).collect(),
+        _ => Vec::new(),
+    };
+    let out;
+    let mut g = digesters().lock().unwrap();
+    match g.get_mut(&(args[0].as_ref() as u64)) {
+        Some(d) => { d.update(&data); out = d.finalize(); *d = match d { Digester::Md5(_) => Digester::Md5(md5::Md5::new()), Digester::Sha1(_) => Digester::Sha1(sha1::Sha1::new()), Digester::Sha256(_) => Digester::Sha256(sha256::Sha256::new()) }; }
+        None => out = Vec::new(),
+    }
+    drop(g);
+    Ok(Value::Ref(vm.alloc(Obj::ByteArray(out.iter().map(|b| *b as i8).collect()))))
+}
+
+/// MessageDigest.reset().
+pub(crate) fn md_reset(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let mut g = digesters().lock().unwrap();
+    if let Some(d) = g.get_mut(&(args[0].as_ref() as u64)) {
+        *d = match d { Digester::Md5(_) => Digester::Md5(md5::Md5::new()), Digester::Sha1(_) => Digester::Sha1(sha1::Sha1::new()), Digester::Sha256(_) => Digester::Sha256(sha256::Sha256::new()) };
+    }
+    Ok(Value::null())
+}
+
+/// MessageDigest.getDigestLength().
+pub(crate) fn md_digest_length(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let g = digesters().lock().unwrap();
+    let n = match g.get(&(args[0].as_ref() as u64)) {
+        Some(Digester::Md5(_)) => 16,
+        Some(Digester::Sha1(_)) => 20,
+        Some(Digester::Sha256(_)) => 32,
+        None => 0,
+    };
+    Ok(Value::Int(n))
 }
 
 /// BitSet.isEmpty(): wordsInUse == 0.
@@ -6935,17 +7681,44 @@ pub(crate) fn file_streams() -> &'static std::sync::Mutex<std::collections::Hash
 /// FileInputStream.open0: slurp the whole file (boot ladder only).
 pub(crate) fn fis_open0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let path = if args[1].as_ref() != NULL { vm.str_to_string(args[1].as_ref()) } else { String::new() };
-    let bytes = match std::fs::read(&path) {
-        Ok(b) => b,
-        Err(e) => {
-            return Err(throw_new(
-                vm,
-                "java/io/FileNotFoundException",
-                Some(&format!("{path} ({e})")),
-            ));
+    let __dbg = std::env::var("GGAVA_FIS_DBG").ok().as_deref() == Some("1");
+    if __dbg { eprintln!("[fis] open0 {} enter", path); }
+    // Character devices like /dev/random never EOF - a full slurp spins
+    // forever. Cap /dev/* reads at 64KiB (the callers read tiny amounts).
+    let bytes = if path.starts_with("/dev/") {
+        use std::io::Read;
+        match std::fs::File::open(&path) {
+            Ok(mut f) => {
+                let mut buf = vec![0u8; 65536];
+                let mut n = 0usize;
+                loop {
+                    match f.read(&mut buf[n..]) {
+                        Ok(0) => break,
+                        Ok(k) => {
+                            n += k;
+                            if n == buf.len() { break; }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                buf.truncate(n);
+                buf
+            }
+            Err(e) => {
+                return Err(throw_new(vm, "java/io/FileNotFoundException", Some(&format!("{path} ({e})"))));
+            }
+        }
+    } else {
+        match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                return Err(throw_new(vm, "java/io/FileNotFoundException", Some(&format!("{path} ({e})"))));
+            }
         }
     };
+    if __dbg { eprintln!("[fis] open0 {} read {} bytes", path, bytes.len()); }
     file_streams().lock().unwrap().insert(args[0].as_ref() as u64, (bytes, 0));
+    if __dbg { eprintln!("[fis] open0 {} exit", path); }
     Ok(Value::null())
 }
 
