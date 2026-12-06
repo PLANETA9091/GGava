@@ -1397,3 +1397,42 @@ JCA before it).
 - Next: shape orchestration (ju/create/box/optimize-lambda/getFaceShape =
   ~113/396 of the remaining tail), StateCollection::computeStatesForPivot,
   RegularImmutableMap::get, gson JsonReader.
+
+### Session 39 — three boot walls broken; boot advances into the bootstrap phase
+
+- THE /dev/random WALL (hidden since the first 235s boots): fis_open0 slurps
+  files to EOF; /dev/random never EOFs - the boot spun at 100% CPU with zero
+  dispatch inside the file-open native. Fix: cap /dev/* reads at 64KiB.
+- THE JCA WALL: RandomSupport.randomSeed -> Hashing.md5 -> MessageDigest.
+  getInstance enumerated the SUN provider; its CurveDB <clinit> threw
+  "first coefficient is too large" on the engine's BigInteger. Fix: native
+  MessageDigest layer (MD5/SHA-1/SHA-256 implemented in Rust, hashers stored
+  Rust-side keyed by instance ref; getInstance bypasses provider lookup).
+- THE SCOPEDVALUE WALL: SolidDebugger's ScopedValue.where(STATUS).run() spun
+  forever inside ScopedValue$Snapshot.find (interpreted, from jdk25-base).
+  Fix: the SolidDebugger shim rebuilt on a plain static field (source saved
+  in scripts/shim/); Reason enum constants preserved exactly.
+- TOOLING: instruction-level GGAVA_SPIN_DBG sampler in run_until prints the
+  top frame every 2s during no-dispatch stalls (the dispatch profiler is
+  blind to them). It located both the /dev/random and ScopedValue stalls.
+- Batch 4 (8 natives): Shapes.box/create (findBits + 2-point AVS + general
+  withFilledBounds paths - the negative-bit branch goes to the SAME AVS
+  block, not empty), VoxelShape.isEmpty/getFaceShape (memoized faces),
+  Shapes.joinUnoptimized (full orchestration), ArrayVoxelShape.<init>
+  (validation), CartesianList$1 size/get.
+- Batch 5 (10 natives): the forAllBoxes/optimize lambdas, CartesianList
+  access$000, EnumMap get/isValidKey/unmaskNull, Hashing.smear,
+  HashCommon.mix, RegularImmutableList.size, Preconditions.checkElementIndex,
+  StateHolder setValue/setValueInternal/getValue/getNullableValue.
+- Call-convention trap: every slot that BECOMES native needs the [null,
+  params...] placeholder at hand-written call_slot sites (findBits,
+  createIndexMerger, access$000, checkElementIndex all bit this session).
+- Measurements: boot57 1.845B (-80.1% vs boot53), boot58e/59 1.510B (-83.7%).
+  The boot now runs through the properties parse, JCA, and the Blocks clinit
+  into the post-clinit bootstrap (registry/state-id phase) - the current
+  frontier is a slow (not hung) interpreted slog there, with
+  Reference2IntOpenHashMap::put / IdMapper / Enum::ordinal / initCache frames
+  visible in the spin sampler. Next session: profile that phase, then the
+  datafixer/registry hot paths.
+- Suites: 18/18 + 19/19; ShapeTest (48 rows), ImTest, OpTruth, IsFull, Dal,
+  Merger, Ju, Bsdv, Odd, State probes all byte-exact vs Temurin.
