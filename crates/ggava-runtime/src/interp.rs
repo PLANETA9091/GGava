@@ -29,35 +29,71 @@ fn ovr_dbg() -> bool { *OVR_DBG_F.get_or_init(|| std::env::var("GGAVA_OVR").ok()
 fn trace_dbg() -> bool { *TRACE_F.get_or_init(|| std::env::var("GGAVA_TRACE").ok().as_deref() == Some("1")) }
 static PROF_ON_F: InsOnceLock<bool> = InsOnceLock::new();
 fn prof_on() -> bool { *PROF_ON_F.get_or_init(|| std::env::var("GGAVA_PROF").ok().as_deref() == Some("1")) }
+// GGAVA_PROF_TIME=1: wall-time sampling (10ms gate, ~2s windows). Count-based
+// windows go blind in phases where the instruction rate collapses (a single
+// 32M-instruction window can take minutes); wall-time weighting finds them.
+static PROF_TIME_F: InsOnceLock<bool> = InsOnceLock::new();
+fn prof_time() -> bool { *PROF_TIME_F.get_or_init(|| std::env::var("GGAVA_PROF_TIME").ok().as_deref() == Some("1")) }
 
 static PROF_N: InsAtomicU64 = InsAtomicU64::new(0);
 static PROF_HIST: InsOnceLock<InsMutex<InsHashMap<String, u64>>> = InsOnceLock::new();
+static PROF_LAST_T: InsOnceLock<InsMutex<Option<std::time::Instant>>> = InsOnceLock::new();
+static PROF_TN: InsAtomicU64 = InsAtomicU64::new(0);
+
+fn prof_record(vm: &crate::Vm) {
+    if let Some(f) = vm.frames.last() {
+        // 14-deep caller chain: "top <- caller1 <- ..." — the top frame
+        // alone cannot say who is driving a hot method.
+        let fl = vm.frames.len();
+        let mut parts: Vec<String> = Vec::with_capacity(14);
+        for i in 0..14.min(fl) {
+            let fr = &vm.frames[fl - 1 - i];
+            parts.push(format!("{}::{}", vm.classes.get(fr.slot.class_idx).name, vm.name_int(fr.slot.name_id)));
+        }
+        let key = parts.join(" <- ");
+        let h = PROF_HIST.get_or_init(|| InsMutex::new(InsHashMap::new()));
+        if let Ok(mut m) = h.lock() {
+            *m.entry(key).or_insert(0) += 1;
+        }
+    }
+}
+
+fn prof_window(n: u64) {
+    let h = PROF_HIST.get_or_init(|| InsMutex::new(InsHashMap::new()));
+    if let Ok(mut m) = h.lock() {
+        let mut v: Vec<(&String, u64)> = m.iter().map(|(k, c)| (k, *c)).collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1));
+        eprintln!("=== GGAVA PROF n={} ===", n);
+        for (k, c) in v.iter().take(20) {
+            eprintln!("  {:>12}  {}", c, k);
+        }
+    }
+}
 
 fn prof_sample(vm: &crate::Vm) {
     let n = PROF_N.fetch_add(1, InsOrdering::Relaxed);
-    if n.trailing_zeros() >= 21 {
-        if let Some(f) = vm.frames.last() {
-            // 3-deep caller chain: "top <- caller1 <- caller2" — the top
-            // frame alone cannot say who is driving a hot method.
-            let fl = vm.frames.len();
-            let mut parts: Vec<String> = Vec::with_capacity(14);
-            for i in 0..14.min(fl) {
-                let fr = &vm.frames[fl - 1 - i];
-                parts.push(format!("{}::{}", vm.classes.get(fr.slot.class_idx).name, vm.name_int(fr.slot.name_id)));
-            }
-            let key = parts.join(" <- ");
-            let h = PROF_HIST.get_or_init(|| InsMutex::new(InsHashMap::new()));
-            if let Ok(mut m) = h.lock() {
-                *m.entry(key).or_insert(0) += 1;
-                if n.trailing_zeros() >= 25 {
-                    let mut v: Vec<(&String, u64)> = m.iter().map(|(k, c)| (k, *c)).collect();
-                    v.sort_by(|a, b| b.1.cmp(&a.1));
-                    eprintln!("=== GGAVA PROF n={} ===", n);
-                    for (k, c) in v.iter().take(15) {
-                        eprintln!("  {:>12}  {}", c, k);
-                    }
+    if prof_time() {
+        // Clock check every ~16K instructions; sample every >=10ms.
+        if n & 0x3FFF == 0 {
+            let now = std::time::Instant::now();
+            let mut g = PROF_LAST_T.get_or_init(|| InsMutex::new(None)).lock().unwrap();
+            let due = match *g { None => true, Some(t) => now.duration_since(t).as_millis() >= 10 };
+            if due {
+                *g = Some(now);
+                drop(g);
+                prof_record(vm);
+                let s = PROF_TN.fetch_add(1, InsOrdering::Relaxed);
+                if s % 200 == 199 {
+                    prof_window(s + 1);
                 }
             }
+        }
+        return;
+    }
+    if n.trailing_zeros() >= 21 {
+        prof_record(vm);
+        if n.trailing_zeros() >= 25 {
+            prof_window(n + 1);
         }
     }
 }
@@ -504,7 +540,7 @@ pub fn run_until(vm: &mut Vm, base: usize) -> Result<Value, Throw> {
             }
             let insn: Insn = quick.insns[pc];
             cur_bc_pc = insn.bc_pc;
-            if prof_on() { prof_sample(vm); }
+            if prof_on() || prof_time() { prof_sample(vm); }
             if trace {
                 let f = vm.frames.last().unwrap();
                 let cn = vm.classes.get(f.slot.class_idx).name.to_string();

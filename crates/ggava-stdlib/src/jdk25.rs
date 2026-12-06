@@ -1015,10 +1015,56 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     add(&mut t, "net/minecraft/world/level/block/state/StateHolder", &[
         ("valueIndex", "(Lnet/minecraft/world/level/block/state/properties/Property;)I", sh_value_index),
         ("getNullableValue", "(Lnet/minecraft/world/level/block/state/properties/Property;)Ljava/lang/Comparable;", sh_get_nullable_value),
-        // BISECT: getValue/setValueInternal/setValue natives disabled
+        ("getValue", "(Lnet/minecraft/world/level/block/state/properties/Property;)Ljava/lang/Comparable;", sh_get_value),
+        ("setValueInternal", "(Lnet/minecraft/world/level/block/state/properties/Property;ILjava/lang/Comparable;)Ljava/lang/Object;", shh_set_value_internal),
+        ("setValue", "(Lnet/minecraft/world/level/block/state/properties/Property;Ljava/lang/Comparable;)Lnet/minecraft/world/level/block/state/StateHolder;", shh_set_value),
     ]);
     add(&mut t, "java/util/BitSet", &[
         ("isEmpty", "()Z", bitset_is_empty),
+    ]);
+    add(&mut t, "net/minecraft/world/phys/shapes/CollisionContext", &[
+        ("empty", "()Lnet/minecraft/world/phys/shapes/CollisionContext;", cc_empty),
+    ]);
+    add(&mut t, "net/minecraft/world/level/block/state/properties/Property", &[
+        ("getValueClass", "()Ljava/lang/Class;", prop_get_value_class),
+    ]);
+    add(&mut t, "net/minecraft/world/level/block/state/BlockState", &[
+        ("asState", "()Lnet/minecraft/world/level/block/state/BlockState;", bs_as_state),
+    ]);
+    add(&mut t, "net/minecraft/world/phys/shapes/DiscreteVoxelShape", &[
+        ("getXSize", "()I", dv_get_x_size),
+        ("getYSize", "()I", dv_get_y_size),
+        ("getZSize", "()I", dv_get_z_size),
+    ]);
+    add(&mut t, "net/minecraft/world/phys/shapes/IndirectMerger", &[
+        ("getList", "()Lit/unimi/dsi/fastutil/doubles/DoubleList;", im_get_list),
+    ]);
+    add(&mut t, "com/google/common/collect/RegularImmutableMap", &[
+        ("get", "(Ljava/lang/Object;)Ljava/lang/Object;", rim_get),
+    ]);
+    add(&mut t, "it/unimi/dsi/fastutil/objects/Reference2IntOpenHashMap", &[
+        ("find", "(Ljava/lang/Object;)I", r2i_find),
+        ("getInt", "(Ljava/lang/Object;)I", r2i_get_int),
+    ]);
+    add(&mut t, "net/minecraft/core/IdMapper", &[
+        ("addMapping", "(Ljava/lang/Object;I)V", idm_add_mapping),
+    ]);
+    add(&mut t, "net/minecraft/world/level/block/state/BlockBehaviour", &[
+        ("getBlockSupportShape", "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/shapes/VoxelShape;", bb_get_block_support_shape),
+        ("getShape", "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;", bb_get_shape_default),
+        ("getCollisionShape", "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;", bb_get_collision_shape),
+    ]);
+    add(&mut t, "net/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase", &[
+        ("getShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;", bbsb_get_shape3),
+        ("getCollisionShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/shapes/VoxelShape;", bbsb_get_collision_shape2),
+        ("initCache", "()V", bbsb_init_cache),
+        ("calculateSolid", "()Z", bbsb_calculate_solid),
+    ]);
+    add(&mut t, "net/minecraft/world/level/block/Block", &[
+        ("isFaceFull", "(Lnet/minecraft/world/phys/shapes/VoxelShape;Lnet/minecraft/core/Direction;)Z", block_is_face_full),
+    ]);
+    add(&mut t, "net/minecraft/world/level/block/StairBlock", &[
+        ("getShape", "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;", stair_get_shape),
     ]);
     add(&mut t, "net/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase$Cache", &[
         ("<init>", "(Lnet/minecraft/world/level/block/state/BlockState;)V", cache_init),
@@ -1091,6 +1137,10 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     ]);
     add(&mut t, "java/lang/Enum", &[
         ("hashCode", "()I", enum_hashcode),
+        // Classfile enums (Direction...) dispatch here; the synthetic-enum
+        // machinery in lib.rs covers only synthesized enums.
+        ("ordinal", "()I", enum_ordinal),
+        ("name", "()Ljava/lang/String;", enum_name),
     ]);
     add(&mut t, "net/minecraft/world/phys/shapes/Shapes", &[
         // joinIsNotEmpty orchestration, natively from bytecode. The public
@@ -1105,6 +1155,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("box", "(DDDDDD)Lnet/minecraft/world/phys/shapes/VoxelShape;", shapes_box),
         ("create", "(DDDDDD)Lnet/minecraft/world/phys/shapes/VoxelShape;", shapes_create),
         ("joinUnoptimized", "(Lnet/minecraft/world/phys/shapes/VoxelShape;Lnet/minecraft/world/phys/shapes/VoxelShape;Lnet/minecraft/world/phys/shapes/BooleanOp;)Lnet/minecraft/world/phys/shapes/VoxelShape;", sh_join_unoptimized),
+        ("block", "()Lnet/minecraft/world/phys/shapes/VoxelShape;", shapes_block_fn),
         ("findBits", "(DD)I", sh_find_bits),
         ("createIndexMerger", "(ILit/unimi/dsi/fastutil/doubles/DoubleList;Lit/unimi/dsi/fastutil/doubles/DoubleList;ZZ)Lnet/minecraft/world/phys/shapes/IndexMerger;", sh_create_index_merger),
     ]);
@@ -1308,6 +1359,10 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("initializeFromArchive", "(Ljava/lang/Class;)V", thread_noop),
     ]);
     add(&mut t, "jdk/internal/access/JavaLangAccess", &[
+        // SharedThreadContainer.start delegates the platform-thread start
+        // here; our thread_start registers the runnable (worker pool stays
+        // idle-safe for the boot).
+        ("start", "(Ljava/lang/Thread;Ljdk/internal/vm/ThreadContainer;)V", jla_thread_start),
         ("defineUnnamedModule", "(Ljava/lang/ClassLoader;)Ljava/lang/Module;", jla_define_unnamed_module),
         // Native-access flag on the unnamed module: no-op, module unchanged.
         ("addEnableNativeAccess", "(Ljava/lang/Module;)Ljava/lang/Module;", thread_noop_obj),
@@ -1451,6 +1506,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("init", "()I", unixnd_init),
         ("getcwd", "()[B", unixnd_getcwd),
         ("open0", "(JII)I", unixnd_open0),
+        ("access0", "(JI)I", unixnd_access0),
         ("openat0", "(IJII)I", unixnd_open0),
         ("close0", "(I)V", unixnd_close0),
         ("read0", "(IJI)I", unixnd_read0),
@@ -2255,6 +2311,29 @@ pub(crate) fn thread_ctor(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
         }
     };
     set_inst_field(vm, this, "name", "Ljava/lang/String;", name_v);
+    // JDK 25 Thread methods read this.holder (FieldHolder); the interpreted
+    // ctor that would build it is replaced by this native, so build it here.
+    let holder = sh_alloc(vm, "java/lang/Thread$FieldHolder")?;
+    let mut group = Value::null();
+    for a in args.iter().skip(1) {
+        if let Value::Ref(r) = a {
+            if *r != ggava_runtime::NULL {
+                if let Ok(ci) = ggava_runtime::interp::runtime_class_of_ref(vm, *r) {
+                    if vm.classes.get(ci).name.as_ref() == "java/lang/ThreadGroup" {
+                        group = *a;
+                    }
+                }
+            }
+        }
+    }
+    sh_set_field(vm, holder, "group", "Ljava/lang/ThreadGroup;", group)?;
+    sh_set_field(vm, holder, "task", "Ljava/lang/Runnable;", target)?;
+    sh_set_field(vm, holder, "stackSize", "J", Value::Long(0))?;
+    sh_set_field(vm, holder, "priority", "I", Value::Int(5))?;
+    sh_set_field(vm, holder, "daemon", "Z", Value::Int(0))?;
+    sh_set_field(vm, holder, "threadStatus", "I", Value::Int(0))?;
+    sh_set_field(vm, holder, "terminatingThreadLocals", "Ljava/lang/ThreadLocal$ThreadLocalMap;", Value::null())?;
+    set_inst_field(vm, this, "holder", "Ljava/lang/Thread$FieldHolder;", Value::Ref(holder));
     // The runnable lives in our thread table (JDK 25 Thread has no target
     // field we can rely on).
     vm.thread_recs.insert(this, (target.as_ref(), false, false));
@@ -3001,6 +3080,27 @@ fn unix_open(path: &str, flags: i32) -> Result<std::fs::File, i32> {
         }
         e.raw_os_error().unwrap_or(2)
     })
+}
+
+/// UnixNativeDispatcher.access0(pathJ, modeI)I: 0=exists, 2=write, 4=read,
+/// 6=both; throws UnixException(EACCES/ENOENT) like the native on failure.
+pub(crate) fn unixnd_access0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let path = nm_path(vm, args[1].as_long());
+    let mode = args[2].as_int();
+    let md = std::fs::metadata(&path);
+    let exists = md.is_ok();
+    let writable = md.as_ref().map(|m| !m.permissions().readonly()).unwrap_or(false);
+    let ok = match mode {
+        2 | 6 => exists && writable,
+        _ => exists,
+    };
+    if ok {
+        Ok(Value::Int(0))
+    } else if !exists {
+        Err(throw_new(vm, "sun/nio/fs/UnixException", Some("2")))
+    } else {
+        Err(throw_new(vm, "sun/nio/fs/UnixException", Some("13")))
+    }
 }
 
 pub(crate) fn unixnd_open0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
@@ -3771,6 +3871,388 @@ pub(crate) fn voxelshape_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
     Ok(Value::null())
 }
 
+/// CollisionContext.empty(): the WITHOUT_FLUID_COLLISIONS singleton.
+pub(crate) fn cc_empty(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    static_get_named(vm, "net/minecraft/world/phys/shapes/EntityCollisionContext$Empty", "WITHOUT_FLUID_COLLISIONS", "Lnet/minecraft/world/phys/shapes/CollisionContext;")
+}
+
+/// Property.getValueClass(): the clazz field.
+pub(crate) fn prop_get_value_class(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(get_field_value_local(vm, args[0].as_ref(), "clazz", "Ljava/lang/Class;"))
+}
+
+/// BlockState.asState(): return this.
+pub(crate) fn bs_as_state(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Ref(args[0].as_ref()))
+}
+
+/// Shapes.block(): the BLOCK static.
+pub(crate) fn shapes_block_fn(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    static_get_named(vm, "net/minecraft/world/phys/shapes/Shapes", "BLOCK", "Lnet/minecraft/world/phys/shapes/VoxelShape;")
+}
+
+/// DiscreteVoxelShape.getXSize/getYSize/getZSize via the getSize native.
+pub(crate) fn dv_axis_size(vm: &mut Vm, args: &[Value], axis: &str) -> Result<Value, Throw> {
+    let a = static_get_named(vm, "net/minecraft/core/Direction$Axis", axis, "Lnet/minecraft/core/Direction$Axis;")?;
+    dv_get_size(vm, &[Value::Ref(args[0].as_ref()), a])
+}
+
+pub(crate) fn dv_get_x_size(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> { dv_axis_size(vm, args, "X") }
+pub(crate) fn dv_get_y_size(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> { dv_axis_size(vm, args, "Y") }
+pub(crate) fn dv_get_z_size(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> { dv_axis_size(vm, args, "Z") }
+
+/// IndirectMerger.getList(): resultLength > 1 ? wrap(result, resultLength) : EMPTY.
+pub(crate) fn im_get_list(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let rl = fvi_i(vm, this, "resultLength");
+    if rl <= 1 {
+        return static_get_named(vm, "net/minecraft/world/phys/shapes/IndirectMerger", "EMPTY", "Lit/unimi/dsi/fastutil/doubles/DoubleList;");
+    }
+    let res = get_field_value_local(vm, this, "result", "[D");
+    dal_wrap2(vm, &[Value::null(), res, Value::Int(rl)])
+}
+
+/// RegularImmutableMap.get(key): table + mask bucket walk, ref-equality keys.
+pub(crate) fn rim_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let key = args[1].as_ref();
+    let table = get_field_value_local(vm, recv, "table", "[Lcom/google/common/collect/ImmutableMapEntry;");
+    let mask = fvi_i(vm, recv, "mask");
+    if key == ggava_runtime::NULL {
+        return Ok(Value::null());
+    }
+    if table.as_ref() == ggava_runtime::NULL {
+        return Ok(Value::null());
+    }
+    let h = interp::call_virtual_general(vm, key, "hashCode", "()I", &[Value::Ref(key)])?.as_int();
+    let idx = hashing_smear(vm, &[Value::null(), Value::Int(h)])?.as_int() & mask;
+    let mut e: Value = match vm.heap.get(table.as_ref()) {
+        Some(Obj::RefArray { elems, .. }) if (idx as usize) < elems.len() => Value::Ref(elems[idx as usize]),
+        _ => Value::null(),
+    };
+    while e.as_ref() != ggava_runtime::NULL {
+        let k = interp::call_virtual_general(vm, e.as_ref(), "getKey", "()Ljava/lang/Object;", &[Value::Ref(e.as_ref())])?;
+        let eq = interp::call_virtual_general(vm, key, "equals", "(Ljava/lang/Object;)Z", &[Value::Ref(key), k])?.as_int();
+        if eq != 0 {
+            return interp::call_virtual_general(vm, e.as_ref(), "getValue", "()Ljava/lang/Object;", &[Value::Ref(e.as_ref())]);
+        }
+        e = interp::call_virtual_general(vm, e.as_ref(), "getNextInKeyBucket", "()Lcom/google/common/collect/ImmutableMapEntry;", &[Value::Ref(e.as_ref())])?;
+    }
+    Ok(Value::null())
+}
+
+/// Reference2IntOpenHashMap.find(k): identity-hash linear probe.
+pub(crate) fn r2i_find(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let k = args[1].as_ref();
+    let n = fvi_i(vm, this, "n");
+    if k == ggava_runtime::NULL {
+        let cnk = get_field_value_local(vm, this, "containsNullKey", "Z").as_int();
+        return Ok(Value::Int(if cnk != 0 { n } else { -(n + 1) }));
+    }
+    let key_arr = get_field_value_local(vm, this, "key", "[Ljava/lang/Object;");
+    let mask = fvi_i(vm, this, "mask");
+    let idh = vm.identity_hash(k);
+    let mixed = hc_mix(vm, &[Value::null(), Value::Int(idh)])?.as_int();
+    let mut i = mixed & mask;
+    let elem_at = |vm: &Vm, idx: i32| -> Value {
+        match vm.heap.get(key_arr.as_ref()) {
+            Some(Obj::RefArray { elems, .. }) if (idx as usize) < elems.len() => Value::Ref(elems[idx as usize]),
+            _ => Value::null(),
+        }
+    };
+    let mut cur = elem_at(vm, i);
+    if cur.as_ref() == ggava_runtime::NULL {
+        return Ok(Value::Int(-(i + 1)));
+    }
+    if k == cur.as_ref() {
+        return Ok(Value::Int(i));
+    }
+    loop {
+        i = (i + 1) & mask;
+        cur = elem_at(vm, i);
+        if cur.as_ref() == ggava_runtime::NULL {
+            return Ok(Value::Int(-(i + 1)));
+        }
+        if k == cur.as_ref() {
+            return Ok(Value::Int(i));
+        }
+    }
+}
+
+/// Reference2IntOpenHashMap.getInt(k): find + value[i].
+pub(crate) fn r2i_get_int(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let i = r2i_find(vm, &[Value::Ref(this), args[1]])?.as_int();
+    if i < 0 {
+        return Ok(Value::Int(fvi_i(vm, this, "defRetValue")));
+    }
+    let vals = get_field_value_local(vm, this, "value", "[I");
+    match vm.heap.get(vals.as_ref()) {
+        Some(Obj::IntArray(v)) if (i as usize) < v.len() => Ok(Value::Int(v[i as usize])),
+        _ => Err(throw_new(vm, "java/lang/ArrayIndexOutOfBoundsException", Some("value[i]"))),
+    }
+}
+
+/// IdMapper.addMapping(t, id): tToId.put + idToT padding + nextId bump.
+pub(crate) fn idm_add_mapping(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let t = args[1].as_ref();
+    let id = args[2].as_int();
+    let t2i = get_field_value_local(vm, this, "tToId", "Lit/unimi/dsi/fastutil/objects/Reference2IntMap;");
+    interp::call_virtual_general(vm, t2i.as_ref(), "put", "(Ljava/lang/Object;I)I", &[Value::Ref(t2i.as_ref()), Value::Ref(t), Value::Int(id)])?;
+    let i2t = get_field_value_local(vm, this, "idToT", "Ljava/util/List;");
+    loop {
+        let sz = interp::call_virtual_general(vm, i2t.as_ref(), "size", "()I", &[Value::Ref(i2t.as_ref())])?.as_int();
+        if sz > id { break; }
+        interp::call_virtual_general(vm, i2t.as_ref(), "add", "(Ljava/lang/Object;)Z", &[Value::Ref(i2t.as_ref()), Value::null()])?;
+    }
+    interp::call_virtual_general(vm, i2t.as_ref(), "set", "(ILjava/lang/Object;)Ljava/lang/Object;", &[Value::Ref(i2t.as_ref()), Value::Int(id), Value::Ref(t)])?;
+    let next = fvi_i(vm, this, "nextId");
+    if next <= id {
+        sh_set_field(vm, this, "nextId", "I", Value::Int(id + 1))?;
+    }
+    Ok(Value::null())
+}
+
+/// BlockBehaviour.getBlockSupportShape: collisionShape(state, world, pos, emptyCtx).
+pub(crate) fn bb_get_block_support_shape(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let cc = cc_empty(vm, &[])?;
+    let bb_ci = vm.resolve_class("net/minecraft/world/level/block/state/BlockBehaviour")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("BlockBehaviour")))?;
+    let slot = lookup_special(vm, bb_ci, "getCollisionShape", "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("getCollisionShape")))?;
+    // Instance slot (native or interpreted): [recv, params...] — receiver first.
+    interp::call_slot(vm, slot, &[args[0], args[1], args[2], args[3], cc])
+}
+
+/// BlockBehaviour.getShape (4-arg default): Shapes.block().
+pub(crate) fn bb_get_shape_default(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    shapes_block_fn(vm, &[])
+}
+
+/// BlockBehaviour.getCollisionShape (4-arg): hasCollision ? state.getShape(world,pos) : empty.
+pub(crate) fn bb_get_collision_shape(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let state = args[1].as_ref();
+    let hc = get_field_value_local(vm, this, "hasCollision", "Z").as_int();
+    if hc == 0 {
+        let shapes_ci = vm.resolve_class("net/minecraft/world/phys/shapes/Shapes")
+            .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Shapes")))?;
+        vm.ensure_init(shapes_ci)?;
+        let slot = lookup_special(vm, shapes_ci, "empty", "()Lnet/minecraft/world/phys/shapes/VoxelShape;")
+            .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("empty")))?;
+        return interp::call_slot(vm, slot, &[]);
+    }
+    interp::call_virtual_general(vm, state, "getShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(state), args[2], args[3]])
+}
+
+/// BlockStateBase.getShape(world, pos, ctx): block.getShape(asState, world, pos, ctx).
+pub(crate) fn bbsb_get_shape3(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let block = bbsb_get_block(vm, &[Value::Ref(this)])?;
+    let st = interp::call_virtual_general(vm, this, "asState", "()Lnet/minecraft/world/level/block/state/BlockState;", &[Value::Ref(this)])?;
+    interp::call_virtual_general(vm, block.as_ref(), "getShape", "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(block.as_ref()), st, args[1], args[2], args[3]])
+}
+
+/// BlockStateBase.getCollisionShape(world, pos): cache?.collisionShape ?? 3-arg path.
+pub(crate) fn bbsb_get_collision_shape2(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let cache = get_field_value_local(vm, this, "cache", "Lnet/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase$Cache;");
+    if cache.as_ref() != ggava_runtime::NULL {
+        return Ok(get_field_value_local(vm, cache.as_ref(), "collisionShape", "Lnet/minecraft/world/phys/shapes/VoxelShape;"));
+    }
+    let cc = cc_empty(vm, &[])?;
+    interp::call_virtual_general(vm, this, "getCollisionShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(this), args[1], args[2], cc])
+}
+
+/// BlockStateBase.calculateSolid(): the SolidDebugger-instrumented solid rule.
+pub(crate) fn bbsb_calculate_solid(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let block = bbsb_get_block(vm, &[Value::Ref(this)])?;
+    let props = get_field_value_local(vm, block.as_ref(), "properties", "Lnet/minecraft/world/level/block/state/BlockBehaviour$Properties;");
+    let holder = interp::call_virtual_general(vm, this, "typeHolder", "()Lnet/minecraft/core/Holder;", &[Value::Ref(this)])?;
+    if get_field_value_local(vm, props.as_ref(), "forceSolidOn", "Z").as_int() != 0 {
+        return solid_log_get(vm, holder, "FORCE_SOLID_ON");
+    }
+    if get_field_value_local(vm, props.as_ref(), "forceSolidOff", "Z").as_int() != 0 {
+        return solid_log_get(vm, holder, "FORCE_SOLID_OFF");
+    }
+    let cache = get_field_value_local(vm, this, "cache", "Lnet/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase$Cache;");
+    if cache.as_ref() == ggava_runtime::NULL {
+        return solid_log_get(vm, holder, "NULL_CACHE");
+    }
+    let cs = get_field_value_local(vm, cache.as_ref(), "collisionShape", "Lnet/minecraft/world/phys/shapes/VoxelShape;");
+    if vs_is_empty(vm, &[cs])?.as_int() != 0 {
+        return solid_log_get(vm, holder, "EMPTY_COLLISION_SHAPE");
+    }
+    let aabb = interp::call_virtual_general(vm, cs.as_ref(), "bounds", "()Lnet/minecraft/world/phys/AABB;", &[cs])?;
+    let sz = interp::call_virtual_general(vm, aabb.as_ref(), "getSize", "()D", &[aabb])?.as_double();
+    if sz >= 0.7291666666666666 {
+        return solid_log_get(vm, holder, "LARGE_ENOUGH_COLLISION_SHAPE");
+    }
+    let ys = interp::call_virtual_general(vm, aabb.as_ref(), "getYsize", "()D", &[aabb])?.as_double();
+    if ys >= 1.0 {
+        return solid_log_get(vm, holder, "HIGH_ENOUGH_COLLISION_SHAPE");
+    }
+    solid_log_get(vm, holder, "FALLTHROUGH")
+}
+
+/// SolidDebugger.logAndGet(holder, reason): static shim call, returns causesSolid.
+fn solid_log_get(vm: &mut Vm, holder: Value, reason_name: &str) -> Result<Value, Throw> {
+    let reason = static_get_named(vm, "net/minecraft/world/level/block/state/SolidDebugger$Reason", reason_name, "Lnet/minecraft/world/level/block/state/SolidDebugger$Reason;")?;
+    let sd_ci = vm.resolve_class("net/minecraft/world/level/block/state/SolidDebugger")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("SolidDebugger")))?;
+    let slot = lookup_special(vm, sd_ci, "logAndGet", "(Lnet/minecraft/core/Holder;Lnet/minecraft/world/level/block/state/SolidDebugger$Reason;)Z")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("logAndGet")))?;
+    interp::call_slot(vm, slot, &[Value::null(), holder, reason])
+}
+
+/// java.lang.MatchException has only the (String, Throwable) ctor.
+fn throw_match_exception(vm: &mut Vm) -> Throw {
+    match (|| -> Result<Ref, Throw> {
+        let me_ci = vm.resolve_class("java/lang/MatchException")
+            .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("MatchException")))?;
+        vm.ensure_init(me_ci)?;
+        let inst = vm.alloc(Obj::Instance { class: me_ci, fields: default_instance(vm, me_ci) });
+        let slot = lookup_special(vm, me_ci, "<init>", "(Ljava/lang/String;Ljava/lang/Throwable;)V")
+            .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("MatchException.<init>")))?;
+        interp::call_slot(vm, slot, &[Value::Ref(inst), Value::null(), Value::null()])?;
+        Ok(inst)
+    })() {
+        Ok(r) => Throw::new(r),
+        Err(_) => {
+            eprintln!("GGava fatal: cannot throw MatchException");
+            std::process::exit(3);
+        }
+    }
+}
+
+/// BlockStateBase.initCache(): full cache construction.
+pub(crate) fn bbsb_init_cache(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let block = bbsb_get_block(vm, &[Value::Ref(this)])?;
+    let st = interp::call_virtual_general(vm, this, "asState", "()Lnet/minecraft/world/level/block/state/BlockState;", &[Value::Ref(this)])?;
+    let fs = interp::call_virtual_general(vm, block.as_ref(), "getFluidState", "(Lnet/minecraft/world/level/block/state/BlockState;)Lnet/minecraft/world/level/material/FluidState;", &[Value::Ref(block.as_ref()), st])?;
+    sh_set_field(vm, this, "fluidState", "Lnet/minecraft/world/level/material/FluidState;", fs)?;
+    let rt = interp::call_virtual_general(vm, block.as_ref(), "isRandomlyTicking", "(Lnet/minecraft/world/level/block/state/BlockState;)Z", &[Value::Ref(block.as_ref()), st])?;
+    sh_set_field(vm, this, "isRandomlyTicking", "Z", rt)?;
+    let dyn_shape = interp::call_virtual_general(vm, block.as_ref(), "hasDynamicShape", "()Z", &[Value::Ref(block.as_ref())])?.as_int();
+    if dyn_shape == 0 {
+        let inst = sh_alloc(vm, "net/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase$Cache")?;
+        cache_init(vm, &[Value::Ref(inst), st])?;
+        sh_set_field(vm, this, "cache", "Lnet/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase$Cache;", Value::Ref(inst))?;
+    }
+    let solid = bbsb_calculate_solid(vm, &[Value::Ref(this)])?;
+    sh_set_field(vm, this, "legacySolid", "Z", solid)?;
+    let can_occ = get_field_value_local(vm, this, "canOcclude", "Z").as_int();
+    let occ = if can_occ != 0 {
+        interp::call_virtual_general(vm, block.as_ref(), "getOcclusionShape", "(Lnet/minecraft/world/level/block/state/BlockState;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(block.as_ref()), st])?
+    } else {
+        let shapes_ci = vm.resolve_class("net/minecraft/world/phys/shapes/Shapes")
+            .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Shapes")))?;
+        vm.ensure_init(shapes_ci)?;
+        let slot = lookup_special(vm, shapes_ci, "empty", "()Lnet/minecraft/world/phys/shapes/VoxelShape;")
+            .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("empty")))?;
+        interp::call_slot(vm, slot, &[])?
+    };
+    sh_set_field(vm, this, "occlusionShape", "Lnet/minecraft/world/phys/shapes/VoxelShape;", occ)?;
+    // isShapeFullBlock is a static native: call directly (vtable has no statics).
+    let solid_render = block_is_shape_full_block(vm, &[Value::null(), occ])?;
+    sh_set_field(vm, this, "solidRender", "Z", solid_render)?;
+    let vs_is_empty_now = vs_is_empty(vm, &[occ])?.as_int() != 0;
+    let faces: Value = if vs_is_empty_now {
+        static_get_named(vm, "net/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase", "EMPTY_OCCLUSION_SHAPES", "[Lnet/minecraft/world/phys/shapes/VoxelShape;")?
+    } else if solid_render.as_int() != 0 {
+        static_get_named(vm, "net/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase", "FULL_BLOCK_OCCLUSION_SHAPES", "[Lnet/minecraft/world/phys/shapes/VoxelShape;")?
+    } else {
+        let dirs = static_get_named(vm, "net/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase", "DIRECTIONS", "[Lnet/minecraft/core/Direction;")?;
+        let n = match vm.heap.get(dirs.as_ref()) {
+            Some(Obj::RefArray { elems, .. }) => elems.len(),
+            _ => 0,
+        };
+        let arr = alloc_ref_array(vm, n, "Lnet/minecraft/world/phys/shapes/VoxelShape;".to_string());
+        for i in 0..n {
+            let dir = match vm.heap.get(dirs.as_ref()) {
+                Some(Obj::RefArray { elems, .. }) => Value::Ref(elems[i]),
+                _ => Value::null(),
+            };
+            let f = vs_get_face_shape(vm, &[occ, dir])?;
+            if let Some(Obj::RefArray { elems, .. }) = vm.heap.get_mut(arr) {
+                if i < elems.len() { elems[i] = f.as_ref(); }
+            }
+        }
+        Value::Ref(arr)
+    };
+    sh_set_field(vm, this, "occlusionShapesByFace", "[Lnet/minecraft/world/phys/shapes/VoxelShape;", faces)?;
+    let psd = interp::call_virtual_general(vm, block.as_ref(), "propagatesSkylightDown", "(Lnet/minecraft/world/level/block/state/BlockState;)Z", &[Value::Ref(block.as_ref()), st])?;
+    sh_set_field(vm, this, "propagatesSkylightDown", "Z", psd)?;
+    let ld = interp::call_virtual_general(vm, block.as_ref(), "getLightDampening", "(Lnet/minecraft/world/level/block/state/BlockState;)I", &[Value::Ref(block.as_ref()), st])?;
+    sh_set_field(vm, this, "lightDampening", "I", ld)?;
+    Ok(Value::null())
+}
+
+/// Block.isFaceFull(shape, dir): isShapeFullBlock(shape.getFaceShape(dir)).
+pub(crate) fn block_is_face_full(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let f = vs_get_face_shape(vm, &[args[1], args[2]])?;
+    // isShapeFullBlock is already a native static: call it directly.
+    block_is_shape_full_block(vm, &[Value::null(), f])
+}
+
+/// StairBlock.getShape(state, world, pos, ctx): switch-mapped shape tables.
+pub(crate) fn stair_get_shape(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let state = args[1].as_ref();
+    let gh = |vm: &mut Vm, prop: &str| -> Result<Value, Throw> {
+        let prop_ref = static_get_named(vm, "net/minecraft/world/level/block/StairBlock", prop, "Lnet/minecraft/world/level/block/state/properties/EnumProperty;")?;
+        interp::call_virtual_general(vm, state, "getValue", "(Lnet/minecraft/world/level/block/state/properties/Property;)Ljava/lang/Comparable;", &[Value::Ref(state), prop_ref])
+    };
+    let bottom_half = static_get_named(vm, "net/minecraft/world/level/block/state/properties/Half", "BOTTOM", "Lnet/minecraft/world/level/block/state/properties/Half;")?;
+    let bottom = gh(vm, "HALF")?.as_ref() == bottom_half.as_ref();
+    let _facing = gh(vm, "FACING")?;
+    let shape_v = gh(vm, "SHAPE")?;
+    let ord = interp::call_virtual_general(vm, shape_v.as_ref(), "ordinal", "()I", &[Value::Ref(shape_v.as_ref())])?.as_int();
+    let sw = static_get_named(vm, "net/minecraft/world/level/block/StairBlock$1", "$SwitchMap$net$minecraft$world$level$block$state$properties$StairsShape", "[I")?;
+    let case_n: i32 = match vm.heap.get(sw.as_ref()) {
+        Some(Obj::IntArray(v)) if (ord as usize) < v.len() => v[ord as usize],
+        _ => return Err(throw_new(vm, "java/lang/ArrayIndexOutOfBoundsException", Some("switchmap"))),
+    };
+    let map_name = match case_n {
+        1 => if bottom { "SHAPE_BOTTOM_STRAIGHT" } else { "SHAPE_TOP_STRAIGHT" },
+        3 | 4 => if bottom { "SHAPE_BOTTOM_INNER" } else { "SHAPE_TOP_INNER" },
+        2 | 5 => if bottom { "SHAPE_BOTTOM_OUTER" } else { "SHAPE_TOP_OUTER" },
+        _ => return Err(throw_match_exception(vm)),
+    };
+    let map = static_get_named(vm, "net/minecraft/world/level/block/StairBlock", map_name, "Ljava/util/Map;")?;
+    // Direction switch: 4 -> counterClockWise, 5 -> clockWise, else facing.
+    let dir: Value = match case_n {
+        4 => {
+            let ccw = interp::call_virtual_general(vm, _facing.as_ref(), "getCounterClockWise", "()Lnet/minecraft/core/Direction;", &[Value::Ref(_facing.as_ref())])?;
+            Value::Ref(ccw.as_ref())
+        }
+        5 => {
+            let cw = interp::call_virtual_general(vm, _facing.as_ref(), "getClockWise", "()Lnet/minecraft/core/Direction;", &[Value::Ref(_facing.as_ref())])?;
+            Value::Ref(cw.as_ref())
+        }
+        _ => _facing,
+    };
+    interp::call_virtual_general(vm, map.as_ref(), "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[Value::Ref(map.as_ref()), dir])
+}
+
+/// JavaLangAccess.start(thread, container): register the thread as started.
+pub(crate) fn jla_thread_start(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    thread_start(vm, &[args[1]])
+}
+
+/// Enum.ordinal(): the final int ordinal field.
+pub(crate) fn enum_ordinal(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(fvi_i(vm, args[0].as_ref(), "ordinal")))
+}
+
+/// Enum.name(): the final String name field.
+pub(crate) fn enum_name(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(get_field_value_local(vm, args[0].as_ref(), "name", "Ljava/lang/String;"))
+}
+
 /// Enum.hashCode(): memoized identityHashCode.
 pub(crate) fn enum_hashcode(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
@@ -3802,7 +4284,8 @@ pub(crate) fn st1_is_supporting(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
         .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Block")))?;
     let slot = lookup_special(vm, bci, "isFaceFull", "(Lnet/minecraft/world/phys/shapes/VoxelShape;Lnet/minecraft/core/Direction;)Z")
         .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("isFaceFull")))?;
-    interp::call_slot(vm, slot, &[support, args[4]])
+    // isFaceFull is a native static slot: [null, shape, dir] convention.
+    interp::call_slot(vm, slot, &[Value::null(), support, args[4]])
 }
 
 /// StateHolder.getNullableValue(Property): valueIndex then
@@ -3957,7 +4440,7 @@ pub(crate) fn vs_get_face_shape(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
     vm.ensure_init(shapes_ci)?;
     let blk_slot = lookup_special(vm, shapes_ci, "block", "()Lnet/minecraft/world/phys/shapes/VoxelShape;")
         .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("block")))?;
-    let block_shape = interp::call_slot(vm, blk_slot, &[])?.as_ref();
+    let block_shape = interp::call_slot(vm, blk_slot, &[Value::null()])?.as_ref();
     if block_shape == recv {
         return Ok(Value::Ref(recv));
     }
@@ -4023,7 +4506,7 @@ pub(crate) fn shapes_create(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
     // checks (1e-7) produce Shapes.empty().
     if bx < 0 || by < 0 || bz < 0 {
         // Partial shape: AVS over BLOCK.shape with 2-point coords.
-        let blk = interp::call_slot(vm, blk_slot, &[])?;
+        let blk = interp::call_slot(vm, blk_slot, &[Value::null()])?;
         let ds = get_field_value_local(vm, blk.as_ref(), "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;");
         let mk = |vm: &mut Vm, a: f64, b: f64| -> Result<Value, Throw> {
             let arr = vm.alloc(ggava_runtime::Obj::DoubleArray(vec![a, b]));
@@ -4037,7 +4520,7 @@ pub(crate) fn shapes_create(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
         return Ok(Value::Ref(inst));
     }
     if bx == 0 && by == 0 && bz == 0 {
-        return interp::call_slot(vm, blk_slot, &[]);
+        return interp::call_slot(vm, blk_slot, &[Value::null()]);
     }
     let (sx, sy, sz) = ((1i32 << bx) as f64, (1i32 << by) as f64, (1i32 << bz) as f64);
     let rd = |x: f64, scale: f64| -> i32 { (x * scale + 0.5).floor() as i64 as i32 };

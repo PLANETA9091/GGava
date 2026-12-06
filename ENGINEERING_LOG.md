@@ -1436,3 +1436,39 @@ JCA before it).
   datafixer/registry hot paths.
 - Suites: 18/18 + 19/19; ShapeTest (48 rows), ImTest, OpTruth, IsFull, Dal,
   Merger, Ju, Bsdv, Odd, State probes all byte-exact vs Temurin.
+
+### Session 40 — the boot completes; the dedicated server runs
+
+- PROFILER: GGAVA_PROF_TIME=1 wall-time sampling (10ms gate, ~2s windows) -
+  count-based windows go blind where the instruction rate collapses; it
+  exposed the post-clinit registry phase, which count-profiling never saw.
+- THE BISECT TRAP: session 39's StateHolder bisect was never re-enabled -
+  getValue/setValueInternal/setValue natives sat commented out behind a
+  syntax repair. Re-enabling them (5 of 26 overrides applied) plus
+  Enum.ordinal/name for classfile enums (synthetic-enum machinery only
+  covered synthesized enums) removed the two biggest registry-phase leaves.
+- BATCH 6 (18 natives): StairBlock.getShape (switch-map tables + direction
+  rotate), BlockStateBase.initCache (full cache construction incl. the
+  occlusionShapesByFace loop), the BlockBehaviour getShape/getCollisionShape/
+  getBlockSupportShape trio, calculateSolid (SolidDebugger rule), isFaceFull,
+  asState, CollisionContext.empty, Property.getValueClass, IdMapper
+  .addMapping, Reference2IntOpenHashMap find/getInt (identity-probe core),
+  RegularImmutableMap.get (bucket walk), IndirectMerger.getList,
+  DiscreteVoxelShape getX/Y/ZSize, Shapes.block.
+- CONVENTION BATTLES: field-desc mismatches (hasCollision/forceSolidOn/
+  containsNullKey/canOcclude are "Z", not "I"), instance-native call_slot
+  needs [recv, ...] (no placeholder), static-native hand calls need
+  [null, ...], statics live in smap not vtable (isShapeFullBlock via
+  call_virtual threw ICCE), DIRECTIONS is declared on BlockStateBase in this
+  MC version.
+- BOOT-TO-RUNNING fixes: JDK25 Thread.FieldHolder built in thread_ctor
+  (isDaemon/getName NPEs), JavaLangAccess.start(Thread, ThreadContainer)
+  desc (SharedThreadContainer passes ThreadContainer), UnixNativeDispatcher
+  .access0(JI) with Rust fs semantics.
+- RESULT: net.minecraft.server.Main --nogui now completes the whole boot -
+  properties, JCA, Blocks clinit, registries, LevelStorageSource, authlib
+  thread pool - and the dedicated server RUNS (60s+ clean, killed only by
+  timeout). Dispatch: 704.6M in the first 60s window vs boot53's 9.261B that
+  never finished booting = -92.4% cumulative.
+- Suites: 18/18 + 19/19; ShapeTest/ImTest/OpTruth/IsFull/Dal/Merger all
+  byte-exact vs Temurin.
