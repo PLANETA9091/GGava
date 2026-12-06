@@ -1356,3 +1356,44 @@ JCA before it).
   for the first time. Next walls: the interpreted initCache continuation
   (calculateSolid/occlusionShapesByFace), CollectCollectors in WallBlock
   makeShapes, guava Segment::get.
+
+### Session 38 — "make -100%": 21 new natives, dispatch -71.7% in-session
+
+- Full-wipe recovery (clone @76e66cd9 + restore script); boot53 reproduced
+  boot52's 9,261,023,232 dispatches bit-exactly (4th consecutive repro).
+- Whole-boot leaf ranking: guava cache cluster 213 samples (~26%) via
+  Block.isShapeFullBlock; DoubleArrayList wrap/size 178 (~21%); shapes/JDK
+  misc tail.
+- KEY MOVE: nativized Block.isShapeFullBlock to compute DIRECTLY
+  (!joinIsNotEmpty(Shapes.block(), shape, NOT_SAME)) - the guava LoadingCache
+  machinery (LocalCache.getOrLoad/Segment/rehash/postReadCleanup/
+  ConcurrentLinkedQueue) is never entered; the cache object still exists but
+  is unused. Results identical (pure function).
+- Batch 1 (12): dal_wrap/wrap2/size, cpr_size, bsdv_isEmpty,
+  sub_firstFull/lastFull, slice_getCoords, st2_isSupporting,
+  voxelshape_init, enum_hashcode, block_is_shape_full_block.
+  THREE convention bugs caught and fixed: (1) static natives receive
+  [null, params...] from dispatch_call (dal_wrap read args[0]);
+  (2) vm.identity_hash called directly instead of system_identity_hash
+  (placeholder convention); (3) CubePointRange.size() = parts + 1 (points =
+  cells + 1) - the off-by-one made every joinUnoptimized intersection empty
+  (JuProbe: only the AND op diverged).
+- Batch 2 (4): st1/st3 isSupporting, StateHolder.getNullableValue,
+  CartesianList$1.get (guava synthetic accessors via call_slot).
+- Batch 3 (7): Boolean.hashCode/equals (field desc Z - fvi_i with "I"
+  panicked through call_hash_code during HashMap.put), BlockStateBase
+  getBlock/getBlockSupportShape/getShape2, StateHolder.getValue (exact IAE
+  recipe "Cannot get property {prop} as it does not exist in {owner}"),
+  EnumMap$EnumMapIterator.hasNext - THE REAL hasNext IS STATEFUL: it
+  advances `index` past null slots before returning; the naive
+  vals[index] != null version leaked null elements and crashed Blocks
+  clinit (found by proper red-bisect with FULL boots: BootProbe on the
+  classpath perturbs the boot and masks bisect results).
+- Measurements: boot54 3.523B (-62%), boot55 3.053B (-67%), boot56 2.617B
+  (-71.7% vs boot53's 9.261B) - same 235s window; boot still reaches
+  DedicatedServerSettings (gson server.properties parse is the next wall).
+- Suites: ShapeTest/ImTest/OpTruth/IsFull/Dal/Merger/Ju/Bsdv probes all
+  byte-exact vs Temurin; j25 18/18; xtest 19/19.
+- Next: shape orchestration (ju/create/box/optimize-lambda/getFaceShape =
+  ~113/396 of the remaining tail), StateCollection::computeStatesForPivot,
+  RegularImmutableMap::get, gson JsonReader.

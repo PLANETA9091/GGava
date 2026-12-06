@@ -693,6 +693,8 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("toString", "(Z)Ljava/lang/String;", boolean_to_string_s),
         ("hashCode", "(Z)I", boolean_hash_code),
         ("logicalAnd", "(ZZ)Z", boolean_and),
+        ("hashCode", "()I", boolean_hashcode),
+        ("equals", "(Ljava/lang/Object;)Z", boolean_equals),
         ("logicalOr", "(ZZ)Z", boolean_or),
         ("logicalXor", "(ZZ)Z", boolean_xor),
         ("compare", "(ZZ)I", boolean_compare),
@@ -945,6 +947,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     ]);
     add(&mut t, "net/minecraft/world/phys/shapes/BitSetDiscreteVoxelShape", &[
         ("isFull", "(III)Z", bsdv_is_full),
+        ("isEmpty", "()Z", bsdv_is_empty),
         // The static greedy box-merge iterator (DiscreteVoxelShape.forAllBoxes
         // delegates here): runs entirely on a Rust-side bitset copy and calls
         // the IntLineConsumer once per merged box.
@@ -960,6 +963,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     add(&mut t, "net/minecraft/world/phys/shapes/CubePointRange", &[
         ("getDouble", "(I)D", cpr_get_double),
         ("<init>", "(I)V", cpr_init),
+        ("size", "()I", cpr_size),
     ]);
     add(&mut t, "net/minecraft/world/phys/shapes/CubeVoxelShape", &[
         ("getCoords", "(Lnet/minecraft/core/Direction$Axis;)Lit/unimi/dsi/fastutil/doubles/DoubleList;", cvs_get_coords),
@@ -969,15 +973,28 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     ]);
     add(&mut t, "it/unimi/dsi/fastutil/doubles/DoubleArrayList", &[
         ("getDouble", "(I)D", dal_get_double),
+        ("size", "()I", dal_size),
+        ("wrap", "([D)Lit/unimi/dsi/fastutil/doubles/DoubleArrayList;", dal_wrap),
+        ("wrap", "([DI)Lit/unimi/dsi/fastutil/doubles/DoubleArrayList;", dal_wrap2),
     ]);
     add(&mut t, "net/minecraft/world/level/block/state/StateHolder", &[
         ("valueIndex", "(Lnet/minecraft/world/level/block/state/properties/Property;)I", sh_value_index),
+        ("getNullableValue", "(Lnet/minecraft/world/level/block/state/properties/Property;)Ljava/lang/Comparable;", sh_get_nullable_value),
+        ("getValue", "(Lnet/minecraft/world/level/block/state/properties/Property;)Ljava/lang/Comparable;", sh_get_value),
     ]);
     add(&mut t, "java/util/BitSet", &[
         ("isEmpty", "()Z", bitset_is_empty),
     ]);
     add(&mut t, "net/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase$Cache", &[
         ("<init>", "(Lnet/minecraft/world/level/block/state/BlockState;)V", cache_init),
+    ]);
+    add(&mut t, "net/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase", &[
+        ("getBlock", "()Lnet/minecraft/world/level/block/Block;", bbsb_get_block),
+        ("getBlockSupportShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/shapes/VoxelShape;", bbsb_get_block_support_shape),
+        ("getShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/shapes/VoxelShape;", bbsb_get_shape2),
+    ]);
+    add(&mut t, "java/util/EnumMap$EnumMapIterator", &[
+        ("hasNext", "()Z", emi_has_next),
     ]);
     add(&mut t, "net/minecraft/core/Direction$Axis", &[
         ("choose", "(III)I", axis_choose_i),
@@ -1006,6 +1023,33 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     add(&mut t, "net/minecraft/world/phys/shapes/VoxelShape", &[
         ("min", "(Lnet/minecraft/core/Direction$Axis;)D", vs_min),
         ("max", "(Lnet/minecraft/core/Direction$Axis;)D", vs_max),
+        ("<init>", "(Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;)V", voxelshape_init),
+    ]);
+    add(&mut t, "net/minecraft/world/level/block/Block", &[
+        // Direct computation - bypasses the guava LoadingCache machinery.
+        ("isShapeFullBlock", "(Lnet/minecraft/world/phys/shapes/VoxelShape;)Z", block_is_shape_full_block),
+    ]);
+    add(&mut t, "net/minecraft/world/phys/shapes/SubShape", &[
+        ("firstFull", "(Lnet/minecraft/core/Direction$Axis;)I", sub_first_full),
+        ("lastFull", "(Lnet/minecraft/core/Direction$Axis;)I", sub_last_full),
+    ]);
+    add(&mut t, "net/minecraft/world/phys/shapes/SliceShape", &[
+        ("getCoords", "(Lnet/minecraft/core/Direction$Axis;)Lit/unimi/dsi/fastutil/doubles/DoubleList;", slice_get_coords),
+    ]);
+    add(&mut t, "net/minecraft/world/level/block/SupportType$2", &[
+        ("isSupporting", "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/Direction;)Z", st2_is_supporting),
+    ]);
+    add(&mut t, "net/minecraft/world/level/block/SupportType$3", &[
+        ("isSupporting", "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/Direction;)Z", st3_is_supporting),
+    ]);
+    add(&mut t, "net/minecraft/world/level/block/SupportType$1", &[
+        ("isSupporting", "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/Direction;)Z", st1_is_supporting),
+    ]);
+    add(&mut t, "com/google/common/collect/CartesianList$1", &[
+        ("get", "(I)Ljava/lang/Object;", cl1_get),
+    ]);
+    add(&mut t, "java/lang/Enum", &[
+        ("hashCode", "()I", enum_hashcode),
     ]);
     add(&mut t, "net/minecraft/world/phys/shapes/Shapes", &[
         // joinIsNotEmpty orchestration, natively from bytecode. The public
@@ -3576,6 +3620,279 @@ pub(crate) fn avs_get_coords(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     Ok(get_field_value_local(vm, this, name, desc))
 }
 
+/// Block.isShapeFullBlock(VoxelShape)Z — computes DIRECTLY, bypassing the
+/// guava LoadingCache machinery (LocalCache.getOrLoad/Segment/rehash/
+/// postReadCleanup/ConcurrentLinkedQueue were ~26% of all sampled leaves).
+/// Result is the pure function the loader computes:
+/// !Shapes.joinIsNotEmpty(Shapes.block(), shape, BooleanOp.NOT_SAME).
+pub(crate) fn block_is_shape_full_block(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // static native: dispatch_call passes [null, shape]
+    let shape = args[1].as_ref();
+    let shapes_ci = vm.resolve_class("net/minecraft/world/phys/shapes/Shapes")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Shapes")))?;
+    vm.ensure_init(shapes_ci)?;
+    let block_slot = lookup_special(vm, shapes_ci, "block", "()Lnet/minecraft/world/phys/shapes/VoxelShape;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("block")))?;
+    let block_shape = interp::call_slot(vm, block_slot, &[])?;
+    let not_same = static_get_named(vm, "net/minecraft/world/phys/shapes/BooleanOp", "NOT_SAME", "Lnet/minecraft/world/phys/shapes/BooleanOp;")?;
+    let r = sh_join_s(vm, &[Value::null(), block_shape, Value::Ref(shape), not_same])?.as_int();
+    Ok(Value::Int((r == 0) as i32))
+}
+
+/// DoubleArrayList.wrap(double[]) / wrap(double[], int): alloc + set a/size.
+pub(crate) fn dal_wrap2(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // static native: dispatch_call passes [null, arr, len]
+    let arr = args[1].as_ref();
+    let len = args[2].as_int();
+    let alen: i32 = match vm.heap.get(arr) {
+        Some(Obj::DoubleArray(v)) => v.len() as i32,
+        _ => 0,
+    };
+    if len > alen {
+        return Err(throw_new(vm, "java/lang/IllegalArgumentException",
+            Some(&format!("The specified length ({}) is greater than the array size ({})", len, alen))));
+    }
+    let dal = sh_alloc(vm, "it/unimi/dsi/fastutil/doubles/DoubleArrayList")?;
+    sh_set_field(vm, dal, "a", "[D", Value::Ref(arr))?;
+    sh_set_field(vm, dal, "size", "I", Value::Int(len))?;
+    Ok(Value::Ref(dal))
+}
+
+pub(crate) fn dal_wrap(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // static native: dispatch_call passes [null, arr]
+    let arr = args[1].as_ref();
+    let alen: i32 = match vm.heap.get(arr) {
+        Some(Obj::DoubleArray(v)) => v.len() as i32,
+        _ => 0,
+    };
+    dal_wrap2(vm, &[Value::null(), Value::Ref(arr), Value::Int(alen)])
+}
+
+/// DoubleArrayList.size(): this.size.
+pub(crate) fn dal_size(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(fvi_i(vm, args[0].as_ref(), "size")))
+}
+
+/// CubePointRange.size(): parts + 1 (point count = cell count + 1).
+pub(crate) fn cpr_size(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(fvi_i(vm, args[0].as_ref(), "parts") + 1))
+}
+
+/// BitSetDiscreteVoxelShape.isEmpty(): storage.isEmpty() (BitSet native path).
+pub(crate) fn bsdv_is_empty(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let storage = get_field_value_local(vm, args[0].as_ref(), "storage", "Ljava/util/BitSet;");
+    Ok(Value::Int((fvi_i(vm, storage.as_ref(), "wordsInUse") == 0) as i32))
+}
+
+/// SubShape.firstFull/lastFull(Axis): clampToShape(axis, parent.first/lastFull(axis)).
+pub(crate) fn sub_first_full(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let parent = sh_ref_field(vm, recv, "parent", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;")?;
+    let v = interp::call_virtual_general(vm, parent, "firstFull", "(Lnet/minecraft/core/Direction$Axis;)I", &[Value::Ref(parent), args[1]])?.as_int();
+    interp::call_virtual_general(vm, recv, "clampToShape", "(Lnet/minecraft/core/Direction$Axis;I)I", &[Value::Ref(recv), args[1], Value::Int(v)])
+}
+
+pub(crate) fn sub_last_full(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let parent = sh_ref_field(vm, recv, "parent", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;")?;
+    let v = interp::call_virtual_general(vm, parent, "lastFull", "(Lnet/minecraft/core/Direction$Axis;)I", &[Value::Ref(parent), args[1]])?.as_int();
+    interp::call_virtual_general(vm, recv, "clampToShape", "(Lnet/minecraft/core/Direction$Axis;I)I", &[Value::Ref(recv), args[1], Value::Int(v)])
+}
+
+/// SliceShape.getCoords(Axis): own-axis → cached SLICE_COORDS, else delegate.
+pub(crate) fn slice_get_coords(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let mine = get_field_value_local(vm, recv, "axis", "Lnet/minecraft/core/Direction$Axis;");
+    if mine.as_ref() == args[1].as_ref() {
+        return static_get_named(vm, "net/minecraft/world/phys/shapes/SliceShape", "SLICE_COORDS", "Lit/unimi/dsi/fastutil/doubles/DoubleList;");
+    }
+    let delegate = sh_ref_field(vm, recv, "delegate", "Lnet/minecraft/world/phys/shapes/VoxelShape;")?;
+    interp::call_virtual_general(vm, delegate, "getCoords", "(Lnet/minecraft/core/Direction$Axis;)Lit/unimi/dsi/fastutil/doubles/DoubleList;", &[Value::Ref(delegate), args[1]])
+}
+
+/// SupportType$2.isSupporting (CENTER): !joinIsNotEmpty(face, CENTER_SUPPORT_SHAPE, ONLY_SECOND).
+pub(crate) fn st2_is_supporting(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let state = args[1].as_ref();
+    let support = interp::call_virtual_general(vm, state, "getBlockSupportShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(state), args[2], args[3]])?;
+    let face = interp::call_virtual_general(vm, support.as_ref(), "getFaceShape", "(Lnet/minecraft/core/Direction;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(support.as_ref()), args[4]])?;
+    let center = get_field_value_local(vm, args[0].as_ref(), "CENTER_SUPPORT_SHAPE", "Lnet/minecraft/world/phys/shapes/VoxelShape;");
+    let only_second = static_get_named(vm, "net/minecraft/world/phys/shapes/BooleanOp", "ONLY_SECOND", "Lnet/minecraft/world/phys/shapes/BooleanOp;")?;
+    let r = sh_join_s(vm, &[Value::null(), face, center, only_second])?.as_int();
+    Ok(Value::Int((r == 0) as i32))
+}
+
+/// VoxelShape.<init>(DiscreteVoxelShape): this.shape = shape.
+pub(crate) fn voxelshape_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    sh_set_field(vm, args[0].as_ref(), "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;", args[1])?;
+    Ok(Value::null())
+}
+
+/// Enum.hashCode(): memoized identityHashCode.
+pub(crate) fn enum_hashcode(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let h = fvi_i(vm, recv, "hash");
+    if h != 0 {
+        return Ok(Value::Int(h));
+    }
+    let idh = vm.identity_hash(recv);
+    sh_set_field(vm, recv, "hash", "I", Value::Int(idh))?;
+    Ok(Value::Int(idh))
+}
+
+/// SupportType$3.isSupporting (RIGID): !joinIsNotEmpty(face, RIGID_SUPPORT_SHAPE, ONLY_SECOND).
+pub(crate) fn st3_is_supporting(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let state = args[1].as_ref();
+    let support = interp::call_virtual_general(vm, state, "getBlockSupportShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(state), args[2], args[3]])?;
+    let face = interp::call_virtual_general(vm, support.as_ref(), "getFaceShape", "(Lnet/minecraft/core/Direction;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(support.as_ref()), args[4]])?;
+    let rigid = get_field_value_local(vm, args[0].as_ref(), "RIGID_SUPPORT_SHAPE", "Lnet/minecraft/world/phys/shapes/VoxelShape;");
+    let only_second = static_get_named(vm, "net/minecraft/world/phys/shapes/BooleanOp", "ONLY_SECOND", "Lnet/minecraft/world/phys/shapes/BooleanOp;")?;
+    let r = sh_join_s(vm, &[Value::null(), face, rigid, only_second])?.as_int();
+    Ok(Value::Int((r == 0) as i32))
+}
+
+/// SupportType$1.isSupporting (FULL): Block.isFaceFull(getBlockSupportShape, dir).
+pub(crate) fn st1_is_supporting(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let state = args[1].as_ref();
+    let support = interp::call_virtual_general(vm, state, "getBlockSupportShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(state), args[2], args[3]])?;
+    let bci = vm.resolve_class("net/minecraft/world/level/block/Block")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Block")))?;
+    let slot = lookup_special(vm, bci, "isFaceFull", "(Lnet/minecraft/world/phys/shapes/VoxelShape;Lnet/minecraft/core/Direction;)Z")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("isFaceFull")))?;
+    interp::call_slot(vm, slot, &[support, args[4]])
+}
+
+/// StateHolder.getNullableValue(Property): valueIndex then
+/// prop.getValueClass().cast(propertyValues[idx]).
+pub(crate) fn sh_get_nullable_value(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let prop = args[1].as_ref();
+    let idx = sh_value_index(vm, &[Value::Ref(recv), Value::Ref(prop)])?.as_int();
+    if idx == -1 {
+        return Ok(Value::null());
+    }
+    let vclass = interp::call_virtual_general(vm, prop, "getValueClass", "()Ljava/lang/Class;", &[Value::Ref(prop)])?;
+    let vals = get_field_value_local(vm, recv, "propertyValues", "[Ljava/lang/Comparable;");
+    let v: Value = match vm.heap.get(vals.as_ref()) {
+        Some(Obj::RefArray { elems, .. }) if (idx as usize) < elems.len() => Value::Ref(elems[idx as usize]),
+        _ => return Err(throw_new(vm, "java/lang/ArrayIndexOutOfBoundsException", Some("propertyValues"))),
+    };
+    interp::call_virtual_general(vm, vclass.as_ref(), "cast", "(Ljava/lang/Object;)Ljava/lang/Object;", &[Value::Ref(vclass.as_ref()), v])
+}
+
+/// CartesianList$1.get(int): the cartesian tuple view element.
+pub(crate) fn cl1_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let i = args[1].as_int();
+    let size = interp::call_virtual_general(vm, recv, "size", "()I", &[Value::Ref(recv)])?.as_int();
+    let pre_ci = vm.resolve_class("com/google/common/base/Preconditions")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Preconditions")))?;
+    let ce_slot = lookup_special(vm, pre_ci, "checkElementIndex", "(II)I")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("checkElementIndex")))?;
+    interp::call_slot(vm, ce_slot, &[Value::Int(i), Value::Int(size)])?;
+    let this0 = get_field_value_local(vm, recv, "this$0", "Lcom/google/common/collect/CartesianList;");
+    let index = get_field_value_local(vm, recv, "val$index", "I").as_int();
+    let cl_ci = vm.resolve_class("com/google/common/collect/CartesianList")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("CartesianList")))?;
+    let a100 = lookup_special(vm, cl_ci, "access$100", "(Lcom/google/common/collect/CartesianList;II)I")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("access$100")))?;
+    let d = interp::call_slot(vm, a100, &[Value::Ref(this0.as_ref()), Value::Int(index), Value::Int(i)])?.as_int();
+    let a000 = lookup_special(vm, cl_ci, "access$000", "(Lcom/google/common/collect/CartesianList;)Lcom/google/common/collect/ImmutableList;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("access$000")))?;
+    let axes = interp::call_slot(vm, a000, &[Value::Ref(this0.as_ref())])?;
+    let row = interp::call_virtual_general(vm, axes.as_ref(), "get", "(I)Ljava/lang/Object;", &[Value::Ref(axes.as_ref()), Value::Int(i)])?;
+    interp::call_virtual_general(vm, row.as_ref(), "get", "(I)Ljava/lang/Object;", &[Value::Ref(row.as_ref()), Value::Int(d)])
+}
+
+/// Boolean.hashCode(): value ? 1231 : 1237 (field desc is Z).
+pub(crate) fn boolean_hashcode(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let v = get_field_value_local(vm, args[0].as_ref(), "value", "Z").as_int();
+    Ok(Value::Int(if v != 0 { 1231 } else { 1237 }))
+}
+
+/// Boolean.equals(Object): instanceof Boolean && value equality.
+pub(crate) fn boolean_equals(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let other = args[1].as_ref();
+    if other == ggava_runtime::NULL {
+        return Ok(Value::Int(0));
+    }
+    let is_bool = match vm.heap.get(other) {
+        Some(Obj::Instance { class, .. }) => vm.classes.get(*class).name.as_ref() == "java/lang/Boolean",
+        _ => false,
+    };
+    if !is_bool {
+        return Ok(Value::Int(0));
+    }
+    let a = get_field_value_local(vm, args[0].as_ref(), "value", "Z").as_int();
+    let b = get_field_value_local(vm, other, "value", "Z").as_int();
+    Ok(Value::Int((a == b) as i32))
+}
+
+/// BlockStateBase.getBlock(): (Block) owner.
+pub(crate) fn bbsb_get_block(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(get_field_value_local(vm, args[0].as_ref(), "owner", "Ljava/lang/Object;"))
+}
+
+/// BlockStateBase.getBlockSupportShape(l, p): block.getBlockSupportShape(asState(), l, p).
+pub(crate) fn bbsb_get_block_support_shape(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let block = bbsb_get_block(vm, &[Value::Ref(recv)])?;
+    let state = interp::call_virtual_general(vm, recv, "asState", "()Lnet/minecraft/world/level/block/state/BlockState;", &[Value::Ref(recv)])?;
+    interp::call_virtual_general(vm, block.as_ref(), "getBlockSupportShape", "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[block, state, args[1], args[2]])
+}
+
+/// BlockStateBase.getShape(l, p): getShape(l, p, CollisionContext.empty()).
+pub(crate) fn bbsb_get_shape2(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let ctx_ci = vm.resolve_class("net/minecraft/world/phys/shapes/CollisionContext")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("CollisionContext")))?;
+    let slot = lookup_special(vm, ctx_ci, "empty", "()Lnet/minecraft/world/phys/shapes/CollisionContext;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("empty")))?;
+    let ctx = interp::call_slot(vm, slot, &[])?;
+    interp::call_virtual_general(vm, recv, "getShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(recv), args[1], args[2], ctx])
+}
+
+/// StateHolder.getValue(Property): getNullableValue + the exact IAE recipe
+/// "Cannot get property {prop} as it does not exist in {owner}".
+pub(crate) fn sh_get_value(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let v = sh_get_nullable_value(vm, &[Value::Ref(recv), args[1]])?;
+    if v.as_ref() != ggava_runtime::NULL {
+        return Ok(v);
+    }
+    let ps = interp::call_virtual_general(vm, args[1].as_ref(), "toString", "()Ljava/lang/String;", &[args[1]])?;
+    let owner = get_field_value_local(vm, recv, "owner", "Ljava/lang/Object;");
+    let os = interp::call_virtual_general(vm, owner.as_ref(), "toString", "()Ljava/lang/String;", &[owner])?;
+    Err(throw_new(vm, "java/lang/IllegalArgumentException",
+        Some(&format!("Cannot get property {} as it does not exist in {}", vm.str_to_string(ps.as_ref()), vm.str_to_string(os.as_ref())))))
+}
+
+/// EnumMap$EnumMapIterator.hasNext(): while (index < vals.length &&
+/// vals[index] == null) index++ — STATEFUL skip — then return index <
+/// vals.length. The index field is mutated exactly as the bytecode does.
+pub(crate) fn emi_has_next(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let em = get_field_value_local(vm, recv, "this$0", "Ljava/util/EnumMap;");
+    let vals = get_field_value_local(vm, em.as_ref(), "vals", "[Ljava/lang/Object;");
+    let elems_len: i32 = match vm.heap.get(vals.as_ref()) {
+        Some(Obj::RefArray { elems, .. }) => elems.len() as i32,
+        _ => 0,
+    };
+    loop {
+        let index = fvi_i(vm, recv, "index");
+        if index >= elems_len {
+            return Ok(Value::Int(0));
+        }
+        let v: Value = match vm.heap.get(vals.as_ref()) {
+            Some(Obj::RefArray { elems, .. }) => Value::Ref(elems[index as usize]),
+            _ => Value::null(),
+        };
+        if v.as_ref() != ggava_runtime::NULL {
+            return Ok(Value::Int(1));
+        }
+        sh_set_field(vm, recv, "index", "I", Value::Int(index + 1))?;
+    }
+}
+
 /// BitSet.isEmpty(): wordsInUse == 0.
 pub(crate) fn bitset_is_empty(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     Ok(Value::Int((fvi_i(vm, args[0].as_ref(), "wordsInUse") == 0) as i32))
@@ -3672,9 +3989,8 @@ pub(crate) fn cache_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
         .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Block")))?;
     let isfb = lookup_special(vm, bci, "isShapeFullBlock", "(Lnet/minecraft/world/phys/shapes/VoxelShape;)Z")
         .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("isShapeFullBlock")))?;
-    // Interpreted static slots map args[0] directly to param slot 0 — no
-    // receiver placeholder (that convention only applies to native slots).
-    let r = interp::call_slot(vm, isfb, &[cs2])?.as_int();
+    // isShapeFullBlock is now a NATIVE static slot: [null, params...] convention.
+    let r = interp::call_slot(vm, isfb, &[Value::null(), cs2])?.as_int();
     sh_set_field(vm, this, "isCollisionShapeFullBlock", "Z", Value::Int(r))?;
     Ok(Value::null())
 }
