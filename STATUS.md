@@ -88,9 +88,17 @@ times. Startup 5 ms vs HotSpot's 22 ms; pure-interpreter throughput is
 - No JIT: every method is interpreted (throughput gap is real).
 - No GC (allocating heap, bounded workloads only), no threads, no JNI
   native-library loading, no Jar/URLClassLoader — the roadmap phases
-  toward running Minecraft are not started.
+  toward running Minecraft are not started **on this branch**.
 - Class loader scans the corpus directory linearly; fine for probes, not
   for large apps.
+
+## Note on the `legacy` branch
+
+Earlier sessions of this project had pushed a much larger state: a
+Minecraft dedicated-server boot path that reached "-92.4% dispatch" vs the
+HotSpot baseline. That lineage was lost locally in a sandbox recycle; this
+`main` is a clean rebuild re-validated at 17/17 byte-exact. The old tip is
+preserved unchanged on the `legacy` branch (commit 69c6f4dc) for reference.
 
 ## Layout
 
