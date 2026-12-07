@@ -237,6 +237,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("getProperties", "()Ljava/util/Properties;", sys_props2),
         ("getProperties", "(Ljava/util/Properties;)Ljava/util/Properties;", sys_props2),
         ("getProperty", "(Ljava/lang/String;)Ljava/lang/String;", sys_get_prop_null),
+        ("mapLibraryName", "(Ljava/lang/String;)Ljava/lang/String;", sys_map_library_name),
         ("mapLibraryName", "(Ljava/lang/String;Ljava/lang/StringBuffer;)Ljava/lang/String;", sys_map_library_name),
         ("loadLibrary", "(Ljava/lang/String;)V", load_library_noop),
         ("setOut0", "(Ljava/io/PrintStream;)V", sys_set_out0),
@@ -1507,6 +1508,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("getcwd", "()[B", unixnd_getcwd),
         ("open0", "(JII)I", unixnd_open0),
         ("access0", "(JI)I", unixnd_access0),
+        ("realpath0", "(J)[B", unixnd_realpath0),
         ("openat0", "(IJII)I", unixnd_open0),
         ("close0", "(I)V", unixnd_close0),
         ("read0", "(IJI)I", unixnd_read0),
@@ -3083,10 +3085,15 @@ fn unix_open(path: &str, flags: i32) -> Result<std::fs::File, i32> {
 }
 
 /// UnixNativeDispatcher.access0(pathJ, modeI)I: 0=exists, 2=write, 4=read,
-/// 6=both; throws UnixException(EACCES/ENOENT) like the native on failure.
+/// 6=both. JDK 25 declares this native WITHOUT `throws UnixException` — it
+/// returns 0 on success and a negative errno on failure; the Java callers
+/// (UnixFileSystemProvider.exists etc.) test the value directly.
 pub(crate) fn unixnd_access0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let path = nm_path(vm, args[1].as_long());
     let mode = args[2].as_int();
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        eprintln!("[unixnd] access path={:?} mode={}", path, mode);
+    }
     let md = std::fs::metadata(&path);
     let exists = md.is_ok();
     let writable = md.as_ref().map(|m| !m.permissions().readonly()).unwrap_or(false);
@@ -3097,9 +3104,9 @@ pub(crate) fn unixnd_access0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     if ok {
         Ok(Value::Int(0))
     } else if !exists {
-        Err(throw_new(vm, "sun/nio/fs/UnixException", Some("2")))
+        Ok(Value::Int(-(2))) // ENOENT
     } else {
-        Err(throw_new(vm, "sun/nio/fs/UnixException", Some("13")))
+        Ok(Value::Int(-(13))) // EACCES
     }
 }
 
@@ -6579,6 +6586,18 @@ pub(crate) fn unixnd_getcwd(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| "/".to_string());
     Ok(Value::Ref(vm.alloc(Obj::ByteArray(dir.into_bytes().into_iter().map(|b| b as i8).collect()))))
+}
+
+/// UnixNativeDispatcher.realpath0(J)[B: resolve a path to its canonical
+/// absolute form (symlinks and .. collapsed), UTF-8 bytes.
+pub(crate) fn unixnd_realpath0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let path = nm_path(vm, args[1].as_long());
+    match std::fs::canonicalize(&path) {
+        Ok(p) => Ok(Value::Ref(vm.alloc(Obj::ByteArray(
+            p.to_string_lossy().to_string().into_bytes().into_iter().map(|b| b as i8).collect(),
+        )))),
+        Err(e) => Err(throw_new(vm, "sun/nio/fs/UnixException", Some(&format!("{}", e.raw_os_error().unwrap_or(2))))),
+    }
 }
 
 // ==================== Thread ====================
