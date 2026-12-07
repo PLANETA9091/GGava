@@ -1,0 +1,8 @@
+# Rust build
+target/
+# core dumps from crashed runs (kept out of history)
+core*
+# local artifacts
+*.log
+# class output dirs from manual runs
+classes/

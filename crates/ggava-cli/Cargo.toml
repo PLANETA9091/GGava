@@ -1,0 +1,13 @@
+[package]
+name = "ggava-cli"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "ggava"
+path = "src/main.rs"
+
+[dependencies]
+classfile = { path = "../classfile" }
+ggava-runtime = { path = "../ggava-runtime" }
+ggava-stdlib = { path = "../ggava-stdlib" }

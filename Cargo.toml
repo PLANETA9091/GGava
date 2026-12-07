@@ -1,0 +1,12 @@
+[workspace]
+members = [
+    "crates/classfile",
+    "crates/ggava-runtime",
+    "crates/ggava-stdlib",
+    "crates/ggava-cli",
+]
+resolver = "2"
+
+[profile.release]
+opt-level = 3
+debug-assertions = false
