@@ -1509,13 +1509,36 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("open0", "(JII)I", unixnd_open0),
         ("access0", "(JI)I", unixnd_access0),
         ("realpath0", "(J)[B", unixnd_realpath0),
+        ("mkdir0", "(JI)V", unixnd_mkdir0),
+        ("rmdir0", "(J)V", unixnd_rmdir0),
+        ("unlink0", "(J)V", unixnd_unlink0),
+        ("rename0", "(JJ)V", unixnd_rename0),
         ("openat0", "(IJII)I", unixnd_open0),
         ("close0", "(I)V", unixnd_close0),
         ("read0", "(IJI)I", unixnd_read0),
         ("pread0", "(IJIJ)I", unixnd_pread0),
         ("write0", "(IJI)I", unixnd_write0),
         ("stat0", "(JLsun/nio/fs/UnixFileAttributes;)I", unixnd_stat0),
+        ("lstat0", "(JLsun/nio/fs/UnixFileAttributes;)V", unixnd_lstat0),
         ("strerror", "(I)[B", unixnd_strerror),
+    ]);
+    add(&mut t, "jdk/internal/util/ArraysSupport", &[
+        ("vectorizedMismatch", "(Ljava/lang/Object;JLjava/lang/Object;JII)I", arraysupp_vectorized_mismatch),
+    ]);
+    add(&mut t, "sun/nio/fs/UnixException", &[
+        ("<init>", "(I)V", uxexc_init_i),
+        ("<init>", "(Ljava/lang/String;)V", uxexc_init_s),
+        ("errno", "()I", uxexc_errno),
+        ("setError", "(I)V", uxexc_set_error),
+        ("errorString", "()Ljava/lang/String;", uxexc_error_string),
+        ("getMessage", "()Ljava/lang/String;", uxexc_get_message),
+    ]);
+    add(&mut t, "sun/management/VMManagementImpl", &[
+        ("getVersion0", "()Ljava/lang/String;", vmm_get_version),
+        ("initOptionalSupportFields", "()V", vmm_noop),
+        ("getProcessId", "()I", vmm_get_pid),
+        ("getVmArguments0", "()[Ljava/lang/String;", vmm_get_vmargs),
+        ("getUptime0", "()J", vmm_get_uptime),
     ]);
     add(&mut t, "sun/nio/ch/UnixFileDispatcherImpl", &[
         ("read0", "(Ljava/io/FileDescriptor;JI)I", unixfdi_read0),
@@ -3086,8 +3109,8 @@ fn unix_open(path: &str, flags: i32) -> Result<std::fs::File, i32> {
 
 /// UnixNativeDispatcher.access0(pathJ, modeI)I: 0=exists, 2=write, 4=read,
 /// 6=both. JDK 25 declares this native WITHOUT `throws UnixException` — it
-/// returns 0 on success and a negative errno on failure; the Java callers
-/// (UnixFileSystemProvider.exists etc.) test the value directly.
+/// returns 0 on success and the POSITIVE errno on failure (checkAccess does
+/// `new UnixException(res)` directly with the returned value).
 pub(crate) fn unixnd_access0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let path = nm_path(vm, args[1].as_long());
     let mode = args[2].as_int();
@@ -3104,9 +3127,9 @@ pub(crate) fn unixnd_access0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     if ok {
         Ok(Value::Int(0))
     } else if !exists {
-        Ok(Value::Int(-(2))) // ENOENT
+        Ok(Value::Int(2)) // ENOENT
     } else {
-        Ok(Value::Int(-(13))) // EACCES
+        Ok(Value::Int(13)) // EACCES
     }
 }
 
@@ -5764,6 +5787,31 @@ pub(crate) fn unixnd_stat0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
     }
 }
 
+/// UnixNativeDispatcher.lstat0(J, attrs)V: stat WITHOUT following the final
+/// symlink (declared `void throws UnixException` in JDK 25 — throws on
+/// failure). Files.isDirectory(..., NOFOLLOW_LINKS) / getIfExists use it
+/// after FileAlreadyExistsException to decide whether to rethrow.
+pub(crate) fn unixnd_lstat0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let path = nm_path(vm, args[1].as_long());
+    let attrs = args[2].as_ref();
+    match std::fs::symlink_metadata(&path) {
+        Ok(md) => {
+            let set1 = |vm2: &mut Vm, n: &str, d: &str, v: Value| set_inst_field(vm2, attrs, n, d, v);
+            let ft = md.file_type();
+            set1(vm, "isRegularFile", "Z", Value::Int(ft.is_file() as i32));
+            set1(vm, "isDirectory", "Z", Value::Int(ft.is_dir() as i32));
+            set1(vm, "isSymbolicLink", "Z", Value::Int(ft.is_symlink() as i32));
+            set1(vm, "size", "J", Value::Long(md.len() as i64));
+            set1(vm, "uid", "I", Value::Int(0));
+            set1(vm, "gid", "I", Value::Int(0));
+            set1(vm, "ino", "J", Value::Long(0));
+            set1(vm, "dev", "J", Value::Long(0));
+            Ok(Value::null())
+        }
+        Err(e) => Err(throw_new(vm, "sun/nio/fs/UnixException", Some(&format!("{}", e.raw_os_error().unwrap_or(2))))),
+    }
+}
+
 // ---- UnixFileDispatcherImpl: real file ops through the fd table ------------
 /// fd number from a FileDescriptor ref (fdacc_set stores it).
 fn fd_num_of(fd_ref: ggava_runtime::Ref) -> i32 {
@@ -6588,6 +6636,140 @@ pub(crate) fn unixnd_getcwd(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw
     Ok(Value::Ref(vm.alloc(Obj::ByteArray(dir.into_bytes().into_iter().map(|b| b as i8).collect()))))
 }
 
+/// sun.management.VMManagementImpl natives: the JMX/management layer the
+/// server touches during boot. Version string matches the reference JDK.
+static VMM_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+pub(crate) fn vmm_get_version(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Ref(vm.jstring_utf8("25.0.5.1+2")))
+}
+
+pub(crate) fn vmm_noop(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::null())
+}
+
+pub(crate) fn vmm_get_pid(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(std::process::id() as i32))
+}
+
+pub(crate) fn vmm_get_vmargs(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let s_idx = rcls(vm, "java/lang/String")?;
+    let arr = alloc_ref_array(vm, 0, "java/lang/String".to_string());
+    let _ = s_idx;
+    Ok(Value::Ref(arr))
+}
+
+pub(crate) fn vmm_get_uptime(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let start = VMM_START.get_or_init(std::time::Instant::now);
+    Ok(Value::Long(start.elapsed().as_millis() as i64))
+}
+
+/// jdk.internal.util.ArraysSupport.vectorizedMismatch(Object,J,Object,J,II)I.
+/// Compares `numSplits` units of 2^log2Step bytes between two (primitive)
+/// arrays at the given Unsafe byte offsets (base 16, as unsafe_array_get).
+/// Contract derived from the interpreted callers: -1 when all units are
+/// equal, else the index of the first mismatching unit (>= 0). The callers
+/// return that index directly or resume a byte/element-wise tail loop.
+pub(crate) fn arraysupp_vectorized_mismatch(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let a = args[1].as_ref();
+    let a_off = args[2].as_long();
+    let b = args[3].as_ref();
+    let b_off = args[4].as_long();
+    let n = args[5].as_int().max(0) as usize;
+    let log2 = args[6].as_int().max(0) as usize;
+    let unit = 1usize << log2;
+    for i in 0..n {
+        for j in 0..unit {
+            let pos = (i * unit + j) as i64;
+            let x = unsafe_array_get(vm, a, a_off + pos, 1).map(|v| v.as_int()).unwrap_or(0);
+            let y = unsafe_array_get(vm, b, b_off + pos, 1).map(|v| v.as_int()).unwrap_or(0);
+            if x != y {
+                return Ok(Value::Int(i as i32));
+            }
+        }
+    }
+    Ok(Value::Int(-1))
+}
+
+/// sun.nio.fs.UnixException natives: the errno lives in the `errno` instance
+/// field; translate() compares it against UnixConstants.EEXIST etc. Without
+/// the ctor native the field stays 0 and every error degrades to a generic
+/// FileSystemException (Files.createDirectories rethrows it).
+fn uxexc_obj(vm: &mut Vm, args: &[Value]) -> Result<Ref, Throw> {
+    match args[0].as_ref() {
+        r if r != NULL => Ok(r),
+        _ => Err(throw_new(vm, "java/lang/NullPointerException", None)),
+    }
+}
+
+pub(crate) fn uxexc_init_i(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let r = uxexc_obj(vm, args)?;
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        eprintln!("[uxexc] ctor(I) errno={}", args[1].as_int());
+        if let Some(f) = vm.frames.last() {
+            let cn = vm.classes.get(f.slot.class_idx).name.to_string();
+            eprintln!("[uxexc]   caller={}.{} pc={}", cn, vm.name_int(f.slot.name_id), f.pc);
+        }
+    }
+    put_inst_field(vm, r, "errno", "I", Value::Int(args[1].as_int()));
+    Ok(Value::null())
+}
+
+pub(crate) fn uxexc_init_s(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let r = uxexc_obj(vm, args)?;
+    let msg = args[1].as_ref();
+    // GGava's throw_new passes errnos as the message string ("17"); HotSpot's
+    // natives construct via UnixException(int). A pure number is an errno:
+    // set the field and leave msg null so translateToIOException (which
+    // returns IOException(msg) first when msg != null) reaches the errno
+    // mapping (EEXIST -> FileAlreadyExistsException etc.).
+    if msg != NULL {
+        let s = vm.str_to_string(msg);
+        if let Ok(e) = s.trim().parse::<i32>() {
+            put_inst_field(vm, r, "errno", "I", Value::Int(e));
+            return Ok(Value::null());
+        }
+    }
+    put_inst_field(vm, r, "msg", "Ljava/lang/String;", Value::Ref(msg));
+    Ok(Value::null())
+}
+
+pub(crate) fn uxexc_errno(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let r = uxexc_obj(vm, args)?;
+    match get_field_value_local(vm, r, "errno", "I") {
+        Value::Int(i) => Ok(Value::Int(i)),
+        _ => Ok(Value::Int(0)),
+    }
+}
+
+pub(crate) fn uxexc_set_error(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let r = uxexc_obj(vm, args)?;
+    put_inst_field(vm, r, "errno", "I", Value::Int(args[1].as_int()));
+    Ok(Value::null())
+}
+
+pub(crate) fn uxexc_error_string(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let r = uxexc_obj(vm, args)?;
+    let errno = match get_field_value_local(vm, r, "errno", "I") {
+        Value::Int(i) => i,
+        _ => 0,
+    };
+    let bytes = unixnd_strerror(vm, &[Value::null(), Value::Int(errno)])?;
+    let s = match vm.heap.get(bytes.as_ref()) {
+        Some(Obj::ByteArray(a)) => a.iter().map(|&b| b as u8).collect::<Vec<u8>>(),
+        _ => Vec::new(),
+    };
+    Ok(Value::Ref(vm.jstring_utf8(&String::from_utf8_lossy(&s))))
+}
+
+pub(crate) fn uxexc_get_message(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let r = uxexc_obj(vm, args)?;
+    match get_field_value_local(vm, r, "msg", "Ljava/lang/String;") {
+        Value::Ref(m) if m != NULL => Ok(Value::Ref(m)),
+        _ => uxexc_error_string(vm, args),
+    }
+}
+
 /// UnixNativeDispatcher.realpath0(J)[B: resolve a path to its canonical
 /// absolute form (symlinks and .. collapsed), UTF-8 bytes.
 pub(crate) fn unixnd_realpath0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
@@ -6598,6 +6780,51 @@ pub(crate) fn unixnd_realpath0(vm: &mut Vm, args: &[Value]) -> Result<Value, Thr
         )))),
         Err(e) => Err(throw_new(vm, "sun/nio/fs/UnixException", Some(&format!("{}", e.raw_os_error().unwrap_or(2))))),
     }
+}
+
+/// UnixNativeDispatcher.mkdir0(J, modeI)V: create a directory with the given
+/// permission bits (umask applies as in the real native).
+pub(crate) fn unixnd_mkdir0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    use std::os::unix::fs::DirBuilderExt;
+    let path = nm_path(vm, args[1].as_long());
+    let mode = args[2].as_int();
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        eprintln!("[unixnd] mkdir path={:?} mode={:o}", path, mode);
+    }
+    std::fs::DirBuilder::new()
+        .mode(mode as u32)
+        .create(&path)
+        .map_err(|e| {
+            if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                eprintln!("[unixnd] mkdir err={:?} raw={:?}", e, e.raw_os_error());
+            }
+            throw_new(vm, "sun/nio/fs/UnixException", Some(&format!("{}", e.raw_os_error().unwrap_or(2))))
+        })?;
+    Ok(Value::null())
+}
+
+/// UnixNativeDispatcher.rmdir0(J)V / unlink0(J)V: remove an empty dir / file.
+pub(crate) fn unixnd_rmdir0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let path = nm_path(vm, args[1].as_long());
+    std::fs::remove_dir(&path)
+        .map_err(|e| throw_new(vm, "sun/nio/fs/UnixException", Some(&format!("{}", e.raw_os_error().unwrap_or(2)))))?;
+    Ok(Value::null())
+}
+
+pub(crate) fn unixnd_unlink0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let path = nm_path(vm, args[1].as_long());
+    std::fs::remove_file(&path)
+        .map_err(|e| throw_new(vm, "sun/nio/fs/UnixException", Some(&format!("{}", e.raw_os_error().unwrap_or(2)))))?;
+    Ok(Value::null())
+}
+
+/// UnixNativeDispatcher.rename0(J, J)V.
+pub(crate) fn unixnd_rename0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let from = nm_path(vm, args[1].as_long());
+    let to = nm_path(vm, args[2].as_long());
+    std::fs::rename(&from, &to)
+        .map_err(|e| throw_new(vm, "sun/nio/fs/UnixException", Some(&format!("{}", e.raw_os_error().unwrap_or(2)))))?;
+    Ok(Value::null())
 }
 
 // ==================== Thread ====================
@@ -9627,7 +9854,19 @@ fn static_prop_value(key: &str) -> &'static str {
         "java.home" => "/home/z/my-project/tools/jdk-25.0.5.1+2",
         "java.io.tmpdir" => "/tmp",
         "user.home" => "/home/z",
-        "user.dir" => "/home/z/my-project/GGava",
+        "user.dir" => {
+            // Real process cwd — toAbsolutePath()/createDirectories depend on
+            // it matching where ggava was launched (a hardcoded value broke
+            // Files.createDirectories with relative paths).
+            static USER_DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            USER_DIR
+                .get_or_init(|| {
+                    std::env::current_dir()
+                        .map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or_else(|_| "/".to_string())
+                })
+                .as_str()
+        }
         "user.name" => "ggava",
         "os.name" => "Linux",
         "file.separator" => "/",

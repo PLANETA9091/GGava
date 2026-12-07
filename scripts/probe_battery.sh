@@ -2,7 +2,7 @@
 # 17-probe micro battery: byte-exact stdout+stderr and exit code vs HotSpot 25.
 set -u
 JAVA25="${JAVA25:-/home/z/my-project/tools/jdk/bin}"
-JDK_BASE="${JDK_BASE:-/home/z/my-project/jdk25-flat}"
+JDK_BASE="${JDK_BASE:-/home/z/my-project/jdk25-base}"
 GGAVA="${GGAVA:-./target/release/ggava}"
 SRC="$(dirname "$0")/../probes"
 OUT=/tmp/probe-classes
