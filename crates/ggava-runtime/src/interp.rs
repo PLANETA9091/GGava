@@ -1687,7 +1687,7 @@ fn resolve_lambda_site(
     }
     let sam_desc = cf.cp.method_type(bsm.arguments[0]).map_err(|e| bad_cp(vm, e))?.to_string();
     let indy_desc_dbg = indy_desc.to_string();
-    let (_kind, mhref) = cf.cp.method_handle(bsm.arguments[1]).map_err(|e| bad_cp(vm, e))?;
+    let (mh_kind, mhref) = cf.cp.method_handle(bsm.arguments[1]).map_err(|e| bad_cp(vm, e))?;
     let (tclass, tname, tdesc) = cf
         .cp
         .member_ref(mhref, ggava_classfile::RefKind::Method)
@@ -1765,6 +1765,11 @@ fn resolve_lambda_site(
         ctor: tname == "<init>",
         n_sam,
         cached_obj: NULL,
+        // REF_invokeVirtual (5) / REF_invokeInterface (9) impls dispatch
+        // virtually on the runtime receiver, not through the resolved slot.
+        virtual_impl: (mh_kind == 5 || mh_kind == 9)
+            && impl_slot.flags & ggava_classfile::acc::STATIC == 0
+            && tname != "<init>",
     })
 }
 
@@ -2380,7 +2385,7 @@ pub fn call_virtual_general(
 ) -> Result<Value, Throw> {
     let nid = vm.sid(name);
     let did = vm.sid(desc);
-    if let Some(Obj::Lambda { sam, impl_slot, captured, bound_this, ctor, n_sam, .. }) =
+    if let Some(Obj::Lambda { sam, impl_slot, captured, bound_this, ctor, n_sam, virtual_impl, .. }) =
         vm.heap.get(recv).cloned()
     {
         if sam == (nid, did) {
@@ -2419,6 +2424,19 @@ pub fn call_virtual_general(
             // ([null, params...]); Java impls take bare locals.
             if impl_slot.is_static() && matches!(impl_slot.kind, crate::class::MethodKind::Native(_)) {
                 full.insert(0, Value::null());
+            }
+            // REF_invokeVirtual/Interface impls: the slot resolved the
+            // DECLARED class (e.g. Object::toString → Object.toString); the
+            // runtime receiver's override must win. Dispatch virtually.
+            if virtual_impl {
+                let recv_r = full[0].as_ref();
+                if recv_r == 0 {
+                    return Err(throw_npe(vm, None));
+                }
+                let mname = vm.name_int(impl_slot.name_id).to_string();
+                let mdesc = vm.name_int(impl_slot.desc_id).to_string();
+                let slot = crate::helpers::lookup_virtual(vm, recv_r, &mname, &mdesc)?;
+                return call_slot(vm, slot, &full);
             }
             return call_slot(vm, impl_slot, &full);
         }
@@ -2502,10 +2520,10 @@ fn special_ref_dispatch(
         None
     }
     if kind_tag == 1 {
-        let (sam, impl_slot, captured, bound_this, ctor, n_sam, ifname) = match vm.heap.get(recv)
+        let (sam, impl_slot, captured, bound_this, ctor, n_sam, ifname, virtual_impl) = match vm.heap.get(recv)
         {
-            Some(Obj::Lambda { sam, impl_slot, captured, bound_this, ctor, n_sam, ifname, .. }) => {
-                (*sam, *impl_slot, captured.clone(), *bound_this, *ctor, *n_sam, ifname.clone())
+            Some(Obj::Lambda { sam, impl_slot, captured, bound_this, ctor, n_sam, ifname, virtual_impl, .. }) => {
+                (*sam, *impl_slot, captured.clone(), *bound_this, *ctor, *n_sam, ifname.clone(), *virtual_impl)
             }
             _ => unreachable!(),
         };
@@ -2659,9 +2677,17 @@ fn special_ref_dispatch(
         *pc += 1; // store caller pc before the callee frame is pushed
         // Abstract impl slot = a method reference to an interface method
         // (e.g. List::add) — resolve virtually on the receiver argument.
+        // virtual_impl = REF_invokeVirtual/Interface handle: same rule for
+        // class methods (Object::toString must reach Integer.toString).
         let r = if impl_slot.kind == MethodKind::Abstract {
             let recv2 = full[0].as_ref();
             let slot = itable_lookup_for(vm, recv2, impl_slot.name_id, impl_slot.desc_id)?;
+            dispatch_call(vm, slot, &full, *pc, insn.bc_pc)?
+        } else if virtual_impl {
+            let recv2 = full[0].as_ref();
+            let mname = vm.name_int(impl_slot.name_id).to_string();
+            let mdesc = vm.name_int(impl_slot.desc_id).to_string();
+            let slot = crate::helpers::lookup_virtual(vm, recv2, &mname, &mdesc)?;
             dispatch_call(vm, slot, &full, *pc, insn.bc_pc)?
         } else {
             dispatch_call(vm, impl_slot, &full, *pc, insn.bc_pc)?
@@ -3758,7 +3784,7 @@ fn exec_insn(vm: &mut Vm, q: &QuickMethod, insn: Insn, pc: &mut usize) -> Result
                 Cache::Concat { recipe, desc, constants } => {
                     Value::Ref(exec_string_concat_borrowed(vm, &recipe, &desc, &constants)?)
                 }
-                Cache::LambdaSite { ref ifname, sam, impl_slot, ref captured, bound_this, ctor, n_sam, n_stack, cached_obj } => {
+                Cache::LambdaSite { ref ifname, sam, impl_slot, ref captured, bound_this, ctor, n_sam, n_stack, cached_obj, virtual_impl } => {
                     // Capture-free lambda: return the cached object (a fresh
                     // arena allocation per call flooded the heap — 2.4M
                     // retained lambdas in the block-state phase).
@@ -3782,6 +3808,7 @@ fn exec_insn(vm: &mut Vm, q: &QuickMethod, insn: Insn, pc: &mut usize) -> Result
                         bound_this,
                         ctor,
                         n_sam,
+                        virtual_impl,
                     });
                     if n == 0 && captured.is_empty() {
                         let c2 = Cache::LambdaSite {
@@ -3794,6 +3821,7 @@ fn exec_insn(vm: &mut Vm, q: &QuickMethod, insn: Insn, pc: &mut usize) -> Result
                             n_sam,
                             n_stack,
                             cached_obj: obj,
+                            virtual_impl,
                         };
                         q.caches.borrow_mut()[cache as usize] = c2;
                     }
@@ -3843,7 +3871,7 @@ fn exec_insn(vm: &mut Vm, q: &QuickMethod, insn: Insn, pc: &mut usize) -> Result
                     }
                     // MISS path: indy_cache already popped the runtime
                     // captures into `captured` for this first execution.
-                    Cache::LambdaSite { ifname, sam, impl_slot, captured, bound_this, ctor, n_sam, .. } => {
+                    Cache::LambdaSite { ifname, sam, impl_slot, captured, bound_this, ctor, n_sam, virtual_impl, .. } => {
                         let obj = vm.alloc(Obj::Lambda {
                             ifname,
                             sam,
@@ -3852,6 +3880,7 @@ fn exec_insn(vm: &mut Vm, q: &QuickMethod, insn: Insn, pc: &mut usize) -> Result
                             bound_this,
                             ctor,
                             n_sam,
+                            virtual_impl,
                         });
                         Value::Ref(obj)
                     }

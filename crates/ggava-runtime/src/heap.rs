@@ -116,6 +116,9 @@ pub enum Obj {
         ctor: bool,
         /// Number of SAM parameters (for arg popping at dispatch).
         n_sam: u8,
+        /// BSM impl handle was REF_invokeVirtual/REF_invokeInterface: dispatch
+        /// the impl VIRTUALLY on the first SAM arg (Object::toString etc.).
+        virtual_impl: bool,
     },
     /// invokedynamic ObjectMethods product (record equals/hashCode/
     /// toString); the generated record code invokes it via

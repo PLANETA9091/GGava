@@ -209,6 +209,9 @@ pub enum Cache {
         /// cache one per site instead of leaking an arena object per call.
         /// 0 = not cached (capturing lambdas always allocate).
         cached_obj: u32,
+        /// impl handle is REF_invokeVirtual/REF_invokeInterface: run the impl
+        /// virtually on the first SAM argument at dispatch time.
+        virtual_impl: bool,
     },
     /// ObjectMethods (record) site: 0=equals, 1=hashCode, 2=toString.
     RecordMH { class_idx: u32, kind: u8, comps: Box<[(crate::class::Sid, crate::class::Sid)]> },

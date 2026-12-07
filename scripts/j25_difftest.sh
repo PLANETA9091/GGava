@@ -2,7 +2,7 @@
 # Java 25 differential test: GGava (--jdk mode, real java.base) vs HotSpot 25.
 # Byte-exact stdout+stderr and matching exit codes required for PASS.
 set -u
-JAVA25="${JAVA25:-/home/z/my-project/tools/jdk-25.0.5.1+2/bin}"
+JAVA25="${JAVA25:-/home/z/my-project/tools/jdk/bin}"
 JDK_BASE="${JDK_BASE:-/home/z/my-project/jdk25-base}"
 GGAVA="${GGAVA:-./target/release/ggava}"
 SRC="$(dirname "$0")/../j25/src"
