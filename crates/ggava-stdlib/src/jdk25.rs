@@ -804,6 +804,10 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("ensureMaterializedForStackWalk", "(Ljava/lang/Object;)V", thread_noop),
         ("ensureMaterializedForStackWalk", "(Ljava/lang/Object;)Ljava/lang/Object;", thread_noop_obj),
         ("join", "()V", thread_join),
+        // The corpus join() body delegates to join(J)V — MC's Main.main
+        // keeps the JVM alive through exactly this overload; the
+        // cooperative body-runner must cover both descriptors.
+        ("join", "(J)V", thread_join),
         ("join", "(J)V", thread_join),
         ("sleep", "(J)V", thread_sleep),
         ("currentThread", "()Ljava/lang/Thread;", thread_current),
