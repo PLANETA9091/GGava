@@ -111,11 +111,32 @@ fn boot_and_run(spec: &str, main_class: &str, args: &[String], jdk_dir: Option<&
     let main_class = main_class.to_string();
     let args = args.to_vec();
     let jdk_dir = jdk_dir.map(|s| s.to_string());
-    let h = std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .stack_size(1 << 30)
-        .spawn(move || boot_and_run_inner(&spec, &main_class, &args, jdk_dir.as_deref()))
-        .unwrap();
-    h.join().unwrap()
+        .spawn({
+            let spec = spec.clone();
+            let main_class = main_class.clone();
+            let args = args.clone();
+            move || {
+                eprintln!("[ggava] worker entered main={}", main_class);
+                let r = boot_and_run_inner(&spec, &main_class, &args, jdk_dir.as_deref());
+                eprintln!("[ggava] worker leaving: {:?}", r.as_ref().map(|c| c.to_string()).map_err(|e| e.to_string()));
+                r
+            }
+        });
+    let h = match spawned {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("[ggava] worker spawn FAILED: {e} — falling back to main thread");
+            return boot_and_run_inner(&spec, &main_class, &args, jdk_dir.as_deref());
+        }
+    };
+    let r = h.join().unwrap_or_else(|panic| {
+        eprintln!("[ggava] worker PANICKED: {panic:?}");
+        Ok(1)
+    });
+    eprintln!("[ggava] joined exit={:?}", r.as_ref().map_err(|e| e.to_string()));
+    r
 }
 
 fn boot_and_run_inner(spec: &str, main_class: &str, args: &[String], jdk_dir: Option<&str>) -> Result<i32, VmError> {
