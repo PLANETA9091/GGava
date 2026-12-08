@@ -1188,6 +1188,10 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("copyConstructor", "(Ljava/lang/reflect/Constructor;)Ljava/lang/reflect/Constructor;", jrla_copy_ctor),
     ]);
     add(&mut t, "jdk/internal/access/JavaLangAccess", &[
+        // AbstractInterruptibleChannel.begin/end registers the async-close
+        // hook on the current thread; FileChannelImpl needs it to exist.
+        // We have no async close, so a no-op is the correct semantics.
+        ("blockedOn", "(Lsun/nio/ch/Interruptible;)V", thread_noop),
         ("getEnumConstantsShared", "(Ljava/lang/Class;)[Ljava/lang/Enum;", jla_enum_constants),
         ("join", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;I)Ljava/lang/String;", jla_join),
     ]);
@@ -1329,6 +1333,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("putObject", "(Ljava/lang/Object;JLjava/lang/Object;)V", unsafe_put_obj_volatile),
         ("allocateMemory", "(J)J", unsafe_alloc_mem),
         ("reallocateMemory", "(JJ)J", unsafe_alloc_mem),
+        ("setMemory0", "(Ljava/lang/Object;JJB)V", unsafe_set_memory0),
         ("freeMemory", "(J)V", unsafe_free_mem),
         ("copyMemory", "(Ljava/lang/Object;JLjava/lang/Object;JJ)V", unsafe_copy_mem),
         ("copyMemory", "(JJJ)V", unsafe_copy_mem_addr),
@@ -2982,6 +2987,59 @@ pub(crate) fn unsafe_alloc_mem(vm: &mut Vm, args: &[Value]) -> Result<Value, Thr
 
 pub(crate) fn unsafe_free_mem(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
     let _ = vm;
+    Ok(Value::null())
+}
+
+/// Unsafe.setMemory0(Object, offsetJ, lenJ, valueB)V: fill len bytes with
+/// value. NULL object = absolute arena address (the DirectByteBuffer ctor
+/// zeroes freshly allocated memory through this path); ByteArray = element
+/// bytes (HotSpot base 16). Other heap kinds fall back to the side table.
+pub(crate) fn unsafe_set_memory0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let obj = args[1].as_ref();
+    let off = args[2].as_long();
+    let len = args[3].as_long().max(0) as usize;
+    let val = args[4].as_int() as u8;
+    if obj == NULL {
+        let mut m = native_mem().lock().unwrap();
+        let i = nm_idx(off as u64);
+        if i + len > m.len() {
+            m.resize(i + len, 0);
+        }
+        for b in &mut m[i..i + len] {
+            *b = val;
+        }
+        return Ok(Value::null());
+    }
+    match vm.heap.get_mut(obj) {
+        Some(Obj::ByteArray(a)) => {
+            let start = (off - 16).max(0) as usize;
+            let end = (start + len).min(a.len());
+            for b in &mut a[start..end] {
+                *b = val as i8;
+            }
+        }
+        Some(Obj::IntArray(a)) => {
+            let start = ((off - 16).max(0) / 4) as usize;
+            let end = (start + len / 4).min(a.len());
+            for x in &mut a[start..end] {
+                *x = (val as i8 as i32) * 0x01010101;
+            }
+        }
+        Some(Obj::LongArray(a)) => {
+            let start = ((off - 16).max(0) / 8) as usize;
+            let end = (start + len / 8).min(a.len());
+            let pat = (val as i8 as i64) * 0x0101010101010101;
+            for x in &mut a[start..end] {
+                *x = pat;
+            }
+        }
+        _ => {
+            let mut s = unsafe_side().lock().unwrap();
+            for k in 0..len {
+                s.insert((obj as u64, off + k as i64), Value::Int(val as i8 as i32));
+            }
+        }
+    }
     Ok(Value::null())
 }
 
@@ -5766,24 +5824,20 @@ pub(crate) fn unixnd_write0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
     }
 }
 
-/// stat0: fill a UnixFileAttributes instance from real metadata.
+/// stat0: fill a UnixFileAttributes instance from real metadata. Contract
+/// (JDK 25 wrapper): returns 0 on success, positive errno on failure —
+/// `if (stat0(...) != 0) throw new UnixException(res)`. The class's type
+/// predicates decode st_mode ((st_mode & 0xF000) == 0x4000 for a directory),
+/// so the real struct fields must be filled, not invented booleans.
 pub(crate) fn unixnd_stat0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let path = nm_path(vm, args[1].as_long());
     let attrs = args[2].as_ref();
     match std::fs::metadata(&path) {
         Ok(md) => {
-            let set1 = |vm2: &mut Vm, n: &str, d: &str, v: Value| set_inst_field(vm2, attrs, n, d, v);
-            set1(vm, "isRegularFile", "Z", Value::Int(md.is_file() as i32));
-            set1(vm, "isDirectory", "Z", Value::Int(md.is_dir() as i32));
-            set1(vm, "isSymbolicLink", "Z", Value::Int(0));
-            set1(vm, "size", "J", Value::Long(md.len() as i64));
-            set1(vm, "uid", "I", Value::Int(0));
-            set1(vm, "gid", "I", Value::Int(0));
-            set1(vm, "ino", "J", Value::Long(0));
-            set1(vm, "dev", "J", Value::Long(0));
-            Ok(Value::Int(1))
+            fill_unix_attrs(vm, attrs, &md);
+            Ok(Value::Int(0))
         }
-        Err(_) => Ok(Value::Int(0)),
+        Err(e) => Ok(Value::Int(e.raw_os_error().unwrap_or(2))),
     }
 }
 
@@ -5796,20 +5850,31 @@ pub(crate) fn unixnd_lstat0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
     let attrs = args[2].as_ref();
     match std::fs::symlink_metadata(&path) {
         Ok(md) => {
-            let set1 = |vm2: &mut Vm, n: &str, d: &str, v: Value| set_inst_field(vm2, attrs, n, d, v);
-            let ft = md.file_type();
-            set1(vm, "isRegularFile", "Z", Value::Int(ft.is_file() as i32));
-            set1(vm, "isDirectory", "Z", Value::Int(ft.is_dir() as i32));
-            set1(vm, "isSymbolicLink", "Z", Value::Int(ft.is_symlink() as i32));
-            set1(vm, "size", "J", Value::Long(md.len() as i64));
-            set1(vm, "uid", "I", Value::Int(0));
-            set1(vm, "gid", "I", Value::Int(0));
-            set1(vm, "ino", "J", Value::Long(0));
-            set1(vm, "dev", "J", Value::Long(0));
+            fill_unix_attrs(vm, attrs, &md);
             Ok(Value::null())
         }
         Err(e) => Err(throw_new(vm, "sun/nio/fs/UnixException", Some(&format!("{}", e.raw_os_error().unwrap_or(2))))),
     }
+}
+
+/// Copy a std::fs::Metadata into the corpus's UnixFileAttributes layout.
+fn fill_unix_attrs(vm: &mut Vm, attrs: ggava_runtime::Ref, md: &std::fs::Metadata) {
+    use std::os::unix::fs::MetadataExt;
+    let set1 = |vm2: &mut Vm, n: &str, d: &str, v: Value| set_inst_field(vm2, attrs, n, d, v);
+    set1(vm, "st_mode", "I", Value::Int(md.mode() as i32));
+    set1(vm, "st_ino", "J", Value::Long(md.ino() as i64));
+    set1(vm, "st_dev", "J", Value::Long(md.dev() as i64));
+    set1(vm, "st_rdev", "J", Value::Long(md.rdev() as i64));
+    set1(vm, "st_nlink", "I", Value::Int(md.nlink() as i32));
+    set1(vm, "st_uid", "I", Value::Int(md.uid() as i32));
+    set1(vm, "st_gid", "I", Value::Int(md.gid() as i32));
+    set1(vm, "st_size", "J", Value::Long(md.len() as i64));
+    set1(vm, "st_atime_sec", "J", Value::Long(md.atime() as i64));
+    set1(vm, "st_atime_nsec", "J", Value::Long(md.atime_nsec() as i64));
+    set1(vm, "st_mtime_sec", "J", Value::Long(md.mtime() as i64));
+    set1(vm, "st_mtime_nsec", "J", Value::Long(md.mtime_nsec() as i64));
+    set1(vm, "st_ctime_sec", "J", Value::Long(md.ctime() as i64));
+    set1(vm, "st_ctime_nsec", "J", Value::Long(md.ctime_nsec() as i64));
 }
 
 // ---- UnixFileDispatcherImpl: real file ops through the fd table ------------
