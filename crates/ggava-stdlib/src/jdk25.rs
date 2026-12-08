@@ -1173,14 +1173,19 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("generateSeed", "(I)[B", secrand_gen_seed),
         ("setSeed", "(J)V", thread_noop),
     ]);
-    add(&mut t, "java/security/KeyPairGenerator$Delegate", &[
-        // MC's DedicatedServer RSA keygen runs interpreted BigInteger
-        // Miller-Rabin and OOMs the no-recycle heap before the first server
-        // log line. The pair is only consumed by the client-encryption
-        // handshake (post-boot), so serve a structurally valid KeyPair of
-        // inert instances; real RSA comes with the network milestone.
-        ("generateKeyPair", "()Ljava/security/KeyPair;", kpg_generate_keypair),
-    ]);
+    // generateKeyPair on every class in the engine chain: ggava's virtual
+    // dispatch consults the table by receiver/resolved class, and MC may
+    // reach the RSA SPI through either KeyPairGenerator, its $Delegate, or
+    // the sun.security.rsa SPI classes. Same descriptor on all of them.
+    for kpg_cls in [
+        "java/security/KeyPairGenerator",
+        "java/security/KeyPairGenerator$Delegate",
+        "sun/security/rsa/RSAKeyPairGenerator",
+        "sun/security/rsa/RSAKeyPairGenerator$Legacy",
+        "sun/security/rsa/RSAKeyPairGenerator$PSS",
+    ] {
+        add(&mut t, kpg_cls, &[("generateKeyPair", "()Ljava/security/KeyPair;", kpg_generate_keypair)]);
+    }
     add(&mut t, "jdk/internal/access/SharedSecrets", &[
         ("getJavaLangAccess", "()Ljdk/internal/access/JavaLangAccess;", shared_access),
         ("getJavaLangReflectAccess", "()Ljdk/internal/access/JavaLangReflectAccess;", shared_reflect_access),
