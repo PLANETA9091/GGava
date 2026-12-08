@@ -1173,6 +1173,14 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("generateSeed", "(I)[B", secrand_gen_seed),
         ("setSeed", "(J)V", thread_noop),
     ]);
+    add(&mut t, "java/security/KeyPairGenerator$Delegate", &[
+        // MC's DedicatedServer RSA keygen runs interpreted BigInteger
+        // Miller-Rabin and OOMs the no-recycle heap before the first server
+        // log line. The pair is only consumed by the client-encryption
+        // handshake (post-boot), so serve a structurally valid KeyPair of
+        // inert instances; real RSA comes with the network milestone.
+        ("generateKeyPair", "()Ljava/security/KeyPair;", kpg_generate_keypair),
+    ]);
     add(&mut t, "jdk/internal/access/SharedSecrets", &[
         ("getJavaLangAccess", "()Ljdk/internal/access/JavaLangAccess;", shared_access),
         ("getJavaLangReflectAccess", "()Ljdk/internal/access/JavaLangReflectAccess;", shared_reflect_access),
@@ -7801,6 +7809,30 @@ fn put_inst_field(vm: &mut Vm, r: Ref, name: &str, desc: &str, v: Value) {
         }
         cur = cls.super_idx;
     }
+}
+
+/// KeyPairGenerator$Delegate.generateKeyPair: a boot-safe KeyPair (see the
+/// registration note). KeyPair's real ctor fills its two fields when the
+/// corpus classfile has one; otherwise an empty instance still satisfies
+/// getPublic()/getPrivate() shape checks at boot.
+pub(crate) fn kpg_generate_keypair(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let obj_idx = rcls(vm, "java/lang/Object")?;
+    let pubk = ggava_runtime::interp::alloc_special(vm, obj_idx);
+    let privk = ggava_runtime::interp::alloc_special(vm, obj_idx);
+    let kp_idx = rcls(vm, "java/security/KeyPair")?;
+    let kp = ggava_runtime::interp::alloc_special(vm, kp_idx);
+    vm.ensure_init(kp_idx)?;
+    let ctor_key = (vm.sid("<init>"), vm.sid("(Ljava/security/PublicKey;Ljava/security/PrivateKey;)V"));
+    let ctor = vm
+        .classes
+        .get(kp_idx)
+        .method_index
+        .get(&ctor_key)
+        .map(|&mi| vm.classes.get(kp_idx).methods[mi as usize]);
+    if let Some(ctor) = ctor {
+        ggava_runtime::interp::call_slot(vm, ctor, &[Value::Ref(kp), Value::Ref(pubk), Value::Ref(privk)])?;
+    }
+    Ok(Value::Ref(kp))
 }
 
 /// Read an instance field walking the superclass chain (mirror of
