@@ -2394,8 +2394,12 @@ pub(crate) fn thread_ctor(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     sh_set_field(vm, holder, "terminatingThreadLocals", "Ljava/lang/ThreadLocal$ThreadLocalMap;", Value::null())?;
     set_inst_field(vm, this, "holder", "Ljava/lang/Thread$FieldHolder;", Value::Ref(holder));
     // The runnable lives in our thread table (JDK 25 Thread has no target
-    // field we can rely on).
-    vm.thread_recs.insert(this, (target.as_ref(), false, false));
+    // field we can rely on). A Thread subclass overriding run() (MC's
+    // anonymous "Server thread") has no Runnable target — register SELF as
+    // the runnable so join/drain dispatch the overridden run() on this
+    // instance instead of a null receiver.
+    let rec_runnable = if target == Value::null() { this } else { target.as_ref() };
+    vm.thread_recs.insert(this, (rec_runnable, false, false));
     Ok(Value::null())
 }
 
