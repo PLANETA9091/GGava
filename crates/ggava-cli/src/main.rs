@@ -107,6 +107,9 @@ fn boot_and_run(spec: &str, main_class: &str, args: &[String], jdk_dir: Option<&
     // Deep interpreted recursion (MC's SecureRandom/provider/config chains)
     // blows the default 8MB main-thread stack with a silent SIGSEGV — run
     // the whole VM on a 1GB-stack worker thread instead.
+    // GGAVA_BOOT_DBG=1 turns on the loud worker diagnostics (they must stay
+    // OFF by default: stderr is byte-compared against HotSpot in batteries).
+    let dbg = std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1");
     let spec = spec.to_string();
     let main_class = main_class.to_string();
     let args = args.to_vec();
@@ -119,24 +122,34 @@ fn boot_and_run(spec: &str, main_class: &str, args: &[String], jdk_dir: Option<&
             let main_class = main_class.clone();
             let args = args.clone();
             move || {
-                eprintln!("[ggava] worker entered main={}", main_class);
+                if dbg {
+                    eprintln!("[ggava] worker entered main={}", main_class);
+                }
                 let r = boot_and_run_inner(&spec, &main_class, &args, jd_for_closure.as_deref());
-                eprintln!("[ggava] worker leaving: {:?}", r.as_ref().map(|c| c.to_string()).map_err(|e| e.to_string()));
+                if dbg {
+                    eprintln!("[ggava] worker leaving: {:?}", r.as_ref().map(|c| c.to_string()).map_err(|e| e.to_string()));
+                }
                 r
             }
         });
     let h = match spawned {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("[ggava] worker spawn FAILED: {e} — falling back to main thread");
+            if dbg {
+                eprintln!("[ggava] worker spawn FAILED: {e} — falling back to main thread");
+            }
             return boot_and_run_inner(&spec, &main_class, &args, jdk_dir.as_deref());
         }
     };
     let r = h.join().unwrap_or_else(|panic| {
-        eprintln!("[ggava] worker PANICKED: {panic:?}");
+        if dbg {
+            eprintln!("[ggava] worker PANICKED: {panic:?}");
+        }
         Ok(1)
     });
-    eprintln!("[ggava] joined exit={:?}", r.as_ref().map_err(|e| e.to_string()));
+    if dbg {
+        eprintln!("[ggava] joined exit={:?}", r.as_ref().map_err(|e| e.to_string()));
+    }
     r
 }
 
