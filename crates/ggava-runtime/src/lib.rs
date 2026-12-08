@@ -135,13 +135,31 @@ pub fn drain_non_daemon_threads(vm: &mut Vm) {
             .map(|(t, _)| *t)
             .collect();
         if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
-            let started_count = vm.thread_recs.iter().filter(|(_, (_, s, _))| *s).count();
-            eprintln!(
-                "[ggava] drain: {} rec(s), {} started, {} unfinished non-daemon candidate(s) this pass",
-                vm.thread_recs.len(),
-                started_count,
-                started_unfinished.len()
-            );
+            let recs: Vec<(Ref, bool, bool)> = vm.thread_recs.iter().map(|(t, (_, s, d))| (*t, *s, *d)).collect();
+            let mut lines: Vec<String> = Vec::new();
+            for (t, s, d) in recs {
+                let cname = vm
+                    .heap
+                    .get(t)
+                    .map(|o| match o {
+                        Obj::Instance { class, .. } => vm.classes.get(*class).name.to_string(),
+                        _ => "?".to_string(),
+                    })
+                    .unwrap_or_else(|| "<swept>".to_string());
+                let name = read_field_chain(vm, t, "holder", "Ljava/lang/Thread$FieldHolder;")
+                    .and_then(|h| if let Value::Ref(hr) = h { read_field_chain(vm, hr, "name", "Ljava/lang/String;") } else { None })
+                    .and_then(|v| if let Value::Ref(sr) = v { Some(vm.str_to_string(sr)) } else { None })
+                    .unwrap_or_else(|| "?".to_string());
+                let daemon = match read_field_chain(vm, t, "holder", "Ljava/lang/Thread$FieldHolder;") {
+                    Some(Value::Ref(h)) if h != NULL => {
+                        matches!(read_field_chain(vm, h, "daemon", "Z"), Some(Value::Int(1)))
+                    }
+                    _ => false,
+                };
+                lines.push(format!("{cname}({name}) started={s} done={d} daemon={daemon}"));
+            }
+            lines.sort();
+            eprintln!("[ggava] drain: {} rec(s): {}", vm.thread_recs.len(), lines.join(" | "));
         }
         let mut candidates: Vec<Ref> = Vec::new();
         for t in started_unfinished {
