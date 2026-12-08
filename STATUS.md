@@ -42,3 +42,40 @@
   LevelStorageSource path and the ladder continues at the parent-creation
   loop (Files.createDirectories:689) at time of writing.
 - Suites still 35/35 byte-exact after every fix (17 probes + 18 j25).
+
+## Boot ladder rounds 3-4 (current session)
+
+Pushed commits (branch mc): da273f35, 77af234b, d43065ee.
+Batteries 35/35 on every fix batch (17 probes + 18 j25 difftest).
+
+Ladder rungs cleared this session:
+- stat0/lstat0 rewritten to the real UnixFileAttributes st_mode contract
+  (0=success/errno=failure; isDirectory() decodes st_mode & 0xF000).
+- Unsafe.setMemory0 (arena fill; DirectByteBuffer ctor zeroing).
+- JavaLangAccess.blockedOn -> no-op (async-close hook).
+- sun.nio.ch.FileKey.init (fstat fd -> st_dev/st_ino for FileLockTable).
+- URL.toString/toExternalForm natives (bare resource URLs have no handler;
+  MC vanilla-assets resolution NPE'd before).
+- Paths.get(URI) -> FileSystems.getDefault() + UnixPath(fs, s) (no
+  ServiceLoader provider registry in a no-CDS corpus).
+- UnixNativeDispatcher opendir0/closedir/readdir (ReadDir side table).
+
+Boot progress: past DirectoryLock (session.lock created+locked), past
+vanilla assets resolution, into MC registry phase (net/minecraft/core/
+IdMapper adds visible under GGAVA_OVR=1). Port not yet open.
+
+Open items, in order:
+1. jdk25-base corpus was EMPTIED by a sandbox wipe (0 classes; only the
+   "com" dir shell remains). This is the cause of the nondeterministic
+   instant Ok(0) exits (VM bootstraps against a gutted base corpus and
+   returns silently). Restore: bash scripts/restore_toolchain.sh
+   GITHUB_TOKEN=... (already on PATH) then
+   ln -sfn /home/z/my-project/tools/jdk/lib /home/z/my-project/jdk25-base/lib
+   and verify: find jdk25-base -name '*.class' | wc -l  -> 27015.
+2. NIO socket stack (needed for port 25565): Net.socket0/bind0/listen/
+   accept0/localPort/localInetAddress/getIntOption0/setIntOption0,
+   isIPv6Available0=false etc., EPoll.create/ctl/wait via libc (add
+   libc = "0.2" to ggava-stdlib; crates.io reachable). Port opens at
+   bind+listen; selector only needed for accepting connections after.
+3. boot_and_run diagnostics are in place: worker entered/leaving/panic
+   lines on stderr (d43065ee). Keep them until boot is stable.
