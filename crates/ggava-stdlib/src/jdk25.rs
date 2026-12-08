@@ -1525,6 +1525,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("write0", "(IJI)I", unixnd_write0),
         ("stat0", "(JLsun/nio/fs/UnixFileAttributes;)I", unixnd_stat0),
         ("lstat0", "(JLsun/nio/fs/UnixFileAttributes;)V", unixnd_lstat0),
+        ("opendir0", "(J)J", unixnd_opendir0),
+        ("closedir", "(J)V", unixnd_closedir),
+        ("readdir", "(J)[B", unixnd_readdir),
         ("strerror", "(I)[B", unixnd_strerror),
     ]);
     add(&mut t, "jdk/internal/util/ArraysSupport", &[
@@ -1580,6 +1583,11 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     ]);
     add(&mut t, "sun/nio/ch/FileDispatcherImpl", &[
         ("init0", "()V", load_library_noop),
+    ]);
+    add(&mut t, "sun/nio/ch/FileKey", &[
+        // FileLockTable's identity key: capture (st_dev, st_ino) of the fd
+        // into the caller's long[2]. fstat the raw fd directly.
+        ("init", "(Ljava/io/FileDescriptor;[J)V", filekey_init),
     ]);
     add(&mut t, "jdk/internal/access/SharedSecrets", &[
         ("getJavaLangAccess", "()Ljdk/internal/access/JavaLangAccess;", shared_access),
@@ -1674,6 +1682,14 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     add(&mut t, "java/net/URL", &[
         ("openConnection", "()Ljava/net/URLConnection;", url_open_connection),
         ("openStream", "()Ljava/io/InputStream;", url_open_stream),
+        // Bare resource URLs have no handler; toString/toExternalForm/
+        // toURI must not NPE when MC locates its vanilla assets jar.
+        ("toString", "()Ljava/lang/String;", url_to_external_form),
+        ("toExternalForm", "()Ljava/lang/String;", url_to_external_form),
+    ]);
+    add(&mut t, "java/nio/file/Paths", &[
+        // No ServiceLoader provider registry in a no-CDS corpus.
+        ("get", "(Ljava/net/URI;)Ljava/nio/file/Path;", paths_get_uri),
     ]);
     add(&mut t, "java/net/URLConnection", &[
         ("getInputStream", "()Ljava/io/InputStream;", urlconn_get_input_stream),
@@ -2987,6 +3003,34 @@ pub(crate) fn unsafe_alloc_mem(vm: &mut Vm, args: &[Value]) -> Result<Value, Thr
 
 pub(crate) fn unsafe_free_mem(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
     let _ = vm;
+    Ok(Value::null())
+}
+
+/// FileKey.init(FileDescriptor, long[2])V: capture (st_dev, st_ino) for the
+/// fd — FileLockTable's identity key. fstat the raw fd (ManuallyDrop so the
+/// fd stays open).
+pub(crate) fn filekey_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fdref = args[1].as_ref() as u64;
+    let arr = args[2].as_ref();
+    let fd = fd_side().lock().unwrap().get(&fdref).map(|e| e.0).unwrap_or(-1);
+    let (dev, ino) = if fd >= 0 {
+        use std::os::unix::io::FromRawFd;
+        use std::os::unix::fs::MetadataExt;
+        let f = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
+        match f.metadata() {
+            Ok(md) => (md.dev() as i64, md.ino() as i64),
+            Err(_) => (0, 0),
+        }
+    } else {
+        (0, 0)
+    };
+    match vm.heap.get_mut(arr) {
+        Some(Obj::LongArray(a)) if a.len() >= 2 => {
+            a[0] = dev;
+            a[1] = ino;
+        }
+        _ => {}
+    }
     Ok(Value::null())
 }
 
@@ -5877,6 +5921,50 @@ fn fill_unix_attrs(vm: &mut Vm, attrs: ggava_runtime::Ref, md: &std::fs::Metadat
     set1(vm, "st_ctime_nsec", "J", Value::Long(md.ctime_nsec() as i64));
 }
 
+/// Directory-stream side table for opendir0/closedir/readdir: one ReadDir
+/// iterator per opendir handle, drained by readdir (null = end of stream).
+fn dir_stream_table() -> &'static std::sync::Mutex<std::collections::HashMap<u64, std::fs::ReadDir>> {
+    static T: OnceLock<std::sync::Mutex<std::collections::HashMap<u64, std::fs::ReadDir>>> = OnceLock::new();
+    T.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+static DIR_NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub(crate) fn unixnd_opendir0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let path = nm_path(vm, args[1].as_long());
+    match std::fs::read_dir(&path) {
+        Ok(rd) => {
+            let h = DIR_NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            dir_stream_table().lock().unwrap().insert(h, rd);
+            Ok(Value::Long(h as i64))
+        }
+        Err(e) => Err(throw_new(vm, "sun/nio/fs/UnixException", Some(&format!("{}", e.raw_os_error().unwrap_or(2))))),
+    }
+}
+
+pub(crate) fn unixnd_closedir(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    dir_stream_table().lock().unwrap().remove(&(args[1].as_long() as u64));
+    Ok(Value::null())
+}
+
+/// readdir(handle)[B: next entry name, null at end of stream (the corpus
+/// wrapper checks errno() only after null; end-of-stream is errno 0 here).
+pub(crate) fn unixnd_readdir(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let h = args[1].as_long() as u64;
+    let next = match dir_stream_table().lock().unwrap().get_mut(&h) {
+        Some(rd) => rd.next(),
+        None => None,
+    };
+    match next {
+        Some(Ok(ent)) => {
+            use std::os::unix::ffi::OsStrExt;
+            let bytes: Vec<i8> = ent.file_name().as_bytes().iter().map(|&b| b as i8).collect();
+            Ok(Value::Ref(vm.alloc(Obj::ByteArray(bytes))))
+        }
+        _ => Ok(Value::null()),
+    }
+}
+
 // ---- UnixFileDispatcherImpl: real file ops through the fd table ------------
 /// fd number from a FileDescriptor ref (fdacc_set stores it).
 fn fd_num_of(fd_ref: ggava_runtime::Ref) -> i32 {
@@ -7702,6 +7790,104 @@ fn put_inst_field(vm: &mut Vm, r: Ref, name: &str, desc: &str, v: Value) {
         }
         cur = cls.super_idx;
     }
+}
+
+/// Read an instance field walking the superclass chain (mirror of
+/// put_inst_field).
+fn get_inst_field(vm: &mut Vm, r: Ref, name: &str, desc: &str) -> Option<Value> {
+    let key = (vm.sid(name), vm.sid(desc));
+    let cls_idx = match vm.heap.get(r) {
+        Some(Obj::Instance { class, .. }) => *class,
+        _ => return None,
+    };
+    let mut cur = Some(cls_idx);
+    while let Some(c) = cur {
+        let cls = vm.classes.get(c);
+        if let Some(&off) = cls.inst_idx.get(&key) {
+            if let Some(Obj::Instance { fields, .. }) = vm.heap.get(r) {
+                return Some(fields[off as usize]);
+            }
+            return None;
+        }
+        cur = cls.super_idx;
+    }
+    None
+}
+
+/// URL field as a Rust String ("" for null).
+fn url_field_str(vm: &mut Vm, r: Ref, name: &str) -> String {
+    match get_inst_field(vm, r, name, "Ljava/lang/String;") {
+        Some(v) if v != Value::null() => {
+            let s = v.as_ref();
+            match vm.heap.str_of(s) {
+                Some(u) => String::from_utf16_lossy(u),
+                None => String::new(),
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+/// URL.toExternalForm / toString: the corpus's real method delegates to
+/// handler.toExternalForm, and our bare resource URLs have no handler —
+/// so MC's getLocation().toURI() NPEs. Build the form from the fields
+/// instead (file URLs: protocol + ":" + file).
+pub(crate) fn url_to_external_form(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let r = args[0].as_ref();
+    let proto = url_field_str(vm, r, "protocol");
+    let file = url_field_str(vm, r, "file");
+    let s = if file.is_empty() { proto } else { format!("{proto}:{file}") };
+    Ok(Value::Ref(vm.jstring_utf8(&s)))
+}
+
+/// Paths.get(URI): the corpus's Paths/URI provider machinery needs the
+/// installed-providers ServiceLoader, which a no-CDS corpus can't run —
+/// decode our file URIs ("file:/abs/path") and build the path the same
+/// way Path.of(String) does: FileSystems.getDefault() -> UnixPath(fs, s).
+pub(crate) fn paths_get_uri(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let uri = args[1].as_ref();
+    let full = match get_field_value_local(vm, uri, "string", "Ljava/lang/String;") {
+        Value::Ref(r) if r != NULL => vm.str_to_string(r),
+        _ => String::new(),
+    };
+    let rest = full.strip_prefix("file:").unwrap_or(&full);
+    let path = if rest.starts_with('/') {
+        rest.to_string()
+    } else {
+        format!("/{rest}")
+    };
+    // FileSystems.getDefault() via the real corpus method.
+    let fsidx = vm.resolve_class("java/nio/file/FileSystems").map_err(|_| {
+        throw_new(vm, "java/lang/UnsupportedOperationException", Some("no FileSystems classfile"))
+    })?;
+    let gd_key = (vm.sid("getDefault"), vm.sid("()Ljava/nio/file/FileSystem;"));
+    let get_default = vm
+        .classes
+        .get(fsidx)
+        .method_index
+        .get(&gd_key)
+        .map(|&mi| vm.classes.get(fsidx).methods[mi as usize]);
+    let fs = match get_default {
+        Some(m) => ggava_runtime::interp::call_slot(vm, m, &[])?,
+        None => Value::null(),
+    };
+    let idx = vm.resolve_class("sun/nio/fs/UnixPath").map_err(|_| {
+        throw_new(vm, "java/lang/UnsupportedOperationException", Some("no UnixPath classfile"))
+    })?;
+    let p = ggava_runtime::interp::alloc_special(vm, idx);
+    vm.ensure_init(idx)?;
+    let ctor_key = (vm.sid("<init>"), vm.sid("(Lsun/nio/fs/UnixFileSystem;Ljava/lang/String;)V"));
+    let ctor = vm
+        .classes
+        .get(idx)
+        .method_index
+        .get(&ctor_key)
+        .map(|&mi| vm.classes.get(idx).methods[mi as usize]);
+    if let Some(ctor) = ctor {
+        let s = Value::Ref(vm.jstring_utf8(&path));
+        ggava_runtime::interp::call_slot(vm, ctor, &[Value::Ref(p), fs, s])?;
+    }
+    Ok(Value::Ref(p))
 }
 
 /// Resource search: jdk image dirs first, then the runtime classpath.
