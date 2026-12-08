@@ -79,3 +79,52 @@ Open items, in order:
    bind+listen; selector only needed for accepting connections after.
 3. boot_and_run diagnostics are in place: worker entered/leaving/panic
    lines on stderr (d43065ee). Keep them until boot is stable.
+
+## Boot ladder rounds 5-6 (this session): JVM-lifetime fixes
+
+Pushed commits: 5a700b45, a9722782, e4c3b70e, abcf7add, 88697be7, 38ebc60c.
+Batteries 35/35 at every step.
+
+RUNGS FIXED THIS SESSION:
+1. Boot diagnostics gated behind GGAVA_BOOT_DBG=1 (stderr byte-compare).
+2. JVM lifetime: run_main now DRAINS non-daemon threads after main()
+   returns (ggava-runtime/src/lib.rs drain_non_daemon_threads). Main.main
+   starting the "Server thread" + returning used to kill the process.
+3. Thread.setDaemon real (holder.daemon), Thread.start0 registered —
+   the corpus Thread.start() body calls start0(); without it the server
+   thread never started (proved by the drain rec listing).
+4. thread_ctor: anon Thread subclasses (no Runnable target) register SELF
+   as runnable (null-receiver dispatch was corrupting the boot).
+5. KeyPairGenerator Delegate/RSA SPI generateKeyPair natives (interpreted
+   RSA keygen OOMed the no-recycle heap before the first log line).
+6. server.properties tuned (flat world, no structures, low distances).
+7. Thread.join(J)V registered in the jdk25 block — corpus join() delegates
+   to join(J)V; MC keeps the JVM alive through exactly this overload.
+   THIS IS THE LATEST FIX (38ebc60c) — boot b37 was still running when
+   the session cut off; its result is unknown.
+
+ENV FOR THE BOOT (required):
+  GGAVA_GC_INTERVAL=5000000   (mark-sweep GC; without it the no-recycle
+                              heap OOMs at ~2.8GB in Main's phases)
+  GGAVA_BOOT_DBG=1            (worker/drain diagnostics)
+  GGAVA_SPIN_DBG=1            (optional frame sampler)
+  command: ggava --jdk jdk25-base -cp mc-test/mc-classes \
+           net.minecraft.server.Main --nogui --safeMode
+
+STATE AT CUTOFF: drain listing showed 4 thread recs — Server thread
+started=true with a lambda runnable but daemon=TRUE (unexpected; MC passes
+daemon=false in the 5-arg ctor — check who sets it). join(J)V was the
+missing body-runner; b37 tests it.
+
+NEXT STEPS (in order):
+1. Re-run the boot command above; watch for "Starting minecraft server
+   version" (first initServer log line = the join body-runner works).
+2. If the body runs: next rungs are inside initServer (datapack/worldstem
+   load → NIO socket stack: Net.socket0/bind0/listen/accept0/localPort +
+   EPoll.create/ctl/wait — plan: std::net TcpListener behind bind0,
+   epoll emulation or add libc; the port OPENS at bind+listen).
+3. If the body still doesn't run: check who sets holder.daemon=1 on the
+   Server thread rec (drain skips daemons); consider a drain fallback for
+   the thread named "Server thread".
+4. Batteries (scripts/probe_battery.sh + scripts/j25_difftest.sh) must
+   stay 35/35 after every change; push after every passing rung.
