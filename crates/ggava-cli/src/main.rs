@@ -111,6 +111,7 @@ fn boot_and_run(spec: &str, main_class: &str, args: &[String], jdk_dir: Option<&
     let main_class = main_class.to_string();
     let args = args.to_vec();
     let jdk_dir = jdk_dir.map(|s| s.to_string());
+    let jd_for_closure = jdk_dir.clone();
     let spawned = std::thread::Builder::new()
         .stack_size(1 << 30)
         .spawn({
@@ -119,7 +120,7 @@ fn boot_and_run(spec: &str, main_class: &str, args: &[String], jdk_dir: Option<&
             let args = args.clone();
             move || {
                 eprintln!("[ggava] worker entered main={}", main_class);
-                let r = boot_and_run_inner(&spec, &main_class, &args, jdk_dir.as_deref());
+                let r = boot_and_run_inner(&spec, &main_class, &args, jd_for_closure.as_deref());
                 eprintln!("[ggava] worker leaving: {:?}", r.as_ref().map(|c| c.to_string()).map_err(|e| e.to_string()));
                 r
             }
