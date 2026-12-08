@@ -72,7 +72,16 @@ pub fn run_main(
     vm.flush_out();
     vm.flush_err();
     match r {
-        Ok(_) => Ok(vm.exit_code.unwrap_or(0)),
+        Ok(_) => {
+            // A real JVM outlives main(): the process stays alive while
+            // non-daemon threads run. MC's Main.main starts the non-daemon
+            // "Server thread" and returns — in this cooperative model we
+            // drive those bodies here (runServer binds port 25565 inside).
+            drain_non_daemon_threads(vm);
+            vm.flush_out();
+            vm.flush_err();
+            Ok(vm.exit_code.unwrap_or(0))
+        }
         Err(t) => {
             // Uncaught Java exception: Java-style report, exit code 1.
             if vm.jdk_dir.is_some() {
@@ -87,6 +96,75 @@ pub fn run_main(
             }
             vm.flush_err();
             Ok(1)
+        }
+    }
+}
+
+/// Read an instance field walking the superclass chain.
+fn read_field_chain(vm: &mut Vm, r: Ref, name: &str, desc: &str) -> Option<Value> {
+    let key = (vm.sid(name), vm.sid(desc));
+    let cls_idx = match vm.heap.get(r) {
+        Some(Obj::Instance { class, .. }) => *class,
+        _ => return None,
+    };
+    let mut cur = Some(cls_idx);
+    while let Some(c) = cur {
+        let cls = vm.classes.get(c);
+        if let Some(&off) = cls.inst_idx.get(&key) {
+            if let Some(Obj::Instance { fields, .. }) = vm.heap.get(r) {
+                return Some(fields[off as usize]);
+            }
+            return None;
+        }
+        cur = cls.super_idx;
+    }
+    None
+}
+
+/// Drive every started, unfinished, non-daemon thread body to completion.
+/// A body may start further threads (and its own joins run bodies
+/// cooperatively), so scan repeatedly until no candidates remain. Daemon
+/// threads (holder.daemon=1) are skipped: they die at JVM exit, never keep
+/// it alive.
+pub fn drain_non_daemon_threads(vm: &mut Vm) {
+    loop {
+        let started_unfinished: Vec<Ref> = vm
+            .thread_recs
+            .iter()
+            .filter(|(_, (_, started, done))| *started && !*done)
+            .map(|(t, _)| *t)
+            .collect();
+        let mut candidates: Vec<Ref> = Vec::new();
+        for t in started_unfinished {
+            let daemon = match read_field_chain(vm, t, "holder", "Ljava/lang/Thread$FieldHolder;") {
+                Some(Value::Ref(h)) if h != NULL => {
+                    matches!(read_field_chain(vm, h, "daemon", "Z"), Some(Value::Int(1)))
+                }
+                _ => false,
+            };
+            if !daemon {
+                candidates.push(t);
+            }
+        }
+        if candidates.is_empty() {
+            return;
+        }
+        for t in candidates {
+            let (runnable, started, done) = match vm.thread_recs.get(&t) {
+                Some(v) => *v,
+                None => continue,
+            };
+            if !started || done {
+                continue;
+            }
+            let r = interp::call_virtual_general(vm, runnable, "run", "()V", &[Value::Ref(runnable)]);
+            vm.thread_recs.insert(t, (runnable, true, true));
+            if let Err(th) = r {
+                let (header, trace) = helpers::jdk25_throwable_report(vm, th.exc);
+                eprintln!("Exception in thread \"{:?}\" {header}", runnable);
+                eprint!("{trace}");
+                vm.flush_err();
+            }
         }
     }
 }

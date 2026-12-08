@@ -814,7 +814,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("isInterrupted", "()Z", thread_is_interrupted),
         ("yield", "()V", thread_noop),
         ("setName", "(Ljava/lang/String;)V", thread_set_name),
-        ("setDaemon", "(Z)V", thread_noop),
+        ("setDaemon", "(Z)V", thread_set_daemon),
         ("setPriority", "(I)V", thread_noop),
         ("getState", "()Ljava/lang/Thread$State;", thread_get_state),
         ("scopedValueCache", "()[Ljava/lang/Object;", thread_scoped_value_cache),
@@ -2461,6 +2461,17 @@ pub(crate) fn thread_start(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
     // their own body (registered here with self).
     let e = vm.thread_recs.entry(this).or_insert((this, false, false));
     e.1 = true;
+    Ok(Value::null())
+}
+
+/// Thread.setDaemon(Z): JDK 25 stores the flag in holder.daemon; run_main's
+/// non-daemon drain at JVM-lifetime end reads exactly this field.
+pub(crate) fn thread_set_daemon(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let holder = get_inst_field(vm, this, "holder", "Ljava/lang/Thread$FieldHolder;");
+    if let Some(Value::Ref(h)) = holder {
+        set_inst_field(vm, h, "daemon", "Z", Value::Int(args[1].as_int()));
+    }
     Ok(Value::null())
 }
 

@@ -792,6 +792,18 @@ pub(crate) fn ps_write_char(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
 }
 
 pub(crate) fn system_exit(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // Boot diagnostics: who called System.exit and with what code (gated —
+    // stderr is byte-compared against HotSpot in the batteries).
+    if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
+        let chain: Vec<String> = vm
+            .frames
+            .iter()
+            .rev()
+            .take(8)
+            .map(|f| format!("{}::{}", vm.classes.get(f.slot.class_idx).name, vm.name_int(f.slot.name_id)))
+            .collect();
+        eprintln!("[ggava] System.exit({}) called from: {}", args[1].as_int(), chain.join(" <- "));
+    }
     vm.exit_code = Some(args[1].as_int());
     vm.flush_out();
     vm.flush_err();
