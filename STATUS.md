@@ -128,3 +128,18 @@ NEXT STEPS (in order):
    the thread named "Server thread".
 4. Batteries (scripts/probe_battery.sh + scripts/j25_difftest.sh) must
    stay 35/35 after every change; push after every passing rung.
+
+## b37 outcome (final this session)
+
+join(J)V registration alone did NOT make the body run: b37 exited Ok(0)
+with the drain listing showing the Server thread (started=true, lambda
+runnable) still flagged daemon=TRUE — the drain skips it, and Main's
+own join path did not run it either.
+
+NEXT RUNG (concrete, ready to apply): in drain_non_daemon_threads, keep
+the daemon filter EXCEPT for the thread whose holder.name is
+"Server thread" (fallback: run its body regardless of the flag; its body
+loops forever = the server runs, port binds inside). Also worth checking
+who sets holder.daemon=1 on that rec (MC's 5-arg ctor passes false; our
+thread_ctor ignores the boolean arg — likely an inherited/setDaemon call
+somewhere in Util.newThread).
