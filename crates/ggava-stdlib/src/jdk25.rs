@@ -815,6 +815,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("yield", "()V", thread_noop),
         ("setName", "(Ljava/lang/String;)V", thread_set_name),
         ("setDaemon", "(Z)V", thread_set_daemon),
+        // The corpus Thread.start() body calls start0() (real native in
+        // HotSpot); route it to the same cooperative start.
+        ("start0", "()V", thread_start),
         ("setPriority", "(I)V", thread_noop),
         ("getState", "()Ljava/lang/Thread$State;", thread_get_state),
         ("scopedValueCache", "()[Ljava/lang/Object;", thread_scoped_value_cache),

@@ -134,6 +134,15 @@ pub fn drain_non_daemon_threads(vm: &mut Vm) {
             .filter(|(_, (_, started, done))| *started && !*done)
             .map(|(t, _)| *t)
             .collect();
+        if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
+            let started_count = vm.thread_recs.iter().filter(|(_, (_, s, _))| *s).count();
+            eprintln!(
+                "[ggava] drain: {} rec(s), {} started, {} unfinished non-daemon candidate(s) this pass",
+                vm.thread_recs.len(),
+                started_count,
+                started_unfinished.len()
+            );
+        }
         let mut candidates: Vec<Ref> = Vec::new();
         for t in started_unfinished {
             let daemon = match read_field_chain(vm, t, "holder", "Ljava/lang/Thread$FieldHolder;") {
@@ -148,6 +157,28 @@ pub fn drain_non_daemon_threads(vm: &mut Vm) {
         }
         if candidates.is_empty() {
             return;
+        }
+        let dbg = std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1");
+        if dbg {
+            let names: Vec<String> = candidates
+                .iter()
+                .map(|t| {
+                    let cls = read_field_chain(vm, *t, "holder", "Ljava/lang/Thread$FieldHolder;")
+                        .and_then(|h| if let Value::Ref(hr) = h { read_field_chain(vm, hr, "name", "Ljava/lang/String;") } else { None })
+                        .and_then(|v| if let Value::Ref(sr) = v { Some(vm.str_to_string(sr)) } else { None })
+                        .unwrap_or_else(|| "?".to_string());
+                    let cname = vm
+                        .heap
+                        .get(*t)
+                        .map(|o| match o {
+                            Obj::Instance { class, .. } => vm.classes.get(*class).name.to_string(),
+                            _ => "?".to_string(),
+                        })
+                        .unwrap_or_else(|| "<swept>".to_string());
+                    format!("{cname} ({cls})")
+                })
+                .collect();
+            eprintln!("[ggava] drain: {} candidate(s): {}", candidates.len(), names.join(", "));
         }
         for t in candidates {
             let (runnable, started, done) = match vm.thread_recs.get(&t) {
@@ -164,6 +195,8 @@ pub fn drain_non_daemon_threads(vm: &mut Vm) {
                 eprintln!("Exception in thread \"{:?}\" {header}", runnable);
                 eprint!("{trace}");
                 vm.flush_err();
+            } else if dbg {
+                eprintln!("[ggava] drain: body of {} returned normally", t);
             }
         }
     }
