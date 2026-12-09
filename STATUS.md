@@ -252,3 +252,22 @@ somewhere in Util.newThread).
 - Boot env: keep GGAVA_THROW_DBG OFF for boots (its vm.sid interning
   shifts id ordering; iface-default sort reduces but does not yet
   eliminate the flip). GGAVA_BOOT_DBG=1 is safe and loud.
+
+## Boot ladder round 10: the altMetafactory capture bug (comparator wall)
+
+- The comparingByKey comparator panic (value.rs:93 "expected Ref, got
+  Int(5)") is a LAMBDA-CREATION bug, not a dispatch bug:
+  resolve_lambda_site pushed altMetafactory's variadic tail (flags int,
+  bridge count, markers) into the lambda's captured[] — so the
+  zero-capture ()Comparator lambda for Map.Entry.comparingByKey() was
+  created with captured=[Int(5), Int(0)] (flags=5, bridges=0), and every
+  compare() prepended those ints to the body args; the body then
+  unboxed entry.fields[0] (the hash) via adapt_lambda_arg("I", ref).
+- Fix: parse the altMetafactory tail per spec — args[3]=flags;
+  FLAG_BRIDGES(1) -> [count, MethodType...]; FLAG_MARKERS(4) ->
+  [count, Class...]; only the remainder (real captures) is bound.
+- StreamProbe: sorted(comparingByKey()) pipeline fully green
+  (aa=1/bb=2/cc=3, no panic). Batteries 35/35.
+- Boot expectation: logErrors' sorted-writer now fills; the real registry
+  errors become visible via the SimpleLogger shim; the ladder continues
+  from wherever the load phase stops next.

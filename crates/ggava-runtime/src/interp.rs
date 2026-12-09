@@ -391,6 +391,22 @@ pub fn push_java_frame(vm: &mut Vm, slot: MSlot, args: &[Value]) -> Result<(), T
             li += *w;
         }
     }
+    if std::env::var("GGAVA_LAMBDA_DBG").ok().as_deref() == Some("1")
+        && vm.name_int(slot.name_id).starts_with("lambda$comparingByKey")
+    {
+        let cls_name = vm.classes.get(slot.class_idx).name.to_string();
+        let args_s: Vec<String> = args.iter().map(|v| format!("{v:?}")).collect();
+        let locals0 = frame.locals.first().map(|v| format!("{v:?}")).unwrap_or_default();
+        eprintln!(
+            "[pjf] {}::{}/{} args=[{}] locals0={} widths={:?}",
+            cls_name,
+            vm.name_int(slot.name_id),
+            vm.name_int(slot.desc_id),
+            args_s.join(","),
+            locals0,
+            frame.quick.arg_widths
+        );
+    }
     vm.frames.push(frame);
     Ok(())
 }
@@ -1623,7 +1639,7 @@ fn indy_cache(vm: &mut Vm, q: &QuickMethod, cache: u32, cp_idx: u32) -> Result<C
     let res = if bclass == "java/lang/invoke/LambdaMetafactory"
         && (bname == "metafactory" || bname == "altMetafactory")
     {
-        resolve_lambda_site(vm, cf, &bsm, &mdesc, &mname, cur)?
+        resolve_lambda_site(vm, cf, &bsm, &mdesc, &mname, &bname, cur)?
     } else if (bclass == "java/lang/runtime/ObjectMethods"
         || bclass == "java/lang/invoke/ObjectMethods")
         && bname == "bootstrap"
@@ -1680,6 +1696,7 @@ fn resolve_lambda_site(
     bsm: &ggava_classfile::BootstrapMethod,
     indy_desc: &str,
     sam_name: &str,
+    bname: &str,
     caller_class: u32,
 ) -> Result<Cache, Throw> {
     if bsm.arguments.len() < 3 {
@@ -1718,7 +1735,32 @@ fn resolve_lambda_site(
     for i in (0..indy_params).rev() {
         captured[i] = pop(vm);
     }
-    for &arg in bsm.arguments.iter().skip(3) {
+    // Captures come in two shapes: indy call-site args (modern javac pops
+    // them off the operand stack) and bsm constant args (legacy/altMeta).
+    // altMetafactory's tail is NOT captures: args[3] = flags int, then
+    // FLAG_BRIDGES(1) -> [bridgeCount, MethodType...], FLAG_MARKERS(4) ->
+    // [markerCount, Class...]. Treating flags/counts as captures bound
+    // Int(5)/Int(0) into zero-capture lambdas (Map.Entry.comparingByKey)
+    // and every comparator compare() then unboxed an Entry into Int(5).
+    let mut cap_skip = 3usize;
+    if bname == "altMetafactory" && bsm.arguments.len() > 3 {
+        let flags = resolve_bootstrap_constant(vm, &cf, bsm.arguments[3])?.as_int();
+        cap_skip = 4;
+        if flags & 1 != 0 {
+            if let Some(&cnt_idx) = bsm.arguments.get(4) {
+                let cnt = resolve_bootstrap_constant(vm, &cf, cnt_idx)?.as_int();
+                cap_skip = 5 + cnt.max(0) as usize;
+            }
+        }
+        if flags & 4 != 0 {
+            let idx = cap_skip;
+            if let Some(&cnt_idx) = bsm.arguments.get(idx) {
+                let cnt = resolve_bootstrap_constant(vm, &cf, cnt_idx)?.as_int();
+                cap_skip = idx + 1 + cnt.max(0) as usize;
+            }
+        }
+    }
+    for &arg in bsm.arguments.iter().skip(cap_skip) {
         captured.push(resolve_bootstrap_constant(vm, &cf, arg)?);
     }
     let d = Descriptor::parse(&sam_desc);
@@ -2471,11 +2513,34 @@ fn special_ref_dispatch(
     let d = Descriptor::parse(&mdesc_s);
     let recv_pos = d.params.len() + 1;
     let recv = {
-        let s = &frame(vm).stack;
-        if s.len() < recv_pos {
-            return Ok(None);
+        let (cand, tops): (Value, Vec<String>) = {
+            let s = &frame(vm).stack;
+            if s.len() < recv_pos {
+                return Ok(None);
+            }
+            let cand = s[s.len() - recv_pos].clone();
+            let tops = s.iter().rev().take(6).map(|v| format!("{v:?}")).collect();
+            (cand, tops)
+        };
+        if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") && !matches!(cand, Value::Ref(_)) {
+            let caller = vm.frames.last().map(|f| {
+                format!(
+                    "{}::{} pc={}",
+                    vm.classes.get(f.slot.class_idx).name,
+                    vm.name_int(f.slot.name_id),
+                    f.pc
+                )
+            });
+            eprintln!(
+                "[srd] recv-slot non-Ref! nid={} did={} recv_pos={} caller={:?} stack(top6)={}",
+                vm.name_int(nid),
+                vm.name_int(did),
+                recv_pos,
+                caller,
+                tops.join(" | ")
+            );
         }
-        s[s.len() - recv_pos].as_ref()
+        cand.as_ref()
     };
     let kind_tag = match vm.heap.get(recv) {
         Some(o @ Obj::Lambda { .. }) => 1,
@@ -2626,6 +2691,11 @@ fn special_ref_dispatch(
             return Ok(Some(r));
         }
         let mut user = vec![Value::null(); n_sam as usize];
+        if std::env::var("GGAVA_LAMBDA_DBG").ok().as_deref() == Some("1") {
+            let tops: Vec<String> = frame(vm).stack.iter().rev().take(8).map(|v| format!("{v:?}")).collect();
+            let caller = vm.frames.last().map(|f| format!("{}::{} pc={}", vm.classes.get(f.slot.class_idx).name, vm.name_int(f.slot.name_id), f.pc));
+            eprintln!("[sam-pop] nid={} n_sam={} caller={:?} stack(top8)={}", vm.name_int(nid), n_sam, caller, tops.join(" | "));
+        }
         for i in (0..n_sam as usize).rev() {
             user[i] = pop(vm);
         }
