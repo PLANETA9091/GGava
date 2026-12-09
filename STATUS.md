@@ -271,3 +271,21 @@ somewhere in Util.newThread).
 - Boot expectation: logErrors' sorted-writer now fills; the real registry
   errors become visible via the SimpleLogger shim; the ladder continues
   from wherever the load phase stops next.
+
+## Boot ladder round 11: the pack-root bug (THE registry emptiness)
+
+- PackProbe: the BOOT-built vanilla pack listed ZERO for cat_variant and
+  dimension_type while a directly-built pack (root=data dir) listed 11/4.
+- Cause: pushJarResources resolves the pack roots via Class.getResource
+  ("data/.mcassetsroot") -> Paths.get(url.toURI()).getParent(). Our
+  cls_get_resource (Class-based lookup) emitted a RELATIVE URL
+  (file:data/.mcassetsroot); Paths.get then yielded "/data/.mcassetsroot"
+  and the parent "/data" — the pack walked the filesystem ROOT. Empty
+  listing -> every datapack registry loaded empty -> 13 NON_EMPTY
+  validation failures -> ReportedException -> clean exit before the
+  Server thread ever exists.
+- Fix: cls_get_resource now returns the ABSOLUTE canonicalized
+  classpath-rooted path (same rule as ClassLoader.getResource round 8).
+- PackProbe after fix: cat_variant listed=11, dimension_type listed=4.
+  The CHM-view copies (round 9) make ConcurrentHashMap entrySet/streams
+  iterate; CHMProbe stream-writes + iter-count green.

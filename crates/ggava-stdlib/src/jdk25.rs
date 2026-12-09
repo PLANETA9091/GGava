@@ -9444,10 +9444,16 @@ pub(crate) fn cls_get_resource(vm: &mut Vm, args: &[Value]) -> Result<Value, Thr
     if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
         eprintln!("[cls-res] {name} -> {hit}");
     }
-    if hit {
-        make_url(vm, &name)
-    } else {
-        Ok(Value::null())
+    if !hit {
+        return Ok(Value::null());
+    }
+    // Same rule as ClassLoader.getResource: the URL carries the ABSOLUTE
+    // canonicalized classpath-rooted path. A bare relative name made
+    // Paths.get(url.toURI()) yield "/<name>" and the vanilla pack walked
+    // the filesystem root — every registry loaded empty.
+    match vm.classpath.resource_abs_path(&name) {
+        Some(abs) => make_url(vm, &abs.to_string_lossy()),
+        None => make_url(vm, &name),
     }
 }
 
@@ -9859,12 +9865,22 @@ fn chm_copy_map(vm: &mut Vm, this: Ref) -> Result<Ref, Throw> {
     let hm_idx = rcls(vm, "java/util/LinkedHashMap")?;
     let copy = ggava_runtime::interp::alloc_special(vm, hm_idx);
     vm.ensure_init(hm_idx)?;
-    for (k, v) in hm_iter_order_refs(vm, this) {
-        let put_key = (vm.sid("put"), vm.sid("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"));
-        if let Some(&mi) = vm.classes.get(hm_idx).method_index.get(&put_key) {
-            let slot = vm.classes.get(hm_idx).methods[mi as usize];
-            let _ = ggava_runtime::interp::call_slot(vm, slot, &[Value::Ref(copy), Value::Ref(k), Value::Ref(v)])?;
-        }
+    let pairs = hm_iter_order_refs(vm, this);
+    if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
+        eprintln!("[chm-cp] this={this:?} pairs={}", pairs.len());
+    }
+    let put_slot = ggava_runtime::helpers::lookup_virtual(
+        vm,
+        copy,
+        "put",
+        "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+    )?;
+    for (k, v) in pairs {
+        let _ = ggava_runtime::interp::call_slot(
+            vm,
+            put_slot,
+            &[Value::Ref(copy), Value::Ref(k), Value::Ref(v)],
+        )?;
     }
     Ok(copy)
 }
@@ -11739,6 +11755,9 @@ fn hmitr_make(vm: &mut Vm, args: &[Value], mode: u8) -> Result<Value, Throw> {
         _ => NULL,
     };
     let pairs = hm_iter_order_refs(vm, map);
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        eprintln!("[hmitr] view={view:?} map={map:?} pairs={}", pairs.len());
+    }
     let order: Vec<u32> = pairs.iter().map(|(k, _)| *k as u32).collect();
     let r = vm.alloc(Obj::HashMapItr { map, order, pos: 0, mode });
     Ok(Value::Ref(r))
