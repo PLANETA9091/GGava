@@ -2244,6 +2244,20 @@ fn dispatch_call(
     if std::env::var("GGAVA_DISPATCH_DBG").ok().as_deref() == Some("1") {
         eprintln!("[dispatch] {}::{}{} kind={:?}", if slot.class_idx == u32::MAX { "<native-override>".to_string() } else { vm.classes.get(slot.class_idx).name.to_string() }, vm.name_int(slot.name_id), vm.name_int(slot.desc_id), std::mem::discriminant(&slot.kind));
     }
+    if std::env::var("GGAVA_MC_TRACE").ok().as_deref() == Some("1")
+        && slot.class_idx != u32::MAX
+    {
+        let cn: std::rc::Rc<str> = vm.classes.get(slot.class_idx).name.clone();
+        if cn.starts_with("net/minecraft/server/")
+            || cn.starts_with("net/minecraft/server/dedicated/")
+        {
+            eprintln!(
+                "[mc-call] {}::{}",
+                cn,
+                vm.name_int(slot.name_id)
+            );
+        }
+    }
     match slot.kind {
         MethodKind::Native(f) => {
             let mut full: Vec<Value> = Vec::with_capacity(args.len() + 1);

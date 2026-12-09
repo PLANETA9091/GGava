@@ -307,3 +307,56 @@ somewhere in Util.newThread).
   natives (Net.socket0/bind0/listen, ServerSocketChannelImpl.accept0,
   EPoll.epollCreate/epollCtl/epollWait — corpus classes all present) ->
   port 25565 open.
+
+## Boot ladder round 12: the socket stack + the exact final bug
+
+### Landed (batteries 35/35)
+- sock.rs: REAL kernel-fd socket + epoll natives via FFI:
+  Net.socket0/bind0/listen/connect0/accept (fills InetSocketAddress[0]),
+  shutdown, localPort/localInetAddress/remotePort/remoteInetAddress,
+  getIntOption0/setIntOption0 (real get/setsockopt), poll/pollConnect
+  (real poll(2)), available (FIONREAD), sendOOB/discardOOB, multicast
+  no-ops, pollin/out/err/hup/nval/conn value constants, initIDs;
+  UnixDispatcher.init/close0/preClose0; NativeThread.current0/signal0/
+  supportPendingSignals0; IOUtil configureBlocking (REAL fcntl O_NONBLOCK),
+  fdVal/setfdVal, makePipe (real pipe2), drain/drain1/write1, randomBytes,
+  fdLimit; SocketDispatcher read0/write0/readv0/writev0 (kernel fds x
+  native-memory buffers); EPoll create/ctl/wait + eventSize/eventsOffset/
+  dataOffset.
+  - fd_num_ex: FileDescriptor fd-int fallback (socket fds live in the
+    `fd` field, file fds in fd_side).
+  - InetAddress/Inet4Address/Inet6Address init no-ops, isIPv4Available.
+  - jdk.net.LinuxSocketOptions: all 15 natives (supported=false => JDK
+    skips the options).
+- SockProbe: ServerSocketChannel.open -> configureBlocking(false) ->
+  bind(0.0.0.0:25565) -> SocketChannel.open ALL GREEN. Probes 17/17,
+  difftest 18/18.
+
+### Boot pipeline now runs DEEP
+- MC_TRACE (GGAVA_MC_TRACE=1: [mc-call] traces every
+  net/minecraft/server/** call) shows: DedicatedServerSettings (properties
+  loaded), DedicatedServer ctor, MinecraftServer.configurePackRepository,
+  BuiltInPackSource pack discovery, FolderPackDetector.detectPackResources,
+  createDirectoryPack x2, pathToId...
+- THE FINAL BUG (exact): ArrayIndexOutOfBoundsException "Index 22 out of
+  bounds for length 15" at jdk.internal.util.ArraysSupport.mismatch:549
+  <- java.lang.String.regionMatches:2235, thrown inside
+  BuiltInPackSource::lambda$discoverPacksInPath$0 -> wrapped
+  CompletionException -> ExecutionException -> log4j warn (swallowed —
+  SimpleLogger.isEnabled filters it) -> initServer aborts -> Main exits
+  Ok(0) BEFORE the Server thread.
+- ROOT CAUSE: the corpus String is the JDK25 COMPACT representation
+  (value byte[] + coder). Our Obj::Str synthesizes value/coder on access
+  (synthesize_str_field); strings built by interpreted constructors get
+  coder=0 written via putfield WITHOUT the units being re-laid-out, so one
+  string can end up with coder=0 while its synthesized value/coder views
+  disagree with its units under the mixed-coder regionMatches path.
+- NEXT RUNG (precise): unify the Obj::Str <-> corpus-String field bridge —
+  putfield of value/coder on Obj::Str must RE-LAY-OUT the units (decode
+  the incoming byte[] per the new coder and replace str_units); and
+  synthesize_str_field must derive coder/value strictly from the units.
+  Then the whole String family (regionMatches/mismatch) is representation-
+  consistent. After that: initServer proceeds past pack discovery ->
+  Server thread -> port 25565.
+- Boot env: GGAVA_BOOT_DBG=1 and GGAVA_MC_TRACE=1 are safe; the throw
+  tracer no longer flips behavior (round-9 determinism fixes held).

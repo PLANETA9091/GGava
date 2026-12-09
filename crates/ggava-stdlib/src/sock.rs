@@ -1,0 +1,765 @@
+//! Real sun.nio.ch socket + epoll natives (Linux FFI).
+//!
+//! MC 26.3's DedicatedServer binds 25565 through ServerSocketChannel
+//! (sun.nio.ch.Net / SocketDispatcher) and runs netty selectors through
+//! EPoll. All fds are REAL kernel descriptors; buffer addresses are the
+//! GGava native-memory handles (native_mem) used by the file path.
+
+use crate::jdk25::{fd_num_of, nm_slice, nm_write, rcls, unix_fds};
+use ggava_runtime::interp::call_slot;
+use ggava_runtime::helpers::{default_instance, lookup_special};
+use ggava_runtime::interp::alloc_special;
+use ggava_runtime::throw::Throw;
+use ggava_runtime::value::Value;
+use ggava_runtime::vm::Vm;
+use ggava_runtime::{Obj, Ref, NULL};
+use std::sync::OnceLock;
+
+const AF_INET: i32 = 2;
+const SOCK_STREAM: i32 = 1;
+const SOCK_CLOEXEC: i32 = 0o2000000;
+const SOCK_NONBLOCK: i32 = 0o4000;
+const SOL_SOCKET: i32 = 1;
+const SO_REUSEADDR: i32 = 2;
+const F_GETFL: i32 = 3;
+const F_SETFL: i32 = 4;
+const O_NONBLOCK: i32 = 0o4000;
+const SHUT_RD: i32 = 0;
+const SHUT_WR: i32 = 1;
+const SHUT_RDWR: i32 = 2;
+const EPOLL_CTL_ADD: i32 = 1;
+const EPOLLIN: u32 = 0x1;
+
+#[repr(C)]
+struct SockaddrIn {
+    family: u16,
+    port_be: u16,
+    addr: u32,
+    zero: [u8; 8],
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct EPollEventRaw {
+    events: u32,
+    data: u32,
+    pad: u32,
+}
+
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+extern "C" {
+    fn socket(domain: i32, ty: i32, proto: i32) -> i32;
+    fn poll(fds: *mut PollFd, n: u64, timeout: i32) -> i32;
+    fn getsockopt(fd: i32, level: i32, opt: i32, val: *mut i32, len: *mut u32) -> i32;
+    fn getpeername(fd: i32, addr: *mut SockaddrIn, len: *mut u32) -> i32;
+    fn ioctl(fd: i32, req: i32, arg: *mut i32) -> i32;
+    fn send(fd: i32, buf: *const u8, n: usize, flags: i32) -> isize;
+    fn recv(fd: i32, buf: *mut u8, n: usize, flags: i32) -> isize;
+    fn bind(fd: i32, addr: *const SockaddrIn, len: u32) -> i32;
+    fn listen(fd: i32, backlog: i32) -> i32;
+    fn accept4(fd: i32, addr: *mut SockaddrIn, len: *mut u32, flags: i32) -> i32;
+    fn connect(fd: i32, addr: *const SockaddrIn, len: u32) -> i32;
+    fn getsockname(fd: i32, addr: *mut SockaddrIn, len: *mut u32) -> i32;
+    fn setsockopt(fd: i32, level: i32, opt: i32, val: *const i32, len: u32) -> i32;
+    fn shutdown(fd: i32, how: i32) -> i32;
+    fn close(fd: i32) -> i32;
+    fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32;
+    fn read(fd: i32, buf: *mut u8, n: usize) -> isize;
+    fn write(fd: i32, buf: *const u8, n: usize) -> isize;
+    fn pipe2(pipes: *mut i32, flags: i32) -> i32;
+    fn epoll_create1(flags: i32) -> i32;
+    fn epoll_ctl(epfd: i32, op: i32, fd: i32, ev: *mut EPollEventRaw) -> i32;
+    fn epoll_wait(epfd: i32, evs: *mut EPollEventRaw, n: i32, to: i32) -> i32;
+}
+
+/// Set of fds created through this module (for close bookkeeping with the
+/// file-side unix_fds map).
+fn sock_fds() -> &'static std::sync::Mutex<std::collections::HashSet<i32>> {
+    static S: OnceLock<std::sync::Mutex<std::collections::HashSet<i32>>> = OnceLock::new();
+    S.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+/// InetAddress bytes for an InetAddress/InetSocketAddress ref via the
+/// interpreted getAddress().
+fn inet_addr_bytes(vm: &mut Vm, r: Ref) -> Option<Vec<u8>> {
+    if r == NULL {
+        return None;
+    }
+    let v = ggava_runtime::interp::call_virtual_general(
+        vm,
+        r,
+        "getAddress",
+        "()[B",
+        &[Value::Ref(r)],
+    )
+    .ok()?;
+    match v {
+        Value::Ref(arr) if arr != NULL => {
+            let bytes = match vm.heap.get(arr) {
+                Some(Obj::ByteArray(bs)) => bs.iter().map(|&b| b as u8).collect::<Vec<u8>>(),
+                _ => return None,
+            };
+            if bytes.len() == 4 {
+                Some(bytes)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn sockaddr_from(bytes: [u8; 4], port: u16) -> SockaddrIn {
+    SockaddrIn {
+        family: AF_INET as u16,
+        port_be: port.to_be(),
+        addr: u32::from_ne_bytes(bytes),
+        zero: [0; 8],
+    }
+}
+
+/// Build a real InetSocketAddress for (bytes, port) through interpreted
+/// code and return it.
+fn make_inet_socket_address(vm: &mut Vm, bytes: [u8; 4], port: u16) -> Result<Ref, Throw> {
+    let ia_idx = rcls(vm, "java/net/InetAddress")?;
+    vm.ensure_init(ia_idx)?;
+    let gba_key = (
+        vm.sid("getByAddress"),
+        vm.sid("([B)Ljava/net/InetAddress;"),
+    );
+    let gba_slot = vm
+        .classes
+        .get(ia_idx)
+        .method_index
+        .get(&gba_key)
+        .map(|&mi| vm.classes.get(ia_idx).methods[mi as usize])
+        .ok_or_else(|| throw_err(vm, "InetAddress.getByAddress missing"))?;
+    let barr = vm.alloc(Obj::ByteArray(bytes.iter().map(|&b| b as i8).collect()));
+    let ia = call_slot(vm, gba_slot, &[Value::Ref(barr)])?;
+    let ia_ref = match ia {
+        Value::Ref(r) if r != NULL => r,
+        _ => return Err(throw_err(vm, "getByAddress returned null")),
+    };
+    let isa_idx = rcls(vm, "java/net/InetSocketAddress")?;
+    vm.ensure_init(isa_idx)?;
+    let ctor = lookup_special(vm, isa_idx, "<init>", "(Ljava/net/InetAddress;I)V")
+        .ok_or_else(|| throw_err(vm, "InetSocketAddress ctor missing"))?;
+    let isa = alloc_special(vm, isa_idx);
+    let _ = call_slot(
+        vm,
+        ctor,
+        &[Value::Ref(isa), Value::Ref(ia_ref), Value::Int(port as i32)],
+    )?;
+    Ok(isa)
+}
+
+fn throw_err(vm: &mut Vm, msg: &str) -> Throw {
+    ggava_runtime::helpers::throw_new(vm, "java/net/SocketException", Some(msg))
+}
+
+// ==================== Net ====================
+
+/// fd number with the FileDescriptor-field fallback (socket fds created by
+/// the interpreted Net.toFD live in the `fd` field, not fd_side).
+fn fd_num_ex(vm: &mut Vm, fd_ref: ggava_runtime::Ref) -> i32 {
+    let v = fd_num_of(fd_ref);
+    if v >= 0 || fd_ref == NULL {
+        return v;
+    }
+    match crate::jdk25::get_inst_field(vm, fd_ref, "fd", "I") {
+        Some(Value::Int(x)) => x,
+        _ => -1,
+    }
+}
+
+pub(crate) fn net_socket0(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let fd = unsafe { socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(throw_err(vm, "socket(2) failed"));
+    }
+    sock_fds().lock().unwrap().insert(fd);
+    Ok(Value::Int(fd))
+}
+
+pub(crate) fn net_bind0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // (FileDescriptor fd, boolean preferIPv6, boolean useDualStack,
+    //  InetAddress addr, int port)
+    let fd = fd_num_ex(vm, args[1].as_ref());
+    let addr_r = args[4].as_ref();
+    let port = args[5].as_int().max(0) as u16;
+    let bytes = inet_addr_bytes(vm, addr_r)
+        .and_then(|b| <[u8; 4]>::try_from(b).ok())
+        .unwrap_or([0, 0, 0, 0]);
+    let one: i32 = 1;
+    unsafe {
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, 4);
+        let sa = sockaddr_from(bytes, port);
+        if bind(fd, &sa, std::mem::size_of::<SockaddrIn>() as u32) != 0 {
+            return Err(throw_err(vm, "bind(2) failed"));
+        }
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn net_listen(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = fd_num_ex(vm, args[1].as_ref());
+    let backlog = args[2].as_int();
+    unsafe {
+        listen(fd, backlog);
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn net_connect0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // (boolean preferIPv6, FileDescriptor fd, InetAddress addr, int port)
+    let fd = fd_num_ex(vm, args[2].as_ref());
+    let addr_r = args[3].as_ref();
+    let port = args[4].as_int().max(0) as u16;
+    let bytes = inet_addr_bytes(vm, addr_r)
+        .and_then(|b| <[u8; 4]>::try_from(b).ok())
+        .unwrap_or([0, 0, 0, 0]);
+    let rc = unsafe {
+        let sa = sockaddr_from(bytes, port);
+        connect(fd, &sa, std::mem::size_of::<SockaddrIn>() as u32)
+    };
+    if rc == 0 {
+        Ok(Value::Int(1)) // IOStatus.OK
+    } else {
+        // EINPROGRESS surfaces via poll in the interpreted layer.
+        Ok(Value::Int(-5)) // IOStatus.UNSUPPORTED-ish; poll loop handles
+    }
+}
+
+pub(crate) fn net_accept(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // (FileDescriptor fd, FileDescriptor newfd, InetSocketAddress[] ia)
+    let fd = fd_num_ex(vm, args[1].as_ref());
+    let newfd = args[2].as_ref();
+    let mut sa = SockaddrIn {
+        family: 0,
+        port_be: 0,
+        addr: 0,
+        zero: [0; 8],
+    };
+    let mut len = std::mem::size_of::<SockaddrIn>() as u32;
+    let cfd = unsafe { accept4(fd, &mut sa, &mut len, SOCK_CLOEXEC) };
+    if cfd < 0 {
+        return Err(throw_err(vm, "accept(2) failed"));
+    }
+    sock_fds().lock().unwrap().insert(cfd);
+    // setfdVal(newfd, cfd): write the fd int field directly.
+    set_fd_field(vm, newfd, cfd);
+    // ia[0] = remote address (port big-endian in sockaddr).
+    let port = u16::from_be(sa.port_be);
+    let bytes = sa.addr.to_ne_bytes();
+    if let Value::Ref(arr) = args[3] {
+        if arr != NULL {
+            let isa = make_inet_socket_address(vm, bytes, port)?;
+            if let Some(Obj::RefArray { elems, .. }) = vm.heap.get_mut(arr) {
+                if !elems.is_empty() {
+                    elems[0] = isa;
+                }
+            }
+        }
+    }
+    Ok(Value::Int(cfd))
+}
+
+fn set_fd_field(vm: &mut Vm, fd_ref: Ref, v: i32) {
+    let key = (vm.sid("fd"), vm.sid("I"));
+    if let Some(Obj::Instance { class, fields }) = vm.heap.get_mut(fd_ref) {
+        if let Some(&off) = vm.classes.get(*class).inst_idx.get(&key) {
+            fields[off as usize] = Value::Int(v);
+        }
+    }
+}
+
+pub(crate) fn net_shutdown_fd(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = fd_num_ex(vm, args[1].as_ref());
+    let how = match args[2].as_int() {
+        0 => SHUT_RD,
+        1 => SHUT_WR,
+        _ => SHUT_RDWR,
+    };
+    unsafe {
+        shutdown(fd, how);
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn net_local_port(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = fd_num_ex(vm, args[1].as_ref());
+    let mut sa = SockaddrIn {
+        family: 0,
+        port_be: 0,
+        addr: 0,
+        zero: [0; 8],
+    };
+    let mut len = std::mem::size_of::<SockaddrIn>() as u32;
+    unsafe {
+        getsockname(fd, &mut sa, &mut len);
+    }
+    Ok(Value::Int(u16::from_be(sa.port_be) as i32))
+}
+
+pub(crate) fn net_local_inet_address(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = fd_num_ex(vm, args[1].as_ref());
+    let mut sa = SockaddrIn {
+        family: 0,
+        port_be: 0,
+        addr: 0,
+        zero: [0; 8],
+    };
+    let mut len = std::mem::size_of::<SockaddrIn>() as u32;
+    unsafe {
+        getsockname(fd, &mut sa, &mut len);
+    }
+    let bytes = sa.addr.to_ne_bytes();
+    let ia_idx = rcls(vm, "java/net/InetAddress")?;
+    vm.ensure_init(ia_idx)?;
+    let gba_key = (
+        vm.sid("getByAddress"),
+        vm.sid("([B)Ljava/net/InetAddress;"),
+    );
+    let slot = vm
+        .classes
+        .get(ia_idx)
+        .method_index
+        .get(&gba_key)
+        .map(|&mi| vm.classes.get(ia_idx).methods[mi as usize])
+        .ok_or_else(|| throw_err(vm, "getByAddress missing"))?;
+    let barr = vm.alloc(Obj::ByteArray(bytes.iter().map(|&b| b as i8).collect()));
+    call_slot(vm, slot, &[Value::Ref(barr)])
+}
+
+pub(crate) fn net_true(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(1))
+}
+
+pub(crate) fn net_is_ipv6_available0(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(0))
+}
+
+pub(crate) fn net_is_reuse_port_available0(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(0))
+}
+
+pub(crate) fn net_is_exclusive_bind(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(0))
+}
+
+pub(crate) fn net_should_shutdown_write(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(1))
+}
+
+pub(crate) fn net_false(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(0))
+}
+
+pub(crate) fn unixdispatcher_init(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::null())
+}
+
+pub(crate) fn nativethread_signal0(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::null())
+}
+
+pub(crate) fn nativethread_init(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::null())
+}
+
+pub(crate) fn nativethread_support_pending(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(0))
+}
+
+// ---- Net option/poll family ----
+const POLLIN: i16 = 0x1;
+const POLLOUT: i16 = 0x4;
+const POLLERR: i16 = 0x8;
+const POLLHUP: i16 = 0x10;
+const POLLNVAL: i16 = 0x20;
+
+pub(crate) fn net_pollin_value(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(POLLIN as i32))
+}
+
+pub(crate) fn net_pollout_value(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(POLLOUT as i32))
+}
+
+pub(crate) fn net_pollerr_value(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(POLLERR as i32))
+}
+
+pub(crate) fn net_pollhup_value(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(POLLHUP as i32))
+}
+
+pub(crate) fn net_pollnval_value(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(POLLNVAL as i32))
+}
+
+pub(crate) fn net_pollconn_value(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(POLLOUT as i32))
+}
+
+pub(crate) fn net_poll(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // (FileDescriptor fd, int events, long timeoutMillis) -> revents
+    let fd = fd_num_ex(vm, args[1].as_ref());
+    let events = args[2].as_int() as i16;
+    let timeout = args[3].as_long().min(i32::MAX as i64) as i32;
+    let mut pfd = PollFd { fd, events, revents: 0 };
+    let n = unsafe { poll(&mut pfd, 1, timeout) };
+    if n < 0 {
+        return Ok(Value::Int(-1));
+    }
+    Ok(Value::Int(pfd.revents as i32))
+}
+
+pub(crate) fn net_poll_connect(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = fd_num_ex(vm, args[1].as_ref());
+    let timeout = args[2].as_long().min(i32::MAX as i64) as i32;
+    let mut pfd = PollFd { fd, events: POLLOUT, revents: 0 };
+    let n = unsafe { poll(&mut pfd, 1, timeout) };
+    Ok(Value::Int((n > 0 && (pfd.revents & (POLLOUT | POLLERR | POLLHUP)) != 0) as i32))
+}
+
+pub(crate) fn net_available(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = fd_num_ex(vm, args[1].as_ref());
+    let mut n: i32 = 0;
+    // FIONREAD = 0x541B on Linux
+    let rc = unsafe { ioctl(fd, 0x541B, &mut n) };
+    Ok(Value::Int(if rc == 0 { n } else { 0 }))
+}
+
+pub(crate) fn net_get_int_option0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // (fd, boolean mayNeedCapability, int level, int opt) -> int
+    let fd = fd_num_ex(vm, args[1].as_ref());
+    let level = args[3].as_int();
+    let opt = args[4].as_int();
+    let mut v: i32 = 0;
+    let mut len: u32 = 4;
+    let rc = unsafe { getsockopt(fd, level, opt, &mut v, &mut len) };
+    if rc != 0 {
+        return Err(throw_err(vm, "getsockopt failed"));
+    }
+    Ok(Value::Int(v))
+}
+
+pub(crate) fn net_set_int_option0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // (fd, boolean mayNeedCapability, int level, int opt, int value, boolean isIPv6)
+    let fd = fd_num_ex(vm, args[1].as_ref());
+    let level = args[3].as_int();
+    let opt = args[4].as_int();
+    let value = args[5].as_int();
+    let rc = unsafe { setsockopt(fd, level, opt, &value, 4) };
+    if rc != 0 {
+        return Err(throw_err(vm, "setsockopt failed"));
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn net_remote_port(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = fd_num_ex(vm, args[1].as_ref());
+    let mut sa = SockaddrIn { family: 0, port_be: 0, addr: 0, zero: [0; 8] };
+    let mut len = std::mem::size_of::<SockaddrIn>() as u32;
+    unsafe { getpeername(fd, &mut sa, &mut len); }
+    Ok(Value::Int(u16::from_be(sa.port_be) as i32))
+}
+
+pub(crate) fn net_remote_inet_address(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = fd_num_ex(vm, args[1].as_ref());
+    let mut sa = SockaddrIn { family: 0, port_be: 0, addr: 0, zero: [0; 8] };
+    let mut len = std::mem::size_of::<SockaddrIn>() as u32;
+    unsafe { getpeername(fd, &mut sa, &mut len); }
+    let bytes = sa.addr.to_ne_bytes();
+    let ia_idx = rcls(vm, "java/net/InetAddress")?;
+    vm.ensure_init(ia_idx)?;
+    let key = (vm.sid("getByAddress"), vm.sid("([B)Ljava/net/InetAddress;"));
+    let slot = vm
+        .classes
+        .get(ia_idx)
+        .method_index
+        .get(&key)
+        .map(|&mi| vm.classes.get(ia_idx).methods[mi as usize])
+        .ok_or_else(|| throw_err(vm, "getByAddress missing"))?;
+    let barr = vm.alloc(Obj::ByteArray(bytes.iter().map(|&b| b as i8).collect()));
+    call_slot(vm, slot, &[Value::Ref(barr)])
+}
+
+pub(crate) fn net_send_oob(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = fd_num_ex(vm, args[1].as_ref());
+    let b = [args[2].as_int() as u8];
+    let n = unsafe { send(fd, b.as_ptr(), 1, 0x1) }; // MSG_OOB
+    Ok(Value::Int(n as i32))
+}
+
+pub(crate) fn net_discard_oob(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = fd_num_ex(vm, args[1].as_ref());
+    let mut b = [0u8; 1];
+    let n = unsafe { recv(fd, b.as_mut_ptr(), 1, 0x1) };
+    Ok(Value::Int((n > 0) as i32))
+}
+
+pub(crate) fn net_noop_i(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(0))
+}
+
+pub(crate) fn net_set_interface4(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::null())
+}
+
+pub(crate) fn net_set_interface6(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::null())
+}
+
+pub(crate) fn unixdispatcher_preclose0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let _ = args;
+    Ok(Value::null())
+}
+
+// ==================== NativeThread / UnixDispatcher ====================
+
+pub(crate) fn nativethread_current0(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Long(1))
+}
+
+pub(crate) fn unixdispatcher_close0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = fd_num_ex(vm, args[1].as_ref());
+    unix_fds().lock().unwrap().remove(&fd);
+    unsafe {
+        close(fd);
+    }
+    Ok(Value::null())
+}
+
+// ==================== IOUtil ====================
+
+pub(crate) fn ioutil_configure_blocking_real(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = fd_num_ex(vm, args[1].as_ref());
+    let blocking = args[2].as_int() != 0;
+    unsafe {
+        let cur = fcntl(fd, F_GETFL, 0);
+        if cur < 0 {
+            return Ok(Value::null());
+        }
+        let want = if blocking {
+            cur & !O_NONBLOCK
+        } else {
+            cur | O_NONBLOCK
+        };
+        fcntl(fd, F_SETFL, want);
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn ioutil_fd_val(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(fd_num_of(args[1].as_ref())))
+}
+
+pub(crate) fn ioutil_set_fd_val(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd_ref = args[1].as_ref();
+    let v = args[2].as_int();
+    set_fd_field(vm, fd_ref, v);
+    Ok(Value::null())
+}
+
+pub(crate) fn ioutil_make_pipe(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // JDK: long = (readFd << 32) | writeFd.
+    let mut pipes = [0i32; 2];
+    let nonblock = args[1].as_int() != 0;
+    let flags = if nonblock {
+        SOCK_CLOEXEC | SOCK_NONBLOCK
+    } else {
+        SOCK_CLOEXEC
+    };
+    if unsafe { pipe2(pipes.as_mut_ptr(), flags) } != 0 {
+        return Err(throw_err(vm, "pipe2 failed"));
+    }
+    let packed = ((pipes[0] as i64) << 32) | (pipes[1] as i64 & 0xFFFF_FFFF);
+    Ok(Value::Long(packed))
+}
+
+pub(crate) fn ioutil_drain1(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = args[1].as_int();
+    let mut b = [0u8; 1];
+    let n = unsafe { read(fd, b.as_mut_ptr(), 1) };
+    Ok(Value::Int((n == 1) as i32))
+}
+
+pub(crate) fn ioutil_write1(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = args[1].as_int();
+    let b = [args[2].as_int() as u8];
+    let n = unsafe { write(fd, b.as_ptr(), 1) };
+    Ok(Value::Int(n as i32))
+}
+
+pub(crate) fn ioutil_random_bytes(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let arr = args[1].as_ref();
+    if let Some(Obj::ByteArray(bs)) = vm.heap.get_mut(arr) {
+        for (i, b) in bs.iter_mut().enumerate() {
+            *b = rand_byte().wrapping_add(i as u8) as i8;
+        }
+    }
+    Ok(Value::null())
+}
+
+fn rand_byte() -> u8 {
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u8)
+        .unwrap_or(0);
+    t ^ (t << 3) ^ (t << 6)
+}
+
+pub(crate) fn ioutil_fd_limit(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(1048576))
+}
+
+// ==================== SocketDispatcher ====================
+
+pub(crate) fn sockdisp_read0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = fd_num_ex(vm, args[1].as_ref());
+    let addr = args[2].as_long();
+    let len = args[3].as_int().max(0) as usize;
+    let mut buf = vec![0u8; len];
+    let n = unsafe { read(fd, buf.as_mut_ptr(), len) };
+    if n <= 0 {
+        // 0 bytes = EOF -> -1 (IOStatus.EOF); <0 = error -> -1 as well
+        // (the interpreted layer treats both as "no data").
+        return Ok(Value::Int(if n == 0 { -1 } else { -1 }));
+    }
+    nm_write(addr, &buf[..n as usize]);
+    Ok(Value::Int(n as i32))
+}
+
+pub(crate) fn sockdisp_write0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = fd_num_ex(vm, args[1].as_ref());
+    let addr = args[2].as_long();
+    let len = args[3].as_int().max(0) as usize;
+    let buf = nm_slice(addr, len);
+    let n = unsafe { write(fd, buf.as_ptr(), buf.len()) };
+    if n < 0 {
+        return Ok(Value::Int(-1));
+    }
+    Ok(Value::Int(n as i32))
+}
+
+pub(crate) fn sockdisp_readv0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // iovec array in native memory: [ptr: i64, len: i64] * count.
+    let fd = fd_num_ex(vm, args[1].as_ref());
+    let iov_addr = args[2].as_long();
+    let _count = args[3].as_int();
+    let mut total: i64 = 0;
+    for slot in 0..4 {
+        let base = nm_slice(iov_addr + slot as i64 * 16, 8);
+        let plen = nm_slice(iov_addr + slot as i64 * 16 + 8, 8);
+        let ptr = i64::from_le_bytes(base.try_into().unwrap_or([0; 8]));
+        let ln = i64::from_le_bytes(plen.try_into().unwrap_or([0; 8]));
+        if ptr == 0 || ln <= 0 {
+            break;
+        }
+        let mut buf = vec![0u8; ln as usize];
+        let n = unsafe { read(fd, buf.as_mut_ptr(), buf.len()) };
+        if n <= 0 {
+            break;
+        }
+        nm_write(ptr, &buf[..n as usize]);
+        total += n as i64;
+        if (n as usize) < buf.len() {
+            break;
+        }
+    }
+    Ok(Value::Int(total as i32))
+}
+
+pub(crate) fn sockdisp_writev0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = fd_num_ex(vm, args[1].as_ref());
+    let iov_addr = args[2].as_long();
+    let _count = args[3].as_int();
+    let mut total: i64 = 0;
+    for slot in 0..16 {
+        let base = nm_slice(iov_addr + slot as i64 * 16, 8);
+        let plen = nm_slice(iov_addr + slot as i64 * 16 + 8, 8);
+        let ptr = i64::from_le_bytes(base.try_into().unwrap_or([0; 8]));
+        let ln = i64::from_le_bytes(plen.try_into().unwrap_or([0; 8]));
+        if ptr == 0 || ln <= 0 {
+            break;
+        }
+        let buf = nm_slice(ptr, ln as usize);
+        let n = unsafe { write(fd, buf.as_ptr(), buf.len()) };
+        if n < 0 {
+            break;
+        }
+        total += n as i64;
+        if (n as usize) < buf.len() {
+            break;
+        }
+    }
+    Ok(Value::Int(total as i32))
+}
+
+// ==================== EPoll ====================
+
+pub(crate) fn epoll_create(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let fd = unsafe { epoll_create1(0) };
+    if fd < 0 {
+        return Err(throw_err(vm, "epoll_create1 failed"));
+    }
+    sock_fds().lock().unwrap().insert(fd);
+    Ok(Value::Int(fd))
+}
+
+pub(crate) fn epoll_ctl_nat(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // JDK 25 shape: ctl(int epfd, int op, int fd, int events); data = fd.
+    let epfd = args[1].as_int();
+    let op = args[2].as_int();
+    let fd = args[3].as_int();
+    let events = args[4].as_int() as u32;
+    let mut ev = EPollEventRaw {
+        events,
+        data: fd as u32,
+        pad: 0,
+    };
+    let rc = unsafe { epoll_ctl(epfd, op, fd, &mut ev) };
+    Ok(Value::Int(rc))
+}
+
+pub(crate) fn epoll_wait_nat(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // wait(int epfd, long address, int numEvents, int timeoutMs)
+    let epfd = args[1].as_int();
+    let address = args[2].as_long();
+    let num = args[3].as_int().max(1);
+    let timeout = args[4].as_int();
+    let mut evs = vec![EPollEventRaw::default(); num as usize];
+    let n = unsafe { epoll_wait(epfd, evs.as_mut_ptr(), num, timeout) };
+    if n < 0 {
+        return Ok(Value::Int(-1));
+    }
+    for (i, e) in evs.iter().take(n as usize).enumerate() {
+        let mut bytes = [0u8; 12];
+        bytes[0..4].copy_from_slice(&e.events.to_ne_bytes());
+        bytes[4..8].copy_from_slice(&e.data.to_ne_bytes());
+        nm_write(address + (i as i64 * 12), &bytes);
+    }
+    Ok(Value::Int(n))
+}
+
+pub(crate) fn epoll_event_size(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(12))
+}
+
+pub(crate) fn epoll_events_offset(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(0))
+}
+
+pub(crate) fn epoll_data_offset(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(4))
+}
+
+

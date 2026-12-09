@@ -1,1 +1,2 @@
+# Accepted for GGava boot ladder
 eula=true

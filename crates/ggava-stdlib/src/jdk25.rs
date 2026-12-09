@@ -7,6 +7,7 @@
 //! through the quickened-IR interpreter.
 
 use crate::lang::*;
+use crate::sock;
 use crate::util::*;
 use ggava_runtime::heap::{CompKind, Obj};
 use ggava_runtime::helpers::*;
@@ -31,7 +32,7 @@ use crate::{
 type N = fn(&mut Vm, &[Value]) -> Result<Value, ggava_runtime::throw::Throw>;
 
 /// resolve_class with VmError → Throw conversion for native bodies.
-fn rcls(vm: &mut Vm, name: &str) -> Result<u32, Throw> {
+pub(crate) fn rcls(vm: &mut Vm, name: &str) -> Result<u32, Throw> {
     vm.resolve_class(name)
         .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some(name)))
 }
@@ -1644,15 +1645,117 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("init", "()V", load_library_noop),
         ("current", "()J", native_thread_current),
         ("signal", "(J)V", thread_noop),
+        // JDK 25 corpus shape: current0/signal0/supportPendingSignals0/init
+        ("current0", "()J", sock::nativethread_current0),
+        ("signal0", "(J)V", sock::nativethread_signal0),
+        ("supportPendingSignals0", "()Z", sock::nativethread_support_pending),
+    ]);
+    add(&mut t, "jdk/net/LinuxSocketOptions", &[
+        ("keepAliveOptionsSupported0", "()Z", sock::net_false),
+        ("quickAckSupported0", "()Z", sock::net_false),
+        ("incomingNapiIdSupported0", "()Z", sock::net_false),
+        ("setTcpKeepAliveProbes0", "(II)V", thread_noop),
+        ("setTcpKeepAliveTime0", "(II)V", thread_noop),
+        ("setTcpKeepAliveIntvl0", "(II)V", thread_noop),
+        ("setIpDontFragment0", "(IZZ)V", thread_noop),
+        ("getTcpKeepAliveProbes0", "(I)I", thread_noop_i),
+        ("getTcpKeepAliveTime0", "(I)I", thread_noop_i),
+        ("getTcpKeepAliveIntvl0", "(I)I", thread_noop_i),
+        ("getIpDontFragment0", "(IZ)Z", sock::net_false),
+        ("setQuickAck0", "(IZ)V", thread_noop),
+        ("getQuickAck0", "(I)Z", sock::net_false),
+        ("getSoPeerCred0", "(I)J", thread_noop_l),
+        ("getIncomingNapiId0", "(I)I", thread_noop_i),
+    ]);
+    add(&mut t, "java/net/Inet4Address", &[
+        ("init", "()V", thread_noop),
+    ]);
+    add(&mut t, "java/net/Inet6Address", &[
+        ("init", "()V", thread_noop),
+    ]);
+    add(&mut t, "java/net/InetAddress", &[
+        ("init", "()V", thread_noop),
+        ("isIPv4Available", "()Z", sock::net_true),
+        ("isIPv6Supported", "()Z", sock::net_false),
+    ]);
+    add(&mut t, "sun/nio/ch/UnixDispatcher", &[
+        ("init", "()V", sock::unixdispatcher_init),
+        ("close0", "(Ljava/io/FileDescriptor;)V", sock::unixdispatcher_close0),
+        ("preClose0", "(Ljava/io/FileDescriptor;)V", sock::unixdispatcher_preclose0),
+    ]);
+    // ---------- sun.nio.ch sockets + epoll: REAL kernel fds via FFI ----------
+    add(&mut t, "sun/nio/ch/Net", &[
+        ("socket0", "(ZZZZ)I", sock::net_socket0),
+        ("bind0", "(Ljava/io/FileDescriptor;ZZLjava/net/InetAddress;I)V", sock::net_bind0),
+        ("listen", "(Ljava/io/FileDescriptor;I)V", sock::net_listen),
+        ("connect0", "(ZLjava/io/FileDescriptor;Ljava/net/InetAddress;I)I", sock::net_connect0),
+        ("accept", "(Ljava/io/FileDescriptor;Ljava/io/FileDescriptor;[Ljava/net/InetSocketAddress;)I", sock::net_accept),
+        ("shutdown", "(Ljava/io/FileDescriptor;I)V", sock::net_shutdown_fd),
+        ("localPort", "(Ljava/io/FileDescriptor;)I", sock::net_local_port),
+        ("localInetAddress", "(Ljava/io/FileDescriptor;)Ljava/net/InetAddress;", sock::net_local_inet_address),
+        ("isIPv6Available0", "()Z", sock::net_is_ipv6_available0),
+        ("isReusePortAvailable0", "()Z", sock::net_is_reuse_port_available0),
+        ("isExclusiveBindAvailable", "()I", sock::net_is_exclusive_bind),
+        ("shouldShutdownWriteBeforeClose0", "()Z", sock::net_should_shutdown_write),
+        ("shouldSetBothIPv4AndIPv6Options0", "()Z", sock::net_false),
+        ("canIPv6SocketJoinIPv4Group0", "()Z", sock::net_false),
+        ("canJoin6WithIPv4Group0", "()Z", sock::net_false),
+        ("canUseIPv6OptionsWithIPv4LocalAddress0", "()Z", sock::net_false),
+        ("initIDs", "()V", load_library_noop),
+        ("remotePort", "(Ljava/io/FileDescriptor;)I", sock::net_remote_port),
+        ("remoteInetAddress", "(Ljava/io/FileDescriptor;)Ljava/net/InetAddress;", sock::net_remote_inet_address),
+        ("getIntOption0", "(Ljava/io/FileDescriptor;ZII)I", sock::net_get_int_option0),
+        ("setIntOption0", "(Ljava/io/FileDescriptor;ZIIIZ)V", sock::net_set_int_option0),
+        ("poll", "(Ljava/io/FileDescriptor;IJ)I", sock::net_poll),
+        ("pollConnect", "(Ljava/io/FileDescriptor;J)Z", sock::net_poll_connect),
+        ("available", "(Ljava/io/FileDescriptor;)I", sock::net_available),
+        ("sendOOB", "(Ljava/io/FileDescriptor;B)I", sock::net_send_oob),
+        ("discardOOB", "(Ljava/io/FileDescriptor;)Z", sock::net_discard_oob),
+        ("joinOrDrop4", "(ZLjava/io/FileDescriptor;III)I", sock::net_noop_i),
+        ("blockOrUnblock4", "(ZLjava/io/FileDescriptor;III)I", sock::net_noop_i),
+        ("joinOrDrop6", "(ZLjava/io/FileDescriptor;[BI[B)I", sock::net_noop_i),
+        ("blockOrUnblock6", "(ZLjava/io/FileDescriptor;[BI[B)I", sock::net_noop_i),
+        ("setInterface4", "(Ljava/io/FileDescriptor;I)V", sock::net_set_interface4),
+        ("getInterface4", "(Ljava/io/FileDescriptor;)I", sock::net_noop_i),
+        ("setInterface6", "(Ljava/io/FileDescriptor;I)V", sock::net_set_interface6),
+        ("getInterface6", "(Ljava/io/FileDescriptor;)I", sock::net_noop_i),
+        ("pollinValue", "()S", sock::net_pollin_value),
+        ("polloutValue", "()S", sock::net_pollout_value),
+        ("pollerrValue", "()S", sock::net_pollerr_value),
+        ("pollhupValue", "()S", sock::net_pollhup_value),
+        ("pollnvalValue", "()S", sock::net_pollnval_value),
+        ("pollconnValue", "()S", sock::net_pollconn_value),
+    ]);
+    add(&mut t, "sun/nio/ch/SocketDispatcher", &[
+        ("read0", "(Ljava/io/FileDescriptor;JI)I", sock::sockdisp_read0),
+        ("readv0", "(Ljava/io/FileDescriptor;JI)J", sock::sockdisp_readv0),
+        ("write0", "(Ljava/io/FileDescriptor;JI)I", sock::sockdisp_write0),
+        ("writev0", "(Ljava/io/FileDescriptor;JI)J", sock::sockdisp_writev0),
+    ]);
+    add(&mut t, "sun/nio/ch/EPoll", &[
+        ("eventSize", "()I", sock::epoll_event_size),
+        ("eventsOffset", "()I", sock::epoll_events_offset),
+        ("dataOffset", "()I", sock::epoll_data_offset),
+        ("create", "()I", sock::epoll_create),
+        ("ctl", "(IIII)I", sock::epoll_ctl_nat),
+        ("wait", "(IJII)I", sock::epoll_wait_nat),
     ]);
     add(&mut t, "sun/nio/ch/IOUtil", &[
         ("load", "()V", load_library_noop),
         ("initIDs", "()V", load_library_noop),
         ("drain", "(Ljava/io/FileDescriptor;)V", thread_noop),
-        ("configureBlocking", "(Ljava/io/FileDescriptor;Z)V", thread_noop),
+        ("configureBlocking", "(Ljava/io/FileDescriptor;Z)V", sock::ioutil_configure_blocking_real),
         ("iovMax", "()I", ioutil_iov_max),
         ("writevMax", "()J", ioutil_writev_max),
         ("fdsLimit", "()J", ioutil_fds_limit),
+        ("randomBytes", "([B)Z", sock::ioutil_random_bytes),
+        ("makePipe", "(Z)J", sock::ioutil_make_pipe),
+        ("write1", "(IB)I", sock::ioutil_write1),
+        ("drain", "(I)Z", sock::ioutil_drain1),
+        ("drain1", "(I)I", sock::ioutil_drain1),
+        ("fdVal", "(Ljava/io/FileDescriptor;)I", sock::ioutil_fd_val),
+        ("setfdVal", "(Ljava/io/FileDescriptor;I)V", sock::ioutil_set_fd_val),
+        ("fdLimit", "()I", sock::ioutil_fd_limit),
     ]);
     add(&mut t, "sun/nio/ch/FileDispatcherImpl", &[
         ("init0", "()V", load_library_noop),
@@ -6198,17 +6301,17 @@ pub(crate) fn unixnd_readdir(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
 
 // ---- UnixFileDispatcherImpl: real file ops through the fd table ------------
 /// fd number from a FileDescriptor ref (fdacc_set stores it).
-fn fd_num_of(fd_ref: ggava_runtime::Ref) -> i32 {
+pub(crate) fn fd_num_of(fd_ref: ggava_runtime::Ref) -> i32 {
     fd_side().lock().unwrap().get(&(fd_ref as u64)).map(|e| e.0).unwrap_or(-1)
 }
 
-fn nm_slice(addr: i64, len: usize) -> Vec<u8> {
+pub(crate) fn nm_slice(addr: i64, len: usize) -> Vec<u8> {
     let mem = native_mem().lock().unwrap();
     let i = nm_idx(addr as u64);
     mem.get(i..(i + len).min(mem.len())).map(|x| x.to_vec()).unwrap_or_default()
 }
 
-fn nm_write(addr: i64, bytes: &[u8]) {
+pub(crate) fn nm_write(addr: i64, bytes: &[u8]) {
     let mut mem = native_mem().lock().unwrap();
     let i = nm_idx(addr as u64);
     if i + bytes.len() <= mem.len() {
@@ -6418,6 +6521,10 @@ pub(crate) fn unixfdi_closeintfd(vm: &mut Vm, args: &[Value]) -> Result<Value, T
 }
 
 /// thread_noop_i: noop returning Int(0) (lock0).
+pub(crate) fn thread_noop_l(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Long(0))
+}
+
 pub(crate) fn thread_noop_i(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
     Ok(Value::Int(0))
 }
@@ -8070,7 +8177,7 @@ pub(crate) fn kpg_generate_keypair(vm: &mut Vm, _args: &[Value]) -> Result<Value
 
 /// Read an instance field walking the superclass chain (mirror of
 /// put_inst_field).
-fn get_inst_field(vm: &mut Vm, r: Ref, name: &str, desc: &str) -> Option<Value> {
+pub(crate) fn get_inst_field(vm: &mut Vm, r: Ref, name: &str, desc: &str) -> Option<Value> {
     let key = (vm.sid(name), vm.sid(desc));
     let cls_idx = match vm.heap.get(r) {
         Some(Obj::Instance { class, .. }) => *class,

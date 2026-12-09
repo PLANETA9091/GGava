@@ -8,6 +8,7 @@
 
 mod jdk25;
 mod lang;
+mod sock;
 mod util;
 
 use ggava_runtime::helpers::*;
