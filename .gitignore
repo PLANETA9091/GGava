@@ -10,3 +10,4 @@ corpus/classes/
 *.class
 perf.data*
 flamegraph.svg
+.gh-token
