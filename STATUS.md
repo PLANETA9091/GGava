@@ -211,3 +211,44 @@ somewhere in Util.newThread).
 - b49 (GC on): ZERO RegistryValidator ISEs — the registries LOAD.
   Still exits ~80s with one ERROR RegistryDataLoader + the same 4-rec
   drain; b50 traces the remaining throwable. Batteries 35/35.
+
+## Boot ladder round 9 (b48-P): the world-load pipeline decoded
+
+- Throw tracer ([throw] class (msg) at frames, GGAVA_THROW_DBG) + logger
+  shim (SimpleLogger.logMessage reimplemented: level/name/format/args with
+  Rust-side {} substitution + entrySet walk) turned the boot legible.
+- b48 evidence: ALL 13 NON_EMPTY registries empty -> traced to
+  Class.getClassLoader()=null (cls_null) -> VanillaPackResourcesBuilder
+  .pushJarResources had NO sources; java.nio.file.Files had NO natives.
+  Fixed (round 8, pushed).
+- b49: ZERO RegistryValidator ISEs — registries LOAD. Remaining exit:
+  "ERROR RegistryDataLoader" with EMPTY text -> now decoded:
+  logErrors writes entry details into a StringWriter via
+  entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(...) —
+  the arg logged is a StringWriter whose buffer is EMPTY.
+- Fixed this round (all batteries 35/35):
+  - CHM (ConcurrentHashMap) views: entrySet/keySet/values now return real
+    LinkedHashMap-backed copies of the native core (the interpreted
+    EntrySetView iterated the null internal table -> empty while
+    isEmpty()==false; the registry-error map is a CHM).
+  - valuesToArray/keysToArray ([Object;Z) overloads registered (JDK 25
+    private recycledFlag shape — NoSuchMethodError in slf4j init).
+  - nio walk() now sorts entries (deterministic order).
+  - find_iface_default orders candidates by hierarchy depth (deepest
+    first, ties by name) — ifaces_all is a set of interned ids whose
+    iteration order followed intern-id assignment; ANY new vm.sid() call
+    elsewhere (e.g. a debug tracer) reshuffled it and flipped WHICH
+    interface default method won. This is why boots flipped between
+    runs (b49 0 ISEs vs b50/b51 13 ISEs) — NOT the GC.
+- NEXT RUNG (precise): Map.Entry.comparingByKey() comparator PANICS the
+  VM: value.rs:93 unreachable "expected Ref, got Int(5)" (StreamProbe/
+  MapProbe repro: map.entrySet().stream().sorted(comparingByKey())
+  .forEach(...)). A comparator SAM dispatch misreads the stack (an Int
+  where a Ref is expected). Until fixed, the boot's error-writer fills
+  empty and logErrors reports a bare "Registry loading errors:" line and
+  Main exits Ok(0) before MinecraftServer's ctor. After that rung the
+  real registry errors become visible; then Server thread -> initServer
+  -> NIO socket natives -> port 25565.
+- Boot env: keep GGAVA_THROW_DBG OFF for boots (its vm.sid interning
+  shifts id ordering; iface-default sort reduces but does not yet
+  eliminate the flip). GGAVA_BOOT_DBG=1 is safe and loud.

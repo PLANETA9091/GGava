@@ -464,6 +464,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("values", "()Ljava/util/Collection;", hm_values),
         ("keysToArray", "([Ljava/lang/Object;)[Ljava/lang/Object;", hm_keys_to_array),
         ("valuesToArray", "([Ljava/lang/Object;)[Ljava/lang/Object;", hm_values_to_array),
+        // JDK 25 private overloads: valuesToArray(T[], boolean recycledFlag)
+        ("keysToArray", "([Ljava/lang/Object;Z)[Ljava/lang/Object;", hm_keys_to_array),
+        ("valuesToArray", "([Ljava/lang/Object;Z)[Ljava/lang/Object;", hm_values_to_array),
         ("forEach", "(Ljava/util/function/BiConsumer;)V", hm_for_each),
         ("merge", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;", hm_merge),
         ("computeIfAbsent", "(Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;", hm_compute_if_absent),
@@ -498,6 +501,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("values", "()Ljava/util/Collection;", lhm_values),
         ("keysToArray", "([Ljava/lang/Object;)[Ljava/lang/Object;", hm_keys_to_array),
         ("valuesToArray", "([Ljava/lang/Object;)[Ljava/lang/Object;", hm_values_to_array),
+        // JDK 25 private overloads: valuesToArray(T[], boolean recycledFlag)
+        ("keysToArray", "([Ljava/lang/Object;Z)[Ljava/lang/Object;", hm_keys_to_array),
+        ("valuesToArray", "([Ljava/lang/Object;Z)[Ljava/lang/Object;", hm_values_to_array),
         ("forEach", "(Ljava/util/function/BiConsumer;)V", hm_for_each),
         ("computeIfAbsent", "(Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;", hm_compute_if_absent),
     ]);
@@ -872,6 +878,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("putVal", "(Ljava/lang/Object;Ljava/lang/Object;Z)Ljava/lang/Object;", chm_put_val),
         ("computeIfAbsent", "(Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;", hm_compute_if_absent),
         ("forEach", "(Ljava/util/function/BiConsumer;)V", hm_for_each),
+        ("entrySet", "()Ljava/util/Set;", chm_entry_set),
+        ("keySet", "()Ljava/util/Set;", chm_key_set),
+        ("values", "()Ljava/util/Collection;", chm_values),
     ]);
 
     // ---------- java/util/concurrent/atomic/AtomicInteger ----------
@@ -1472,6 +1481,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("getSystemResource", "(Ljava/lang/String;)Ljava/net/URL;", cl_get_resource_url),
         ("getResourceAsStream", "(Ljava/lang/String;)Ljava/io/InputStream;", cl_get_resource_stream),
         ("getSystemResourceAsStream", "(Ljava/lang/String;)Ljava/io/InputStream;", cl_get_resource_stream),
+    ]);
+    add(&mut t, "org/apache/logging/log4j/simple/SimpleLogger", &[
+        ("logMessage", "(Ljava/lang/String;Lorg/apache/logging/log4j/Level;Lorg/apache/logging/log4j/Marker;Lorg/apache/logging/log4j/message/Message;Ljava/lang/Throwable;)V", simple_log_message),
     ]);
     add(&mut t, "java/nio/file/Files", &[
         // Real FS enumeration: the vanilla pack (FixedPathPackResources)
@@ -8109,6 +8121,13 @@ pub(crate) fn url_to_external_form(vm: &mut Vm, args: &[Value]) -> Result<Value,
 /// decode our file URIs ("file:/abs/path") and build the path the same
 /// way Path.of(String) does: FileSystems.getDefault() -> UnixPath(fs, s).
 pub(crate) fn paths_get_uri(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
+        let s = match get_field_value_local(vm, args[1].as_ref(), "string", "Ljava/lang/String;") {
+            Value::Ref(r) if r != NULL => vm.str_to_string(r),
+            _ => String::new(),
+        };
+        eprintln!("[paths-uri] {s}");
+    }
     let uri = args[1].as_ref();
     let full = match get_field_value_local(vm, uri, "string", "Ljava/lang/String;") {
         Value::Ref(r) if r != NULL => vm.str_to_string(r),
@@ -9421,9 +9440,14 @@ pub(crate) fn cls_get_resource(vm: &mut Vm, args: &[Value]) -> Result<Value, Thr
             None => name0,
         }
     };
-    match resource_bytes(vm, &name) {
-        Some(_) => make_url(vm, &name),
-        None => Ok(Value::null()),
+    let hit = resource_bytes(vm, &name).is_some() || vm.classpath.has_resource_dir(&name);
+    if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
+        eprintln!("[cls-res] {name} -> {hit}");
+    }
+    if hit {
+        make_url(vm, &name)
+    } else {
+        Ok(Value::null())
     }
 }
 
@@ -9450,7 +9474,11 @@ fn boot_loader_instance(vm: &mut Vm) -> Result<Ref, Throw> {
 }
 
 pub(crate) fn cls_get_class_loader(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
-    Ok(Value::Ref(boot_loader_instance(vm)?))
+    let r = boot_loader_instance(vm)?;
+    if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
+        eprintln!("[cl-loader] -> {:?}", r);
+    }
+    Ok(Value::Ref(r))
 }
 
 /// ClassLoader.getResource(String): name used as-is (no package prefixing).
@@ -9461,10 +9489,16 @@ pub(crate) fn cls_get_class_loader(vm: &mut Vm, _args: &[Value]) -> Result<Value
 pub(crate) fn cl_get_resource_url(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let n = args[1].as_ref();
     let name = if n != NULL { vm.str_to_string(n) } else { String::new() };
-    if let Some(abs) = vm.classpath.resource_abs_path(&name) {
-        make_url(vm, &abs.to_string_lossy())
-    } else {
-        Ok(Value::null())
+    let abs = vm.classpath.resource_abs_path(&name);
+    if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
+        match &abs {
+            Some(p) => eprintln!("[cl-res] {name} -> {}", p.display()),
+            None => eprintln!("[cl-res] {name} -> NONE"),
+        }
+    }
+    match abs {
+        Some(p) => make_url(vm, &p.to_string_lossy()),
+        None => Ok(Value::null()),
     }
 }
 
@@ -9558,8 +9592,9 @@ fn stream_of_strings(vm: &mut Vm, paths: Vec<String>) -> Result<Value, Throw> {
 
 fn nio_walk_recursive(root: &str, out: &mut Vec<String>) {
     if let Ok(rd) = std::fs::read_dir(root) {
-        for e in rd.flatten() {
-            let p = e.path();
+        let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for p in entries {
             let ps = p.to_string_lossy().to_string();
             out.push(ps.clone());
             if p.is_dir() {
@@ -9624,6 +9659,244 @@ pub(crate) fn files_read_all_bytes(vm: &mut Vm, args: &[Value]) -> Result<Value,
         }
         Err(_) => Err(throw_new(vm, "java/nio/file/NoSuchFileException", Some(&root))),
     }
+}
+
+
+/// log4j-simple SimpleLogger.logMessage: the interpreted formatting chain
+/// produced EMPTY messages ("ERROR RegistryDataLoader " with no text),
+/// blinding every boot-diagnostic rung. Reimplement directly: level,
+/// logger name, formatted message, then the throwable's stack trace.
+pub(crate) fn simple_log_message(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let level_r = args[2].as_ref();
+    let msg_r = args[4].as_ref();
+    let thr_r = args[5].as_ref();
+    let mut out = String::new();
+    if level_r != NULL {
+        if let Ok(v) = ggava_runtime::interp::call_virtual_general(
+            vm,
+            level_r,
+            "toString",
+            "()Ljava/lang/String;",
+            &[Value::Ref(level_r)],
+        ) {
+            if let Value::Ref(sr) = v {
+                out.push_str(&vm.str_to_string(sr));
+            }
+        }
+    }
+    out.push(' ');
+    if let Some(Value::Ref(nr)) = get_inst_field(vm, this, "name", "Ljava/lang/String;") {
+        if nr != NULL {
+            out.push_str(&vm.str_to_string(nr));
+        }
+    }
+    out.push_str(": ");
+    let mut msg_printed = false;
+    if msg_r != NULL {
+        let mcls = vm
+            .heap
+            .get(msg_r)
+            .map(|o| match o {
+                Obj::Instance { class, .. } => vm.classes.get(*class).name.to_string(),
+                _ => "?".to_string(),
+            })
+            .unwrap_or_else(|| "?".to_string());
+        if let Ok(v) = ggava_runtime::interp::call_virtual_general(
+            vm,
+            msg_r,
+            "getFormat",
+            "()Ljava/lang/String;",
+            &[Value::Ref(msg_r)],
+        ) {
+            if let Value::Ref(sr) = v {
+                if sr != NULL {
+                    out.push_str("[fmt=");
+                    out.push_str(&vm.str_to_string(sr));
+                    out.push(']');
+                }
+            }
+        }
+        out.push_str("[cls=");
+        out.push_str(&mcls);
+        out.push(']');
+        // The interpreted getFormattedMessage chain returns null inside
+        // ggava; substitute "{}" placeholders here in Rust against the
+        // message's real parameters (each arg stringified via toString).
+        let mut params: Vec<Value> = Vec::new();
+        if let Ok(v) = ggava_runtime::interp::call_virtual_general(
+            vm,
+            msg_r,
+            "getParameters",
+            "()[Ljava/lang/Object;",
+            &[Value::Ref(msg_r)],
+        ) {
+            if let Value::Ref(arr) = v {
+                if let Some(Obj::RefArray { elems, .. }) = vm.heap.get(arr) {
+                    params = elems.iter().map(|&r| Value::Ref(r)).collect();
+                }
+            }
+        }
+        if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
+            let acls = params.first().and_then(|v| match v {
+                Value::Ref(r) if *r != NULL => vm.heap.get(*r).map(|o| match o {
+                    Obj::Instance { class, .. } => vm.classes.get(*class).name.to_string(),
+                    _ => format!("{:?}", std::mem::discriminant(o)),
+                }),
+                _ => Some("null/none".into()),
+            });
+            eprintln!("[log-shim] params={} arg0={:?}", params.len(), acls);
+        }
+        let fmt = out.clone();
+        let start = fmt.find("[fmt=").map(|i| i + 5).unwrap_or(0);
+        let pattern = &fmt[start..fmt.rfind("][cls=").unwrap_or(fmt.len())];
+        let mut text = String::new();
+        let mut pit = params.iter();
+        let mut rest = pattern;
+        while let Some(pos) = rest.find("{}") {
+            text.push_str(&rest[..pos]);
+            rest = &rest[pos + 2..];
+            let arg = pit.next();
+            match arg {
+                Some(Value::Ref(ar)) if *ar != NULL => {
+                    let s = ggava_runtime::interp::call_virtual_general(
+                        vm,
+                        *ar,
+                        "toString",
+                        "()Ljava/lang/String;",
+                        &[Value::Ref(*ar)],
+                    )
+                    .ok()
+                    .and_then(|v| match v {
+                        Value::Ref(sr) if sr != NULL => Some(vm.str_to_string(sr)),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| "<unprintable>".to_string());
+                    text.push_str(&s);
+                    // Map arg with a broken toString: walk entrySet() by
+                    // hand so the actual registry errors surface.
+                    let is_map = ggava_runtime::interp::runtime_class_of_ref(vm, *ar)
+                        .ok()
+                        .map(|ci| {
+                            vm.classes.get(ci).ifaces_all.iter().any(|&nid| {
+                                vm.name_int(nid) == "java/util/Map"
+                            }) || vm.classes.get(ci).name.as_ref() == "java/util/HashMap"
+                        })
+                        .unwrap_or(false);
+                    if is_map {
+                        let empty = Value::null();
+                        let call1 = |vm: &mut Vm, recv: Ref, n: &str, d: &str| -> Result<Value, Throw> {
+                            ggava_runtime::interp::call_virtual_general(vm, recv, n, d, &[Value::Ref(recv)])
+                        };
+                        let s_idx = rcls(vm, "java/util/Set")?;
+                        let _ = s_idx;
+                        if let Ok(es) = call1(vm, *ar, "entrySet", "()Ljava/util/Set;") {
+                            if let Value::Ref(set) = es {
+                                if set != NULL {
+                                    if let Ok(it) = call1(vm, set, "iterator", "()Ljava/util/Iterator;") {
+                                        if let Value::Ref(itr) = it {
+                                            let mut guard = 0;
+                                            loop {
+                                                guard += 1;
+                                                if guard > 200 { break; }
+                                                let has = call1(vm, itr, "hasNext", "()Z").map(|v| v.as_int()).unwrap_or(0);
+                                                if has == 0 { break; }
+                                                let ent = match call1(vm, itr, "next", "()Ljava/lang/Object;") {
+                                                    Ok(v) => match v { Value::Ref(r) if r != NULL => r, _ => break },
+                                                    Err(_) => break,
+                                                };
+                                                let k = call1(vm, ent, "getKey", "()Ljava/lang/Object;").ok();
+                                                let v = call1(vm, ent, "getValue", "()Ljava/lang/Object;").ok();
+                                                let show = |vm: &mut Vm, r: Ref| -> String {
+                                                    ggava_runtime::interp::call_virtual_general(vm, r, "toString", "()Ljava/lang/String;", &[Value::Ref(r)])
+                                                        .ok()
+                                                        .and_then(|v| match v { Value::Ref(sr) if sr != NULL => Some(vm.str_to_string(sr)), _ => None })
+                                                        .unwrap_or_else(|| "<unprintable>".to_string())
+                                                };
+                                                let ks = match k { Some(Value::Ref(r)) if r != NULL => show(vm, r), _ => "<null>".into() };
+                                                let vs = match v { Some(Value::Ref(r)) if r != NULL => show(vm, r), _ => "<null>".into() };
+                                                text.push_str(&format!("\n  ENTRY {} = {}", ks, vs));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let _ = empty;
+                    }
+                }
+                Some(_) => text.push_str("null"),
+                None => text.push_str("{}"),
+            }
+        }
+        text.push_str(rest);
+        out.push_str(&text);
+        msg_printed = true;
+    }
+    if !msg_printed {
+        out.push_str("<EMPTY>");
+    }
+    eprintln!("{out}");
+    if thr_r != NULL {
+        let _ = ggava_runtime::interp::call_virtual_general(
+            vm,
+            thr_r,
+            "printStackTrace",
+            "()V",
+            &[Value::Ref(thr_r)],
+        );
+    }
+    Ok(Value::null())
+}
+
+
+/// ConcurrentHashMap views: the interpreted EntrySetView/KeySetView read
+/// the CHM-internal table (null on the GGava native core) and iterate
+/// EMPTY while isEmpty()/size() see the entries. The registry-error map is
+/// a CHM, so logErrors produced an empty report string. Serve real,
+/// read-only copies backed by the native core.
+fn chm_copy_map(vm: &mut Vm, this: Ref) -> Result<Ref, Throw> {
+    let hm_idx = rcls(vm, "java/util/LinkedHashMap")?;
+    let copy = ggava_runtime::interp::alloc_special(vm, hm_idx);
+    vm.ensure_init(hm_idx)?;
+    for (k, v) in hm_iter_order_refs(vm, this) {
+        let put_key = (vm.sid("put"), vm.sid("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"));
+        if let Some(&mi) = vm.classes.get(hm_idx).method_index.get(&put_key) {
+            let slot = vm.classes.get(hm_idx).methods[mi as usize];
+            let _ = ggava_runtime::interp::call_slot(vm, slot, &[Value::Ref(copy), Value::Ref(k), Value::Ref(v)])?;
+        }
+    }
+    Ok(copy)
+}
+
+pub(crate) fn chm_entry_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let copy = chm_copy_map(vm, this)?;
+    let es_idx = rcls(vm, "java/util/LinkedHashMap$LinkedEntrySet")?;
+    let fields = default_instance(vm, es_idx);
+    let r = vm.alloc(Obj::Instance { class: es_idx, fields });
+    set_inst_field(vm, r, "this$0", "Ljava/util/LinkedHashMap;", Value::Ref(copy));
+    Ok(Value::Ref(r))
+}
+
+pub(crate) fn chm_key_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let copy = chm_copy_map(vm, this)?;
+    let ks_idx = rcls(vm, "java/util/LinkedHashMap$LinkedKeySet")?;
+    let fields = default_instance(vm, ks_idx);
+    let r = vm.alloc(Obj::Instance { class: ks_idx, fields });
+    set_inst_field(vm, r, "this$0", "Ljava/util/LinkedHashMap;", Value::Ref(copy));
+    Ok(Value::Ref(r))
+}
+
+pub(crate) fn chm_values(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let copy = chm_copy_map(vm, this)?;
+    let vs_idx = rcls(vm, "java/util/LinkedHashMap$LinkedValues")?;
+    let fields = default_instance(vm, vs_idx);
+    let r = vm.alloc(Obj::Instance { class: vs_idx, fields });
+    set_inst_field(vm, r, "this$0", "Ljava/util/LinkedHashMap;", Value::Ref(copy));
+    Ok(Value::Ref(r))
 }
 
 /// Method mirror -> dispatch slot registry (getMethod/invoke).

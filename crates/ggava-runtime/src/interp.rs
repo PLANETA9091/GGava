@@ -2501,6 +2501,24 @@ fn special_ref_dispatch(
                 cands.push(c);
             }
         }
+        // DETERMINISTIC CANDIDATE ORDER: ifaces_all is a set of interned
+        // name ids whose iteration order follows intern-id assignment, so
+        // any new vm.sid() call elsewhere (even inside a debug tracer)
+        // reshuffled it and silently flipped WHICH interface's default
+        // method won. JVM spec: the MOST SPECIFIC interface wins. Order
+        // candidates by hierarchy depth (deepest first), ties by name.
+        let mut depths: Vec<(u32, u32, String)> = Vec::with_capacity(cands.len());
+        for &c in &cands {
+            let mut d = 0u32;
+            let mut cur = Some(c);
+            while let Some(x) = cur {
+                d += 1;
+                cur = vm.classes.get(x).super_idx;
+            }
+            depths.push((d, c, vm.classes.get(c).name.to_string()));
+        }
+        depths.sort_by(|a, b| b.0.cmp(&a.0).then(a.2.cmp(&b.2)));
+        let cands: Vec<u32> = depths.into_iter().map(|(_, c, _)| c).collect();
         for c in cands {
             let cls = vm.classes.get(c);
             let mut slot = None;
