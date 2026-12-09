@@ -289,3 +289,21 @@ somewhere in Util.newThread).
 - PackProbe after fix: cat_variant listed=11, dimension_type listed=4.
   The CHM-view copies (round 9) make ConcurrentHashMap entrySet/streams
   iterate; CHMProbe stream-writes + iter-count green.
+
+## Boot ladder round 11 result (boot R, post pack-root fix)
+
+- "Errors in element" count: 0 — ALL datapack registries (cat/pig/wolf/
+  cow/chicken/frog/painting variants, worldgen, everything) now LOAD.
+  The 13-empty-registries wall is fully down.
+- Boot R still exits Ok(0) with the same 4-rec drain AFTER the world-load
+  completes — the next break is downstream of the world-load (Main's
+  post-load path toward MinecraftServer ctor / DedicatedServer). No new
+  error lines: check [throw] tracer + ggava-t traces around the
+  world-load completion in the next session.
+- State: pushed through c3538e4a. Batteries 35/35 (probe 17 + difftest
+  18). Boot env: GGAVA_BOOT_DBG=1 (safe); keep GGAVA_THROW_DBG off.
+- Remaining ladder: (1) find the post-world-load exit, (2) Server thread
+  body via join/drain, (3) DedicatedServer initServer, (4) NIO socket
+  natives (Net.socket0/bind0/listen, ServerSocketChannelImpl.accept0,
+  EPoll.epollCreate/epollCtl/epollWait — corpus classes all present) ->
+  port 25565 open.
