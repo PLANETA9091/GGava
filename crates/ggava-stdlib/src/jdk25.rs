@@ -169,8 +169,8 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("getPrimitiveClass", "(Ljava/lang/String;)Ljava/lang/Class;", cls_primitive),
         ("getEnumConstantsShared", "()[Ljava/lang/Object;", cls_enum_constants),
         ("getEnumConstants", "()[Ljava/lang/Object;", cls_enum_constants),
-        ("getClassLoader", "()Ljava/lang/ClassLoader;", cls_null),
-        ("getClassLoader0", "()Ljava/lang/ClassLoader;", cls_null),
+        ("getClassLoader", "()Ljava/lang/ClassLoader;", cls_get_class_loader),
+        ("getClassLoader0", "()Ljava/lang/ClassLoader;", cls_get_class_loader),
         // VM intrinsic: resolve through GGava's own global classpath.
         ("forName0", "(Ljava/lang/String;ZLjava/lang/ClassLoader;Ljava/lang/Class;)Ljava/lang/Class;", cls_for_name0),
         ("getDeclaredField", "(Ljava/lang/String;)Ljava/lang/reflect/Field;", cls_get_declared_field),
@@ -1468,6 +1468,25 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     add(&mut t, "java/lang/ClassLoader", &[
         ("getSystemResources", "(Ljava/lang/String;)Ljava/util/Enumeration;", cl_resource_enumeration),
         ("getResources", "(Ljava/lang/String;)Ljava/util/Enumeration;", cl_resource_enumeration),
+        ("getResource", "(Ljava/lang/String;)Ljava/net/URL;", cl_get_resource_url),
+        ("getSystemResource", "(Ljava/lang/String;)Ljava/net/URL;", cl_get_resource_url),
+        ("getResourceAsStream", "(Ljava/lang/String;)Ljava/io/InputStream;", cl_get_resource_stream),
+        ("getSystemResourceAsStream", "(Ljava/lang/String;)Ljava/io/InputStream;", cl_get_resource_stream),
+    ]);
+    add(&mut t, "java/nio/file/Files", &[
+        // Real FS enumeration: the vanilla pack (FixedPathPackResources)
+        // walks the classpath dir through these. Varargs shapes as call
+        // sites compile them, plus the plain single-arg shapes.
+        ("exists", "(Ljava/nio/file/Path;[Ljava/nio/file/LinkOption;)Z", files_exists),
+        ("exists", "(Ljava/nio/file/Path;)Z", files_exists),
+        ("isDirectory", "(Ljava/nio/file/Path;[Ljava/nio/file/LinkOption;)Z", files_is_directory),
+        ("isDirectory", "(Ljava/nio/file/Path;)Z", files_is_directory),
+        ("isRegularFile", "(Ljava/nio/file/Path;[Ljava/nio/file/LinkOption;)Z", files_is_regular_file),
+        ("isRegularFile", "(Ljava/nio/file/Path;)Z", files_is_regular_file),
+        ("walk", "(Ljava/nio/file/Path;[Ljava/nio/file/FileVisitOption;)Ljava/util/stream/Stream;", files_walk),
+        ("walk", "(Ljava/nio/file/Path;)Ljava/util/stream/Stream;", files_walk),
+        ("list", "(Ljava/nio/file/Path;)Ljava/util/stream/Stream;", files_list),
+        ("readAllBytes", "(Ljava/nio/file/Path;)[B", files_read_all_bytes),
     ]);
     add(&mut t, "java/lang/invoke/VarHandles", &[
         ("makeArrayElementHandle", "(Ljava/lang/Class;)Ljava/lang/invoke/VarHandle;", lookup_array_vh),
@@ -7229,6 +7248,27 @@ pub(crate) fn thr_fill_trace0(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
 /// and friends run as real bytecode afterwards.
 pub(crate) fn thr_fill_trace(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
+    if std::env::var("GGAVA_THROW_DBG").ok().as_deref() == Some("1") {
+        let cls = vm
+            .heap
+            .get(this)
+            .map(|o| match o {
+                Obj::Instance { class, .. } => vm.classes.get(*class).name.to_string(),
+                _ => "?".to_string(),
+            })
+            .unwrap_or_else(|| "?".to_string());
+        let msg = match get_inst_field(vm, this, "detailMessage", "Ljava/lang/String;") {
+            Some(Value::Ref(sr)) if sr != ggava_runtime::NULL => vm.str_to_string(sr),
+            _ => String::new(),
+        };
+        let callers: Vec<String> = vm
+            .capture_frames_structured()
+            .into_iter()
+            .take(2)
+            .map(|(c, m, _, l, _)| format!("{c}.{m}:{l}"))
+            .collect();
+        eprintln!("[throw] {cls} ({msg}) at {}", callers.join(" <- "));
+    }
     let ste_idx = rcls(vm, "java/lang/StackTraceElement")?;
     let key_class = (vm.sid("declaringClass"), vm.sid("Ljava/lang/String;"));
     let key_method = (vm.sid("methodName"), vm.sid("Ljava/lang/String;"));
@@ -9388,6 +9428,203 @@ pub(crate) fn cls_get_resource(vm: &mut Vm, args: &[Value]) -> Result<Value, Thr
 }
 
 use std::sync::OnceLock;
+
+/// The single real ClassLoader instance Class.getClassLoader() returns.
+/// Rooted via native_fields so GC cannot sweep the singleton. MC's
+/// VanillaPackResourcesBuilder.pushJarResources walks ClassLoader ->
+/// getResource("data") -> Path -> getParent; a null loader silently
+/// produced a pack with ZERO sources and every registry loaded empty.
+fn boot_loader_instance(vm: &mut Vm) -> Result<Ref, Throw> {
+    static LOADER: OnceLock<Mutex<u64>> = OnceLock::new();
+    let slot = LOADER.get_or_init(|| Mutex::new(0));
+    let existing = *slot.lock().unwrap();
+    if existing != 0 {
+        return Ok(existing as ggava_runtime::Ref);
+    }
+    let idx = rcls(vm, "java/lang/ClassLoader")?;
+    let fields = default_instance(vm, idx);
+    let r = vm.alloc(Obj::Instance { class: idx, fields });
+    vm.native_fields.entry(r).or_default();
+    *slot.lock().unwrap() = r as u64;
+    Ok(r)
+}
+
+pub(crate) fn cls_get_class_loader(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Ref(boot_loader_instance(vm)?))
+}
+
+/// ClassLoader.getResource(String): name used as-is (no package prefixing).
+/// The URL carries the ABSOLUTE resolved path (canonicalized against the
+/// classpath root) — MC's pack builder converts it with Paths.get(uri),
+/// takes the parent, and walks the tree; a bare relative name would walk
+/// the process cwd instead of the classpath dir. Directories count too.
+pub(crate) fn cl_get_resource_url(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let n = args[1].as_ref();
+    let name = if n != NULL { vm.str_to_string(n) } else { String::new() };
+    if let Some(abs) = vm.classpath.resource_abs_path(&name) {
+        make_url(vm, &abs.to_string_lossy())
+    } else {
+        Ok(Value::null())
+    }
+}
+
+/// ClassLoader.getResourceAsStream(String).
+pub(crate) fn cl_get_resource_stream(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let n = args[1].as_ref();
+    let name = if n != NULL { vm.str_to_string(n) } else { String::new() };
+    match resource_bytes(vm, &name) {
+        Some(bytes) => make_bais(vm, bytes),
+        None => Ok(Value::null()),
+    }
+}
+
+// ==================== java.nio.file.Files ====================
+// Real directory enumeration over the sandbox FS. MC's vanilla pack
+// (FixedPathPackResources) walks the classpath dir with Files.walk /
+// Files.exists; without these natives every registry loaded empty.
+
+/// Extract the path string from a real java.nio.file.Path via toString().
+fn nio_path_to_string(vm: &mut Vm, p: Ref) -> Option<String> {
+    if p == NULL {
+        return None;
+    }
+    let v = ggava_runtime::interp::call_virtual_general(
+        vm,
+        p,
+        "toString",
+        "()Ljava/lang/String;",
+        &[Value::Ref(p)],
+    )
+    .ok()?;
+    match v {
+        Value::Ref(sr) if sr != NULL => Some(vm.str_to_string(sr)),
+        _ => None,
+    }
+}
+
+/// Build a real interpreted Stream from a Vec of path strings via
+/// ArrayList.add -> spliterator -> StreamSupport.stream.
+fn stream_of_strings(vm: &mut Vm, paths: Vec<String>) -> Result<Value, Throw> {
+    let al_idx = rcls(vm, "java/util/ArrayList")?;
+    let al = ggava_runtime::interp::alloc_special(vm, al_idx);
+    vm.ensure_init(al_idx)?;
+    let add_key = (vm.sid("add"), vm.sid("(Ljava/lang/Object;)Z"));
+    let add_slot = vm
+        .classes
+        .get(al_idx)
+        .method_index
+        .get(&add_key)
+        .map(|&mi| vm.classes.get(al_idx).methods[mi as usize]);
+    let add_slot = match add_slot {
+        Some(s) => s,
+        None => return Ok(Value::null()),
+    };
+    for p in &paths {
+        let js = vm.jstring_utf8(p);
+        let _ = ggava_runtime::interp::call_slot(
+            vm,
+            add_slot,
+            &[Value::Ref(al), Value::Ref(js)],
+        )?;
+    }
+    let spl_key = (vm.sid("spliterator"), vm.sid("()Ljava/util/Spliterator;"));
+    let spl_slot = vm
+        .classes
+        .get(al_idx)
+        .method_index
+        .get(&spl_key)
+        .map(|&mi| vm.classes.get(al_idx).methods[mi as usize]);
+    let spl = match spl_slot {
+        Some(s) => ggava_runtime::interp::call_slot(vm, s, &[Value::Ref(al)])?,
+        None => return Ok(Value::null()),
+    };
+    let ss_idx = rcls(vm, "java/util/stream/StreamSupport")?;
+    vm.ensure_init(ss_idx)?;
+    let st_key = (
+        vm.sid("stream"),
+        vm.sid("(Ljava/util/Spliterator;Z)Ljava/util/stream/Stream;"),
+    );
+    let st_slot = vm
+        .classes
+        .get(ss_idx)
+        .method_index
+        .get(&st_key)
+        .map(|&mi| vm.classes.get(ss_idx).methods[mi as usize]);
+    match st_slot {
+        Some(s) => ggava_runtime::interp::call_slot(vm, s, &[spl, Value::Int(0)]),
+        None => Ok(Value::null()),
+    }
+}
+
+fn nio_walk_recursive(root: &str, out: &mut Vec<String>) {
+    if let Ok(rd) = std::fs::read_dir(root) {
+        for e in rd.flatten() {
+            let p = e.path();
+            let ps = p.to_string_lossy().to_string();
+            out.push(ps.clone());
+            if p.is_dir() {
+                nio_walk_recursive(&ps, out);
+            }
+        }
+    }
+}
+
+pub(crate) fn files_walk(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let p = args[1].as_ref();
+    let root = match nio_path_to_string(vm, p) {
+        Some(s) => s,
+        None => return Ok(Value::null()),
+    };
+    let mut out = Vec::new();
+    nio_walk_recursive(&root, &mut out);
+    stream_of_strings(vm, out)
+}
+
+pub(crate) fn files_list(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let p = args[1].as_ref();
+    let root = match nio_path_to_string(vm, p) {
+        Some(s) => s,
+        None => return Ok(Value::null()),
+    };
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&root) {
+        for e in rd.flatten() {
+            out.push(e.path().to_string_lossy().to_string());
+        }
+    }
+    out.sort();
+    stream_of_strings(vm, out)
+}
+
+pub(crate) fn files_exists(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let p = args[1].as_ref();
+    let root = nio_path_to_string(vm, p).unwrap_or_default();
+    Ok(Value::Int(std::path::Path::new(&root).exists() as i32))
+}
+
+pub(crate) fn files_is_directory(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let p = args[1].as_ref();
+    let root = nio_path_to_string(vm, p).unwrap_or_default();
+    Ok(Value::Int(std::path::Path::new(&root).is_dir() as i32))
+}
+
+pub(crate) fn files_is_regular_file(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let p = args[1].as_ref();
+    let root = nio_path_to_string(vm, p).unwrap_or_default();
+    Ok(Value::Int(std::path::Path::new(&root).is_file() as i32))
+}
+
+pub(crate) fn files_read_all_bytes(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let p = args[1].as_ref();
+    let root = nio_path_to_string(vm, p).unwrap_or_default();
+    match std::fs::read(&root) {
+        Ok(bytes) => {
+            let arr = vm.alloc(Obj::ByteArray(bytes.iter().map(|&b| b as i8).collect()));
+            Ok(Value::Ref(arr))
+        }
+        Err(_) => Err(throw_new(vm, "java/nio/file/NoSuchFileException", Some(&root))),
+    }
+}
 
 /// Method mirror -> dispatch slot registry (getMethod/invoke).
 pub(crate) type MethodSlots = std::collections::HashMap<u64, ggava_runtime::MSlot>;

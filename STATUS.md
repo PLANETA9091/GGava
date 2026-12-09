@@ -182,3 +182,32 @@ somewhere in Util.newThread).
   cleaner objects re-allocating the same ids 53k times, sam-match=false
   once). GC-off runs are deterministic. If boots go flaky again, test
   with GC disabled before debugging anything else.
+
+## Boot ladder round 8 (b48-b50): the empty-registry wall falls
+
+- b48 (throw tracer added: [throw] class (msg) at frames, gated by
+  GGAVA_THROW_DBG): ALL 13 NON_EMPTY registries (cat/pig/wolf/cow/chicken/
+  frog/painting/zombie-nautilus variants + sound variants) validated EMPTY
+  — 13 IllegalStateExceptions at RegistryValidator.lambda$static$1.
+- Root cause chain: VanillaPackResourcesBuilder.pushJarResources ->
+  Class.getClassLoader() -> getResource(PackType dir) -> Path -> getParent
+  -> walk. Class.getClassLoader() was a DELIBERATE cls_null — a null
+  loader meant ZERO pack sources, so every registry loaded empty.
+  Also java.nio.file.Files had NO natives at all (FixedPathPackResources
+  walks with Files.exists/walk).
+- Fixed:
+  - Class.getClassLoader/getClassLoader0 -> a REAL singleton
+    java/lang/ClassLoader instance (GC-rooted via native_fields).
+  - ClassLoader.getResource/getSystemResource -> URL with the ABSOLUTE
+    canonicalized path of the resolved resource (dir resources count:
+    resource_abs_path on the Classpath). Bare relative names would walk
+    the process cwd, not the classpath root.
+  - ClassLoader.getResourceAsStream/getSystemResourceAsStream natives.
+  - java.nio.file.Files natives: exists/isDirectory/isRegularFile
+    (varargs + plain), walk/list (real std::fs enumeration returned as a
+    real interpreted Stream via ArrayList.spliterator ->
+    StreamSupport.stream), readAllBytes.
+- UrlProbe: URLs now resolve to absolute classpath-rooted paths.
+- b49 (GC on): ZERO RegistryValidator ISEs — the registries LOAD.
+  Still exits ~80s with one ERROR RegistryDataLoader + the same 4-rec
+  drain; b50 traces the remaining throwable. Batteries 35/35.

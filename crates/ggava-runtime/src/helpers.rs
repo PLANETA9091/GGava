@@ -12,6 +12,20 @@ use crate::vm::Vm;
 /// constructor. The constructor native captures the stack trace at this
 /// point, matching Java's fillInStackTrace-at-construction semantics.
 pub fn throw_new(vm: &mut Vm, class_name: &str, msg: Option<&str>) -> Throw {
+    if std::env::var("GGAVA_THROW_DBG").ok().as_deref() == Some("1") {
+        let callers: Vec<String> = vm
+            .capture_frames_structured()
+            .into_iter()
+            .take(2)
+            .map(|(c, m, _, l, _)| format!("{c}.{m}:{l}"))
+            .collect();
+        eprintln!(
+            "[throw] {} ({}) at {}",
+            class_name,
+            msg.unwrap_or(""),
+            callers.join(" <- ")
+        );
+    }
     match throw_new_ok(vm, class_name, msg) {
         Ok(r) => Throw::new(r),
         Err(_) => {

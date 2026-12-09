@@ -71,6 +71,50 @@ impl Classpath {
         None
     }
 
+    /// Absolute filesystem path of a resource (file OR directory) on a Dir
+    /// classpath root, canonicalized. Returns None for jar-only hits.
+    pub fn resource_abs_path(&mut self, name: &str) -> Option<std::path::PathBuf> {
+        for e in &mut self.entries {
+            if let CpEntry::Dir(root) = e {
+                let mut p = root.clone();
+                let mut ok = true;
+                for seg in name.split('/') {
+                    if seg.contains('\\') || seg == ".." {
+                        ok = false;
+                        break;
+                    }
+                    p.push(seg);
+                }
+                if ok && p.exists() {
+                    return p.canonicalize().ok();
+                }
+            }
+        }
+        None
+    }
+
+    /// True when `name` exists as a DIRECTORY entry (a package root) on the
+    /// classpath. Directory resources resolve to URLs (MC's pack builder
+    /// checks getResource("data") before walking); read_resource only
+    /// covers files.
+    pub fn has_resource_dir(&mut self, name: &str) -> bool {
+        for e in &mut self.entries {
+            if let CpEntry::Dir(root) = e {
+                let mut p = root.clone();
+                for seg in name.split('/') {
+                    if seg.contains('\\') || seg == ".." {
+                        return false; // refuse path escapes
+                    }
+                    p.push(seg);
+                }
+                if p.is_dir() {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub fn load(&mut self, name: &str) -> Option<Vec<u8>> {
         for e in &mut self.entries {
             match e {
