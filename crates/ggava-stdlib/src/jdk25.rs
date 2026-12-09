@@ -829,6 +829,21 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("findScopedValueBindings", "()Ljava/lang/Object;", thread_scoped_value_cache),
     ]);
 
+    // ---------- java/util/concurrent/ThreadPoolExecutor ----------
+    // execute() runs the task inline (see tpe_execute): the cooperative VM
+    // has no worker threads to defer to, and MC's bootstrap executor chain
+    // (world-load CompletableFuture) dead-progresses without it.
+    add(&mut t, "java/util/concurrent/ThreadPoolExecutor", &[
+        ("execute", "(Ljava/lang/Runnable;)V", tpe_execute),
+    ]);
+
+    // ---------- java/util/concurrent/ForkJoinPool ----------
+    // Same inline treatment for the CompletableFuture default executor
+    // (AsyncPool extends ForkJoinPool).
+    add(&mut t, "java/util/concurrent/ForkJoinPool", &[
+        ("execute", "(Ljava/lang/Runnable;)V", fjp_execute),
+    ]);
+
     // ---------- java/util/concurrent/CountDownLatch ----------
     add(&mut t, "java/util/concurrent/CountDownLatch", &[
         ("<init>", "(I)V", latch_init),
@@ -1293,6 +1308,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     ]);
     add(&mut t, "jdk/internal/misc/Unsafe", &[
         ("registerNatives", "()V", obj_register_natives),
+        // Park = cooperative yield-to-others (see unsafe_park): the CF /
+        // LockSupport wait loops in MC's world-load chain block on it.
+        ("park", "(ZJ)V", unsafe_park),
         // Offset/scale constants suffice: real String internals only use
         // these to index byte arrays, which our natives already handle.
         ("arrayBaseOffset", "(Ljava/lang/Class;)J", unsafe_base_offset),
@@ -1474,7 +1492,11 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     let vh_get_modes: &[&str] = &["get", "getOpaque", "getAcquire", "getVolatile"];
     let vh_set_modes: &[&str] = &["set", "setOpaque", "setRelease", "setVolatile"];
     let vh_gas_modes: &[&str] = &["getAndSet", "getAndSetAcquire", "getAndSetRelease"];
-    let vh_cas_modes: &[&str] = &["compareAndSet", "compareAndExchange", "compareAndExchangeAcquire", "compareAndExchangeRelease"];
+    let vh_cas_modes: &[&str] = &["compareAndSet", "compareAndExchange", "compareAndExchangeAcquire", "compareAndExchangeRelease",
+        // CF's dependency-stack push (unsafeAddDep) loops on weak CAS;
+        // without it every dependent-add silently no-ops (the UE is caught
+        // inside CF's completion machinery) and NOTHING ever fires.
+        "weakCompareAndSet", "weakCompareAndSetAcquire", "weakCompareAndSetRelease"];
     {
         let e = t.entry("java/lang/invoke/VarHandle".to_string()).or_default();
         for m in vh_get_modes {
@@ -2407,6 +2429,23 @@ pub(crate) fn thread_ctor(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     // instance instead of a null receiver.
     let rec_runnable = if target == Value::null() { this } else { target.as_ref() };
     vm.thread_recs.insert(this, (rec_runnable, false, false));
+    if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
+        let tname = match name_v {
+            Value::Ref(sr) => vm.str_to_string(sr),
+            _ => "?".to_string(),
+        };
+        let tcls = vm.heap.get(this).map(|o| match o {
+            Obj::Instance { class, .. } => vm.classes.get(*class).name.to_string(),
+            _ => "?".to_string(),
+        }).unwrap_or_else(|| "?".to_string());
+        let callers: Vec<String> = vm
+            .capture_frames_structured()
+            .into_iter()
+            .take(3)
+            .map(|(c, m, _, _, _)| format!("{c}.{m}"))
+            .collect();
+        eprintln!("[ggava-t] ctor name={tname} this={tcls} daemon=0 callers={}", callers.join("<-"));
+    }
     Ok(Value::null())
 }
 
@@ -2485,6 +2524,21 @@ pub(crate) fn thread_start(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
     // their own body (registered here with self).
     let e = vm.thread_recs.entry(this).or_insert((this, false, false));
     e.1 = true;
+    if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
+        let daemon = match get_inst_field(vm, this, "holder", "Ljava/lang/Thread$FieldHolder;") {
+            Some(Value::Ref(h)) if h != ggava_runtime::NULL => {
+                matches!(get_inst_field(vm, h, "daemon", "Z"), Some(Value::Int(1)))
+            }
+            _ => false,
+        };
+        let callers: Vec<String> = vm
+            .capture_frames_structured()
+            .into_iter()
+            .take(3)
+            .map(|(c, m, _, _, _)| format!("{c}.{m}"))
+            .collect();
+        eprintln!("[ggava-t] start this={:?} daemon={daemon} callers={}", this, callers.join("<-"));
+    }
     Ok(Value::null())
 }
 
@@ -2495,6 +2549,21 @@ pub(crate) fn thread_set_daemon(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
     let holder = get_inst_field(vm, this, "holder", "Ljava/lang/Thread$FieldHolder;");
     if let Some(Value::Ref(h)) = holder {
         set_inst_field(vm, h, "daemon", "Z", Value::Int(args[1].as_int()));
+    }
+    if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
+        let callers: Vec<String> = vm
+            .capture_frames_structured()
+            .into_iter()
+            .take(3)
+            .map(|(c, m, _, _, _)| format!("{c}.{m}"))
+            .collect();
+        eprintln!(
+            "[ggava-t] setDaemon this={:?} on={} holder={:?} callers={}",
+            this,
+            args[1].as_int(),
+            match holder { Some(Value::Ref(h)) => h, _ => 0 },
+            callers.join("<-")
+        );
     }
     Ok(Value::null())
 }
@@ -2515,7 +2584,103 @@ pub(crate) fn thread_join(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     Ok(Value::null())
 }
 
+/// Unsafe.park: a parked thread waits for OTHER threads to make progress.
+/// In this cooperative single-thread VM that means: run every started-but-
+/// unfinished body once (daemon workers included — executor pool threads
+/// are what CompletableFuture chains wait on here). Guarded against
+/// reentrancy: a body that parks itself mid-run does not recurse.
+pub(crate) fn unsafe_park(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static IN_PARK_DRAIN: AtomicBool = AtomicBool::new(false);
+    if IN_PARK_DRAIN.swap(true, Ordering::SeqCst) {
+        return Ok(Value::null());
+    }
+    if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
+        let callers: Vec<String> = vm
+            .capture_frames_structured()
+            .into_iter()
+            .take(8)
+            .map(|(c, m, _, _, _)| format!("{c}.{m}"))
+            .collect();
+        eprintln!("[ggava-t] park callers={}", callers.join("<-"));
+    }
+    let recs: Vec<(ggava_runtime::Ref, ggava_runtime::Ref, bool, bool)> = vm
+        .thread_recs
+        .iter()
+        .map(|(t, (r, s, d))| (*t, *r, *s, *d))
+        .collect();
+    for (t, runnable, started, done) in recs {
+        if !started || done || t == vm.current_thread {
+            continue;
+        }
+        // Daemon bodies are infinite idle loops on HotSpot (CleanerImpl,
+        // timer hacks): running one parks the whole VM inside this native.
+        // Only non-daemon work can make the parked waiter's predicate true.
+        let daemon = match get_inst_field(vm, t, "holder", "Ljava/lang/Thread$FieldHolder;") {
+            Some(Value::Ref(h)) if h != ggava_runtime::NULL => {
+                matches!(get_inst_field(vm, h, "daemon", "Z"), Some(Value::Int(1)))
+            }
+            _ => false,
+        };
+        if daemon {
+            continue;
+        }
+        let r = interp::call_virtual_general(vm, runnable, "run", "()V", &[Value::Ref(runnable)]);
+        vm.thread_recs.insert(t, (runnable, true, true));
+        if let Err(th) = r {
+            let (header, trace) = ggava_runtime::helpers::jdk25_throwable_report(vm, th.exc);
+            eprintln!("Exception in thread \"park-drained\" {header}");
+            eprint!("{trace}");
+            vm.flush_err();
+        }
+    }
+    IN_PARK_DRAIN.store(false, Ordering::SeqCst);
+    Ok(Value::null())
+}
+
+/// ForkJoinPool.execute: same cooperative-inline treatment as
+/// ThreadPoolExecutor.execute. CompletableFuture's internal AsyncPool
+/// (default executor for supplyAsync/runAsync without an explicit executor)
+/// extends ForkJoinPool; its submissions otherwise queue forever with no
+/// worker thread to take them.
+pub(crate) fn fjp_execute(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let task = args[1].as_ref();
+    if task == ggava_runtime::NULL {
+        return Ok(Value::null());
+    }
+    let r = ggava_runtime::interp::call_virtual_general(vm, task, "run", "()V", &[Value::Ref(task)]);
+    if let Err(th) = r {
+        let (header, trace) = ggava_runtime::helpers::jdk25_throwable_report(vm, th.exc);
+        eprintln!("Exception in thread \"common pool\" {header}");
+        eprint!("{trace}");
+        vm.flush_err();
+    }
+    Ok(Value::null())
+}
+
 pub(crate) fn thread_sleep(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::null())
+}
+
+/// ThreadPoolExecutor.execute(Runnable) runs the task INLINE in this
+/// cooperative single-thread VM: the pool worker's body would otherwise sit
+/// pending forever (daemon-flagged, skipped by the drain), so every
+/// CompletableFuture scheduled on a fixed pool (MC's bootstrap/world-load
+/// chain) never completes and Main falls through silently. HotSpot defers;
+/// here executing eagerly is the only way the task ever runs. Worker-swallow
+/// semantics: a task exception does not propagate out of execute.
+pub(crate) fn tpe_execute(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let task = args[1].as_ref();
+    if task == ggava_runtime::NULL {
+        return Ok(Value::null());
+    }
+    let r = ggava_runtime::interp::call_virtual_general(vm, task, "run", "()V", &[Value::Ref(task)]);
+    if let Err(th) = r {
+        let (header, trace) = ggava_runtime::helpers::jdk25_throwable_report(vm, th.exc);
+        eprintln!("Exception in thread \"pool worker\" {header}");
+        eprint!("{trace}");
+        vm.flush_err();
+    }
     Ok(Value::null())
 }
 
@@ -9250,6 +9415,9 @@ pub(crate) fn lookup_find_var_handle(vm: &mut Vm, args: &[Value]) -> Result<Valu
         _ => return Ok(Value::null()),
     };
     let fname = if name_r != NULL { vm.str_to_string(name_r) } else { String::new() };
+    if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
+        eprintln!("[ggava-t] vh-reg fname={fname}");
+    }
     let vh_idx = rcls(vm, "java/lang/invoke/VarHandle")?;
     let fields = default_instance(vm, vh_idx);
     let r = vm.alloc(Obj::Instance { class: vh_idx, fields });
@@ -9261,22 +9429,42 @@ fn vh_target(vm: &Vm, recv: Ref) -> Option<(u32, String)> {
     vh_registry().lock().unwrap().get(&(recv as u64)).cloned()
 }
 
+/// Instance-field offset for a VarHandle target: try (name, Object) first,
+/// then fall back to a NAME-ONLY scan — CF's `stack`/`dep` fields are
+/// declared with typed descriptors (Completion), and the (name, Object)
+/// key misses them, which silently turned every stack push into a no-op.
+fn vh_field_offset(vm: &mut Vm, idx: u32, fname: &str) -> Option<u32> {
+    let typed = (vm.sid(fname), vm.sid("Ljava/lang/Object;"));
+    let mut cur = Some(idx);
+    while let Some(c) = cur {
+        let cls = vm.classes.get(c);
+        if let Some(&o) = cls.inst_idx.get(&typed) {
+            return Some(o);
+        }
+        cur = cls.super_idx;
+    }
+    let mut cur = Some(idx);
+    while let Some(c) = cur {
+        let cls = vm.classes.get(c);
+        let hit = cls
+            .inst_idx
+            .iter()
+            .find(|((n, _), _)| vm.name_int(*n) == fname)
+            .map(|(_, &o)| o);
+        if let Some(o) = hit {
+            return Some(o);
+        }
+        cur = cls.super_idx;
+    }
+    None
+}
+
 fn vh_read(vm: &mut Vm, recv: Ref) -> Result<Value, Throw> {
     let (idx, fname) = match vh_target(vm, recv) {
         Some(t) => t,
         None => return Ok(Value::null()),
     };
-    let key = (vm.sid(&fname), vm.sid("Ljava/lang/Object;"));
-    let mut off: Option<u32> = None;
-    let mut cur = Some(idx);
-    while let Some(c) = cur {
-        let cls = vm.classes.get(c);
-        if let Some(&o) = cls.inst_idx.get(&key) {
-            off = Some(o);
-            break;
-        }
-        cur = cls.super_idx;
-    }
+    let off = vh_field_offset(vm, idx, &fname);
     let obj = args_recv(vm)?;
     match vm.heap.get(obj) {
         Some(Obj::Instance { fields, .. }) => {
@@ -9315,17 +9503,7 @@ pub(crate) fn vh_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
             _ => Value::null(),
         });
     }
-    let key = (vm.sid(&fname), vm.sid("Ljava/lang/Object;"));
-    let mut off: Option<u32> = None;
-    let mut cur = Some(_idx);
-    while let Some(c) = cur {
-        let cls = vm.classes.get(c);
-        if let Some(&o) = cls.inst_idx.get(&key) {
-            off = Some(o);
-            break;
-        }
-        cur = cls.super_idx;
-    }
+    let off = vh_field_offset(vm, _idx, &fname);
     match vm.heap.get(obj) {
         Some(Obj::Instance { fields, .. }) => {
             Ok(off.and_then(|o| fields.get(o as usize).cloned()).unwrap_or(Value::null()))
@@ -9337,20 +9515,18 @@ pub(crate) fn vh_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
 fn vh_write(vm: &mut Vm, recv: Ref, obj: Ref, v: Value) {
     let (idx, fname) = match vh_target(vm, recv) {
         Some(t) => t,
-        None => return,
-    };
-    let key = (vm.sid(&fname), vm.sid("Ljava/lang/Object;"));
-    let mut off: Option<u32> = None;
-    let mut cur = Some(idx);
-    while let Some(c) = cur {
-        let cls = vm.classes.get(c);
-        if let Some(&o) = cls.inst_idx.get(&key) {
-            off = Some(o);
-            break;
+        None => {
+            if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
+                eprintln!("[ggava-t] vh-WRITE-MISS handle={recv:?} obj={obj:?}");
+            }
+            return;
         }
-        cur = cls.super_idx;
-    }
+    };
+    let off = vh_field_offset(vm, idx, &fname);
     if let Some(o) = off {
+        if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
+            eprintln!("[ggava-t] vh-write fname={fname} obj={obj:?}");
+        }
         if let Some(Obj::Instance { fields, .. }) = vm.heap.get_mut(obj) {
             if (o as usize) < fields.len() {
                 fields[o as usize] = v;

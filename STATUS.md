@@ -143,3 +143,42 @@ loops forever = the server runs, port binds inside). Also worth checking
 who sets holder.daemon=1 on that rec (MC's 5-arg ctor passes false; our
 thread_ctor ignores the boolean arg — likely an inherited/setDaemon call
 somewhere in Util.newThread).
+
+## Boot ladder round 7 (post-wipe recovery via GitHub + the CF wall falls)
+
+- Sandbox wiped again; full recovery: cloned PLANETA9091/GGava branch mc
+  (tip be2be665 intact) + scripts/restore_toolchain.sh (rustup needs
+  RUSTUP_HOME/CARGO_HOME env; cargo registry cache needed
+  registry/{cache,index,src} cleared once). MC corpus rides IN the repo.
+- b37's "daemon-flagged Server thread" diagnosis was STALE. Fresh rungs:
+  - ThreadPoolExecutor.execute + ForkJoinPool.execute now run tasks
+    INLINE (cooperative model has no worker threads; AsyncPool/FixedPool
+    submissions otherwise queue forever).
+  - Unsafe.park runs non-daemon pending bodies once (park-drain) with a
+    reentrancy guard; daemon bodies skipped (they are infinite idle
+    loops: CleanerImpl etc. would hang the VM inside the park).
+- ROOT CAUSE OF THE CF WALL (found via ThRepro3/4/5, 8-line repros):
+  VarHandle field resolution keyed inst_idx by (name,
+  "Ljava/lang/Object;") only — CF's stack/dep fields are DECLARED with
+  typed descriptors (CompletableFuture$Completion), so every stack push
+  (STACK.set / weakCompareAndSet) silently no-opped and NO dependent
+  ever fired (sync, FJP and queue-executor modes all dead). Also added
+  the missing weakCompareAndSet/Acquire/Release access modes.
+  vh_field_offset() now falls back to a NAME-ONLY scan.
+- Probes prove the ladder: ThRepro5 sync/fjp/queue dependents all fire;
+  the Util.blockUntilDone replica (ThRepro3) returns RESULT=step1-step2.
+  Batteries 35/35 (17 probes + 18 difftest byte-exact).
+- b47 (GC on): the world-load now RUNS (queue executes the first task,
+  stack pushes visible), reaches RegistryDataLoader and FAILS with an
+  EMPTY log4j error line ("ERROR RegistryDataLoader " with no message
+  and no stack) — Main then returns Ok(0) with the same 4-rec drain.
+  NEXT RUNG: surface that throwable (log4j formatting eats it; try
+  hooking Throwable init or RegistryDataLoader.loadContentsFromManager
+  via an overlay shim), fix the underlying registry failure; the Server
+  thread (new Thread in MinecraftServer ctor, NO setDaemon — javap
+  verified) comes right after, then the NIO socket stack binds 25565.
+- GC CORRUPTION WARNING: with GGAVA_GC_INTERVAL on, runs are
+  NONDETERMINISTIC (one run stalled in a LogManager clinit retry loop,
+  cleaner objects re-allocating the same ids 53k times, sam-match=false
+  once). GC-off runs are deterministic. If boots go flaky again, test
+  with GC disabled before debugging anything else.

@@ -2527,6 +2527,11 @@ fn special_ref_dispatch(
             }
             _ => unreachable!(),
         };
+        if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1")
+            && (&*ifname == "java/util/concurrent/Executor" || &*ifname == "java/util/function/Predicate")
+        {
+            eprintln!("[ggava-t] sam fired if={ifname} cap={} sam-match={}", captured.len(), sam == (nid, did));
+        }
         if sam != (nid, did) {
             // Non-SAM call on a javac lambda body receiver: the body runs
             // with the lambda object standing in for `this`, so any other
