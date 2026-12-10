@@ -539,3 +539,28 @@ dump `values` (the ArrayList) of the parsed top array via get_field_value_local
 and compare with what JsonArray.get returns. Once this bridge closes, the
 registries + tags decode perfectly (the decode paths were proven with
 direct-Gson probes), initServer continues to the Server thread → port 25565.
+
+## Boot ladder round 18: parse bridge CLOSES — remaining wall = CHM get inconsistency
+
+### Verified working (probes 17/17)
+The Rust StrictJsonParser native now builds a COMPLETE, structurally-perfect
+Gson tree: DumpProbe walks hoe.json fully (top[0..1] JsonObjects, bsp,
+rules sizes 2/1, every rule has if_true) and StatProbe confirms via the
+static-field path. The JSON mangle is DEAD.
+
+### The last wall (precise fingerprint)
+`JsonObject.get("if_true")` (corpus HashMap.get → our hm_get native) returns
+null on the THIRD rule after two successful gets in the SAME map — while
+`has()`/containsKey on the same key works (DumpProbe), and the keys are
+content-identical jstrings produced by the parse native. OpsProbe fails at
+`rule.getAsJsonObject("if_true")` on try 3; try1/try2 decode [0,1,0]→sum=1
+correctly. The map is a per-JsonObject CHM; no GC runs in this probe
+(~50k allocs vs the 8M interval), so this is a put/get KEY-HASH or
+ENTRY-STATE logic bug, not reclamation.
+NEXT: dump the CHM entries for the failing JsonObject (entry count, key
+refs, hashes) in hm_get when the lookup misses; compare against hm_put's
+stored hash. Likely: a stale `expected hash` cached in the CHM object, or
+the parse native's jstring keys vs the corpus get's key using different
+string-identity paths.
+AFTER THIS: registries + tags decode (proven by the direct-Gson probes),
+initServer continues → Server thread → port 25565.
