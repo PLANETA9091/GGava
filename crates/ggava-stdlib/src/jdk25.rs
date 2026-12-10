@@ -1651,7 +1651,10 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("signal0", "(J)V", sock::nativethread_signal0),
         ("supportPendingSignals0", "()Z", sock::nativethread_support_pending),
     ]);
-    add(&mut t, "com/mojang/serialization/JsonOps", &[
+    // NOTE: getIntStream is an INTERFACE DEFAULT (declared on DynamicOps,
+    // not overridden in JsonOps's own methods) — the native merge only
+    // touches a class's OWN methods, so register on the declaring class.
+    add(&mut t, "com/mojang/serialization/DynamicOps", &[
         ("getIntStream", "(Ljava/lang/Object;)Lcom/mojang/serialization/DataResult;", jsonops_get_int_stream),
     ]);
     add(&mut t, "net/minecraft/util/StrictJsonParser", &[

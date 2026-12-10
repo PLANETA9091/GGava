@@ -592,3 +592,29 @@ initServer continues → Server thread → port 25565.
      recompile with javac -cp /home/z/my-project/GGava/mc-test/mc-classes.
 - Boot state: reaches world creation; tags/registries decode up to the point
   where this heap clobber corrupts decoded JSON → Missing tag ×85 → exit.
+
+## Boot ladder round 20: interface-default dispatch fix — the key discovery
+
+### The fix (root cause of "native never fired")
+Native overrides only merge into a class's OWN methods (vm.rs:543 iterates
+cls.methods). `getIntStream` is an INTERFACE DEFAULT declared on
+com/mojang/serialization/DynamicOps — registering the override on JsonOps
+(the implementing class) never matched. Registered on the DECLARING class →
+the override now dispatches through the itable. Verified: jsonops
+_get_int_stream fires (was silent before).
+
+### Current state
+- Probes 17/17 with the fix.
+- OpsProbe try1/try2 decode [0,1,0]→sum=1 correctly through the native.
+- The 3rd-access NPE remains intermittent (the earlier step-print run
+  showed try1 completing fully — the failure is allocation-order dependent,
+  consistent with the interpreted-stream clobber family).
+- The clean boot now OOM-kills silently (log=0, exit 137) BEFORE reaching
+  the registry phase — a NEW symptom vs round 15's world-creation reach.
+  Suspect: the DynamicOps native now intercepts MANY early-phase
+  getIntStream calls whose inputs are NOT JsonElements (other DynamicOps
+  impls — NBT ops etc.) — the native's JsonElement-specific chain
+  (getAsJsonArray) on a non-JSON input would misbehave. NEXT: guard the
+  native — check the receiver ops class is JsonOps (or the input is a
+  JsonElement) and fall back to the corpus default otherwise; also revert
+  GGAVA_GC_DBG's per-call prints from jsonops_get_int_stream before boots.
