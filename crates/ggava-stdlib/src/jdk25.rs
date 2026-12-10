@@ -1675,6 +1675,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     ]);
     // JsonReader string scans: the interpreted nextQuotedValue et al. eat
     // string content at buffer refills; Rust re-implementations.
+    add(&mut t, "com/mojang/math/SymmetricGroup3", &[
+        ("permute", "(I)I", symgroup3_permute),
+    ]);
     add(&mut t, "com/sun/jna/Native", &[
         ("<clinit>", "()V", jna_fail_clinit),
     ]);
@@ -6902,6 +6905,20 @@ pub(crate) fn jreader_skip_unquoted(vm: &mut Vm, args: &[Value]) -> Result<Value
 /// JNA Native.<clinit>: throw UnsatisfiedLinkError so the class is marked
 /// erroneous and log4j's JNA-optional paths fall back immediately instead
 /// of spinning in the corpus retry loop (the boot stalled there).
+/// SymmetricGroup3.permute(int): the interpreted version grinds the
+/// block-state registry (millions of calls); a pure field switch here.
+pub(crate) fn symgroup3_permute(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let key = args[1].as_int();
+    let f = match key {
+        0 => "p0",
+        1 => "p1",
+        2 => "p2",
+        _ => return Err(throw_new(vm, "java/lang/IllegalArgumentException", Some("Invalid index"))),
+    };
+    Ok(Value::Int(get_field_value_local(vm, this, f, "I").as_int()))
+}
+
 pub(crate) fn jna_fail_clinit(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
     Err(throw_new(vm, "java/lang/UnsatisfiedLinkError", Some("JNA disabled: GGava stubs log4j without JNA")))
 }

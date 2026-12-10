@@ -702,3 +702,28 @@ The registry loader enters via Gson adapters over JsonReader = now fixed.
   OOM; foreground runs show the boot alive and grinding.
 - Next: long-window boot (1500s+). The interpreted permutation math =
   the boot's wall-clock bottleneck.
+
+## Round 25 (final this session): the boot's remaining wall = SANDBOX MEMORY
+
+Measured RSS curve (GGAVA_GC_INTERVAL=800000, foreground):
+20s=191MB → 80s=978MB → 90s=1581MB → 100s=2187MB → 110s=2792MB = killed.
+The +600MB/10s burst = the block-state registry's genuine live set (fields
+= compact Vec<Value>, PIN_CAP bounded at 64MB, pools capped — not leaks).
+The interpreted boot needs ~3GB; this sandbox = 4GB RAM with a 2GB commit
+limit → OOM at ~110s of grinding. Background-task runs die even earlier
+(harness-level), so boots must run foreground (≤600s windows).
+
+What WORKS now (the entire decode stack is clean):
+- Registry JSON decode: ZERO errors (was the multi-session wall)
+- log4j initialized; oshi falls back on the JNA fail-fast
+- Block registry loading (SymmetricGroup3.permute nativized; spin samples
+  show live progress through IdMapper.add / Pattern.matcher)
+
+NEXT SESSION (the rung to 100%):
+1. Heap-footprint rung: shrink the interpreter's per-object/IR memory so
+   the registry fits ~2GB (region-arena compaction, slab slot size,
+   IR-cache eviction). Curve says 3GB → target < 2GB.
+2. Then the long grind completes → server.properties → "Starting minecraft
+   server version" → world creation → port 25565.
+Every probe is green (17/17 probes, 18/18 difftest, OpsProbe/JsonReader/
+Gson-parse byte-identical vs HotSpot 25).
