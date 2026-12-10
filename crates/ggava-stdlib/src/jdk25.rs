@@ -1650,6 +1650,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("signal0", "(J)V", sock::nativethread_signal0),
         ("supportPendingSignals0", "()Z", sock::nativethread_support_pending),
     ]);
+    add(&mut t, "com/mojang/serialization/DataResult$Instance", &[
+        ("ap2", "(Lcom/mojang/datafixers/kinds/App;Lcom/mojang/datafixers/kinds/App;Lcom/mojang/datafixers/kinds/App;)Lcom/mojang/datafixers/kinds/App;", dfu_ap2),
+    ]);
     add(&mut t, "jdk/net/LinuxSocketOptions", &[
         ("keepAliveOptionsSupported0", "()Z", sock::net_false),
         ("quickAckSupported0", "()Z", sock::net_false),
@@ -6521,6 +6524,127 @@ pub(crate) fn unixfdi_closeintfd(vm: &mut Vm, args: &[Value]) -> Result<Value, T
 }
 
 /// thread_noop_i: noop returning Int(0) (lock0).
+/// DataResult$Instance.ap2 native: the DFU applicative combine. The quick
+/// compiler mis-tracks the stack in the merged Success branch of the corpus
+/// bytecode (operand underflow at the Success ctor) — this reimplements the
+/// exact bytecode semantics; the partial/absent path falls back to the
+/// Applicative.ap2 interface default via interpreted dispatch.
+pub(crate) fn dfu_ap2(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    use ggava_runtime::interp::{alloc_special, call_slot};
+    let this = args[0].as_ref();
+    let f1 = args[1].as_ref();
+    let f2 = args[2].as_ref();
+    let f3 = args[3].as_ref();
+    // Static: DataResult.unbox(App) -> DataResult
+    let dr_idx = rcls(vm, "com/mojang/serialization/DataResult")?;
+    vm.ensure_init(dr_idx)?;
+    let unbox_key = (
+        vm.sid("unbox"),
+        vm.sid("(Lcom/mojang/datafixers/kinds/App;)Lcom/mojang/serialization/DataResult;"),
+    );
+    let unbox_slot = vm
+        .classes
+        .get(dr_idx)
+        .method_index
+        .get(&unbox_key)
+        .map(|&mi| vm.classes.get(dr_idx).methods[mi as usize])
+        .ok_or_else(|| throw_new(vm, "java/lang/BootstrapMethodError", Some("DataResult.unbox missing")))?;
+    let dr1 = call_slot(vm, unbox_slot, &[Value::Ref(f1)])?;
+    let dr2 = call_slot(vm, unbox_slot, &[Value::Ref(f2)])?;
+    let dr3 = call_slot(vm, unbox_slot, &[Value::Ref(f3)])?;
+    let dr1r = dr1.as_ref();
+    let dr2r = dr2.as_ref();
+    let dr3r = dr3.as_ref();
+    let o1 = interp::call_virtual_general(vm, dr1r, "result", "()Ljava/util/Optional;", &[Value::Ref(dr1r)])?;
+    let p1 = interp::call_virtual_general(vm, o1.as_ref(), "isPresent", "()Z", &[o1.clone()])?;
+    let o2 = interp::call_virtual_general(vm, dr2r, "result", "()Ljava/util/Optional;", &[Value::Ref(dr2r)])?;
+    let p2 = interp::call_virtual_general(vm, o2.as_ref(), "isPresent", "()Z", &[o2.clone()])?;
+    let o3 = interp::call_virtual_general(vm, dr3r, "result", "()Ljava/util/Optional;", &[Value::Ref(dr3r)])?;
+    let p3 = interp::call_virtual_general(vm, o3.as_ref(), "isPresent", "()Z", &[o3.clone()])?;
+    if p1 == Value::Int(1) && p2 == Value::Int(1) && p3 == Value::Int(1) {
+        // Success branch: R = bf.apply(v2, v3); new Success(R, l1.add(l2).add(l3))
+        let get_key = ("get", "(Ljava/lang/Object;)Ljava/lang/Object;".to_string());
+        let _ = &get_key;
+        let v1 = interp::call_virtual_general(vm, o1.as_ref(), "get", "()Ljava/lang/Object;", &[o1.clone()])?;
+        let v2 = interp::call_virtual_general(vm, o2.as_ref(), "get", "()Ljava/lang/Object;", &[o2.clone()])?;
+        let v3 = interp::call_virtual_general(vm, o3.as_ref(), "get", "()Ljava/lang/Object;", &[o3.clone()])?;
+        let r = interp::call_virtual_general(
+            vm,
+            v1.as_ref(),
+            "apply",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            &[v1.clone(), v2, v3],
+        )?;
+        let l1 = interp::call_virtual_general(
+            vm,
+            dr1r,
+            "lifecycle",
+            "()Lcom/mojang/serialization/Lifecycle;",
+            &[Value::Ref(dr1r)],
+        )?;
+        let l2 = interp::call_virtual_general(
+            vm,
+            dr2r,
+            "lifecycle",
+            "()Lcom/mojang/serialization/Lifecycle;",
+            &[Value::Ref(dr2r)],
+        )?;
+        let l3 = interp::call_virtual_general(
+            vm,
+            dr3r,
+            "lifecycle",
+            "()Lcom/mojang/serialization/Lifecycle;",
+            &[Value::Ref(dr3r)],
+        )?;
+        let l12 = interp::call_virtual_general(
+            vm,
+            l1.as_ref(),
+            "add",
+            "(Lcom/mojang/serialization/Lifecycle;)Lcom/mojang/serialization/Lifecycle;",
+            &[l1.clone(), l2],
+        )?;
+        let l123 = interp::call_virtual_general(
+            vm,
+            l12.as_ref(),
+            "add",
+            "(Lcom/mojang/serialization/Lifecycle;)Lcom/mojang/serialization/Lifecycle;",
+            &[l12.clone(), l3],
+        )?;
+        let sidx = rcls(vm, "com/mojang/serialization/DataResult$Success")?;
+        vm.ensure_init(sidx)?;
+        let ctor = ggava_runtime::helpers::lookup_special(
+            vm,
+            sidx,
+            "<init>",
+            "(Ljava/lang/Object;Lcom/mojang/serialization/Lifecycle;)V",
+        )
+        .ok_or_else(|| throw_new(vm, "java/lang/BootstrapMethodError", Some("Success ctor missing")))?;
+        let inst = alloc_special(vm, sidx);
+        call_slot(
+            vm,
+            ctor,
+            &[Value::Ref(inst), r, l123],
+        )?;
+        Ok(Value::Ref(inst))
+    } else {
+        // Partial/absent: the Applicative.ap2 interface default with this.
+        let aidx = rcls(vm, "com/mojang/datafixers/kinds/Applicative")?;
+        vm.ensure_init(aidx)?;
+        let dkey = (
+            vm.sid("ap2"),
+            vm.sid("(Lcom/mojang/datafixers/kinds/App;Lcom/mojang/datafixers/kinds/App;Lcom/mojang/datafixers/kinds/App;)Lcom/mojang/datafixers/kinds/App;"),
+        );
+        let dslot = vm
+            .classes
+            .get(aidx)
+            .method_index
+            .get(&dkey)
+            .map(|&mi| vm.classes.get(aidx).methods[mi as usize])
+            .ok_or_else(|| throw_new(vm, "java/lang/BootstrapMethodError", Some("Applicative.ap2 missing")))?;
+        call_slot(vm, dslot, &[Value::Ref(this), Value::Ref(f1), Value::Ref(f2), Value::Ref(f3)])
+    }
+}
+
 pub(crate) fn thread_noop_l(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
     Ok(Value::Long(0))
 }

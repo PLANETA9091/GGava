@@ -440,15 +440,19 @@ fn pop(vm: &mut Vm) -> Value {
         Some(v) => v,
         None => {
             let f = vm.frames.last().unwrap();
+            let lo = f.pc.saturating_sub(3);
+            let hi = (f.pc + 3).min(f.quick.insns.len());
             eprintln!(
-                "[stack-underflow] cls={} m={} pc={} bcpc={} total_args={} widths={:?} first_insns={:?}",
+                "[stack-underflow] cls={} m={} pc={} bcpc={} total_args={} widths={:?} insns[{}..{}]={:?}",
                 vm.classes.get(f.slot.class_idx).name,
                 vm.name_int(f.slot.name_id),
                 f.pc,
                 f.ex_bc_pc,
                 f.quick.total_args,
                 f.quick.arg_widths,
-                &f.quick.insns[..f.quick.insns.len().min(4)],
+                lo,
+                hi,
+                &f.quick.insns[lo..hi],
             );
             panic!("operand stack underflow")
         }
@@ -1509,6 +1513,8 @@ fn rebuild_str_units(vm: &mut Vm, r: Ref, bytes: &[u8], coder: i32) {
     if let Some(Obj::Str(u)) = vm.heap.get_mut(r) {
         *u = units;
     }
+    // The cached synthesized value is now stale.
+    vm.str_value_cache.remove(&r);
 }
 
 /// Real String methods read value/coder/hash fields; our strings are
@@ -1519,22 +1525,32 @@ fn synthesize_str_field(vm: &mut Vm, r: Ref, offset: usize) -> Value {
     let name = vm.name_int(nid);
     match name {
         "value" => {
-            let units = vm.str_units(r);
-            let coder = vm.str_coders.get(&r).copied().unwrap_or(1);
-            if coder == 0 {
-                let bytes: Vec<i8> = units.iter().map(|&u| u as i8).collect();
-                Value::Ref(vm.alloc(Obj::ByteArray(bytes)))
-            } else {
-                let mut bytes = Vec::with_capacity(units.len() * 2);
-                // JDK StringUTF16 stores little-endian pairs on x86.
-                for u in units.iter() {
-                    bytes.push((*u & 0xff) as i8);
-                    bytes.push((*u >> 8) as i8);
-                }
-                Value::Ref(vm.alloc(Obj::ByteArray(bytes)))
+            // ALWAYS present the UTF-16 view: the VM-native String fast paths
+            // (length/charAt/substring...) read str_units directly, so the
+            // interpreted field view MUST satisfy
+            // value.length == length() << coder == 2 * units.len with coder
+            // pinned to 1, or mixed LATIN1/UTF16 strings diverge (regionMatches
+            // bounds-check on one view, array index on the other -> AIOOBE).
+            // The synthesized array is CACHED per string: getfield of `value`
+            // runs millions of times during registry/pack loading and there
+            // is no GC to reclaim per-read allocations (OOM at ~80s).
+            if let Some(&cached) = vm.str_value_cache.get(&r) {
+                return Value::Ref(cached);
             }
+            let units = vm.str_units(r);
+            let mut bytes = Vec::with_capacity(units.len() * 2);
+            // JDK StringUTF16 stores little-endian pairs on x86.
+            for u in units.iter() {
+                bytes.push((*u & 0xff) as i8);
+                bytes.push((*u >> 8) as i8);
+            }
+            let barr = vm.alloc(Obj::ByteArray(bytes));
+            vm.str_value_cache.insert(r, barr);
+            Value::Ref(barr)
         }
-        "coder" => Value::Int(vm.str_coders.get(&r).copied().unwrap_or(1)),
+        // Same invariant on the coder side: never surface the stored
+        // LATIN1 coder, every string reads as UTF-16.
+        "coder" => Value::Int(1),
         "hash" => {
             // Java String.hashCode: s[0]*31^(n-1)+... over UTF-16 units.
             let units = vm.str_units(r);
@@ -2031,6 +2047,43 @@ fn adapt_lambda_arg(vm: &mut Vm, pdesc: &str, arg: Value) -> Result<Value, Throw
 /// args are unboxed per the impl descriptor. NO static placeholder here —
 /// dispatch_call's native arm adds one for natives, and Java statics
 /// expect the raw parameters.
+/// Dispatch a virtual call on an Obj::Lambda receiver through its SAM: a
+/// method reference to an interface method (BlockPredicateType::codec) whose
+/// receiver at runtime IS a lambda implementing that interface. The normal
+/// lookup_virtual path lands on the interface's abstract slot and throws the
+/// abstract heal; this runs the lambda's impl instead.
+fn virtual_on_lambda(
+    vm: &mut Vm,
+    recv: Ref,
+    mname: &str,
+    mdesc: &str,
+    user: &[Value],
+    pc: usize,
+    bc_pc: u16,
+) -> Option<Result<Step, Throw>> {
+    let (sam, impl_slot, captured, bound_this) = match vm.heap.get(recv) {
+        Some(Obj::Lambda { sam, impl_slot, captured, bound_this, .. }) => {
+            (*sam, *impl_slot, captured.clone(), *bound_this)
+        }
+        _ => return None,
+    };
+    if sam != (vm.sid(mname), vm.sid(mdesc)) {
+        return None;
+    }
+    let full: Vec<Value> = if bound_this {
+        let mut a = Vec::with_capacity(captured.len() + user.len());
+        a.extend(captured.iter().copied());
+        a.extend(user.iter().copied());
+        a
+    } else {
+        match build_impl_args(vm, impl_slot, &captured, user) {
+            Ok(a) => a,
+            Err(e) => return Some(Err(e)),
+        }
+    };
+    Some(dispatch_call(vm, impl_slot, &full, pc, bc_pc))
+}
+
 fn build_impl_args(vm: &mut Vm, impl_slot: MSlot, captured: &[Value], user: &[Value]) -> Result<Vec<Value>, Throw> {
     let desc = vm.name_int(impl_slot.desc_id).to_string();
     if ovr_dbg() && desc == "(II)I" {
@@ -2624,9 +2677,11 @@ fn special_ref_dispatch(
             }
             _ => unreachable!(),
         };
-        if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1")
-            && (&*ifname == "java/util/concurrent/Executor" || &*ifname == "java/util/function/Predicate")
-        {
+            if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1")
+                && (&*ifname == "java/util/concurrent/Executor"
+                    || &*ifname == "java/util/function/Predicate"
+                    || ifname.contains("BlockPredicateType"))
+            {
             eprintln!("[ggava-t] sam fired if={ifname} cap={} sam-match={}", captured.len(), sam == (nid, did));
         }
         if sam != (nid, did) {
@@ -2668,6 +2723,17 @@ fn special_ref_dispatch(
             }
             let Some((slot, outer)) = routed else {
                 if def_slot.is_none() {
+                    if std::env::var("GGAVA_LAMBDA_DBG").ok().as_deref() == Some("1") {
+                        eprintln!(
+                            "[lambda-miss] if={} sam=({}, {}) invoked=({}, {}) caps={}",
+                            ifname,
+                            vm.name_int(sam.0),
+                            vm.name_int(sam.1),
+                            vm.name_int(nid),
+                            vm.name_int(did),
+                            captured.len()
+                        );
+                    }
                     return Ok(None); // Object methods etc. go through normal dispatch
                 }
                 // Default-method dispatch: lambda object acts as the receiver
@@ -2788,17 +2854,28 @@ fn special_ref_dispatch(
         // class methods (Object::toString must reach Integer.toString).
         let r = if impl_slot.kind == MethodKind::Abstract {
             let recv2 = full[0].as_ref();
-            let slot = itable_lookup_for(vm, recv2, impl_slot.name_id, impl_slot.desc_id)?;
-            dispatch_call(vm, slot, &full, *pc, insn.bc_pc)?
+            let mname = vm.name_int(impl_slot.name_id).to_string();
+            let mdesc = vm.name_int(impl_slot.desc_id).to_string();
+            if let Some(r) = virtual_on_lambda(vm, recv2, &mname, &mdesc, &full[1..], *pc, insn.bc_pc) {
+                r
+            } else {
+                let slot = itable_lookup_for(vm, recv2, impl_slot.name_id, impl_slot.desc_id)?;
+                dispatch_call(vm, slot, &full, *pc, insn.bc_pc)
+            }
         } else if virtual_impl {
             let recv2 = full[0].as_ref();
             let mname = vm.name_int(impl_slot.name_id).to_string();
             let mdesc = vm.name_int(impl_slot.desc_id).to_string();
-            let slot = crate::helpers::lookup_virtual(vm, recv2, &mname, &mdesc)?;
-            dispatch_call(vm, slot, &full, *pc, insn.bc_pc)?
+            if let Some(r) = virtual_on_lambda(vm, recv2, &mname, &mdesc, &full[1..], *pc, insn.bc_pc) {
+                r
+            } else {
+                let slot = crate::helpers::lookup_virtual(vm, recv2, &mname, &mdesc)?;
+                dispatch_call(vm, slot, &full, *pc, insn.bc_pc)
+            }
         } else {
-            dispatch_call(vm, impl_slot, &full, *pc, insn.bc_pc)?
+            dispatch_call(vm, impl_slot, &full, *pc, insn.bc_pc)
         };
+        let r = r?;
         // SAM adaptation: a primitive-returning method reference used where
         // the SAM returns Object must box (e.g. String::length as Function,
         // OctahedralGroup.trace()I as Collectors.toMap key). Three completion

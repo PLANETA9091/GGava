@@ -364,6 +364,28 @@ impl Heap {
         self.str_of(r).map(|v| v.as_slice())
     }
 
+    /// Rough (bytes, live_objects) for the drain-time memory report.
+    pub fn stats(&self) -> (usize, usize) {
+        let mut bytes = 0usize;
+        let mut live = 0usize;
+        for slot in self.slab.iter().flatten() {
+            live += 1;
+            bytes += match slot {
+                Obj::Str(u) => 24 + u.len() * 2,
+                Obj::StrBuilder(u) => 24 + u.len() * 2,
+                Obj::ByteArray(b) => 24 + b.len(),
+                Obj::IntArray(a) => 24 + a.len() * 4,
+                Obj::LongArray(a) => 24 + a.len() * 8,
+                Obj::RefArray { elems, .. } => 24 + elems.len() * 4,
+                Obj::Instance { fields, .. } => 24 + fields.len() * 8,
+                Obj::ArrayList { elems } => 24 + elems.len() * 4,
+                Obj::HashMap { entries, .. } => 32 + entries.len() * 32,
+                _ => 48,
+            };
+        }
+        (bytes, live)
+    }
+
     pub fn is_string(&self, r: Ref) -> bool {
         matches!(self.get(r), Some(Obj::Str(_)))
     }

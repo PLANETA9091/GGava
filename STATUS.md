@@ -360,3 +360,52 @@ somewhere in Util.newThread).
   Server thread -> port 25565.
 - Boot env: GGAVA_BOOT_DBG=1 and GGAVA_MC_TRACE=1 are safe; the throw
   tracer no longer flips behavior (round-9 determinism fixes held).
+
+## Boot ladder round 13: coder bridge + GC + lambda dispatch — deep JSON decode
+
+### Landed (batteries 35/35)
+1. **String coder bridge made structural** (interp.rs synthesize_str_field):
+   every Obj::Str now synthesizes coder=1 (UTF16) + value=2×units LE on
+   field reads. The old read-str_coders view let mixed LATIN1/UTF16 strings
+   pass inconsistent (value.length vs length()<<coder) views into
+   String.regionMatches -> ArraysSupport.mismatch AIOOBE ("Index 22 out of
+   bounds for length 15"). put_str_field still rebuilds units from written
+   bytes; str_coders is write-path only now.
+2. **Synthesized value cache** (vm.str_value_cache, invalidated in
+   rebuild_str_units): the UTF16 view allocated a fresh ByteArray per
+   getfield — millions per boot with no GC reclaim — OOM-killed the boot
+   at ~80s (RSS 2.9GB). Cache is traced in gc.rs roots (keys AND values).
+3. **GC interval default 8M** (was 24M): at 24M the boot's live set
+   (~5M objects, 684MB heap + slab overhead) blew the 4GB cgroup before the
+   first collection. At 8M: clean full run, heap=684MB/12.7M objs.
+4. **virtual_on_lambda** (interp.rs): a method reference to an interface
+   method (BlockPredicateType::codec via KeyDispatchCodec) whose runtime
+   receiver IS a lambda implementing that interface — the Abstract/
+   virtual_impl SAM-arm paths dispatched the interface's ABSTRACT slot and
+   threw the abstract heal. The helper matches the lambda's sam and runs
+   its impl with build_impl_args; both dispatch arms guarded.
+5. **dfu_ap2 native** (jdk25.rs): DataResult$Instance.ap2's corpus bytecode
+   trips a quick-compiler operand-stack bug (underflow at the Success ctor
+   after the merge region; bytecode verified balanced). The native
+   reimplements the success branch (unbox, result/get, BiFunction.apply,
+   Lifecycle.add×2, new Success) and falls back to the Applicative.ap2
+   interface default for the partial/absent branch. Registered as a native
+   override; virtual natives receive args = [this, ...] (no null slot).
+6. Mem report at drain, gated behind GGAVA_GC_DBG (probes compare stderr
+   byte-exact); stack-underflow dump now prints the surrounding quick insns.
+
+### Boot state
+- Probes 17/17, difftest 18/18. Boot runs ~100s into REAL datapack JSON
+  decoding (RecordCodecBuilder / KeyDispatchCodec / Mojang DFU chains,
+  thousands of resource reads), then dies on:
+- **NEXT RUNG (precise)**: operand-stack underflow in
+  RecordCodecBuilder$Instance$1.lambda$decode$0 at pc=3 (areturn) — the
+  body is LoadRef(1), LoadRef(0), invokeinterface Function.apply (balanced,
+  count=2), AReturn. The SAM dispatch of apply (receiver = a lambda,
+  sam-pop trace shows the call at pc=0) completes without its return value
+  reaching the caller's stack — the lost-value-on-NewFrame class of bug
+  (see the cp-43 comment in special_ref_dispatch). Suspect: a warm-cache or
+  pc-stale handoff for the SAM callee inside the lambda body frame.
+  Instrument: GGAVA_LAMBDA_DBG=1 shows [sam-pop] right before the underflow;
+  the underflow dump prints quick insns around pc.
+- Boot env: eula.txt must contain eula=true (initServer gates on it).

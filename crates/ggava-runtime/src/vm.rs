@@ -149,6 +149,11 @@ pub struct Vm {
     /// Some ctors write value before coder — defer the rebuild until both
     /// fields are seen.
     pub str_pending_value: HashMap<Ref, Vec<u8>>,
+    /// Synthesized String.value byte arrays, cached per string. Every real
+    /// bytecode getfield of `value` allocates otherwise — on long boots
+    /// (registry/pack loading) that is millions of heap arrays with no GC
+    /// to reclaim them. Invalidated by rebuild_str_units.
+    pub str_value_cache: HashMap<Ref, Ref>,
     /// Declared runtime class for StrBuilder objects (StringBuffer vs
     /// StringBuilder — covariant overrides dispatch differently).
     pub strb_class: HashMap<Ref, u32>,
@@ -201,7 +206,7 @@ impl Vm {
             gc_interval: std::env::var("GGAVA_GC_INTERVAL")
                 .ok()
                 .and_then(|v| v.parse().ok())
-                .unwrap_or(24_000_000),
+                .unwrap_or(8_000_000),
             frame_pool: Vec::with_capacity(64),
             native_ifaces: HashMap::new(),
             regex_patterns: HashMap::new(),
@@ -210,6 +215,7 @@ impl Vm {
             rk_dbg_n: 0,
             str_coders: HashMap::new(),
             str_pending_value: HashMap::new(),
+            str_value_cache: HashMap::new(),
             strb_class: HashMap::new(),
             map_class: HashMap::new(),
             streams: HashMap::new(),

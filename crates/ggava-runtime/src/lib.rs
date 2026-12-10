@@ -161,6 +161,17 @@ pub fn drain_non_daemon_threads(vm: &mut Vm) {
             lines.sort();
             eprintln!("[ggava] drain: {} rec(s): {}", vm.thread_recs.len(), lines.join(" | "));
         }
+        // Memory report: where did the heap go on a long boot? Gated — the
+        // probes compare stderr byte-exact.
+        if std::env::var("GGAVA_GC_DBG").ok().as_deref() == Some("1") {
+            let (heap_bytes, heap_objs) = vm.heap.stats();
+            eprintln!(
+                "[ggava] mem: heap={}B across {} objs; classes={}",
+                heap_bytes,
+                heap_objs,
+                vm.classes.list.len()
+            );
+        }
         let mut candidates: Vec<Ref> = Vec::new();
         for t in started_unfinished {
             let daemon = match read_field_chain(vm, t, "holder", "Ljava/lang/Thread$FieldHolder;") {

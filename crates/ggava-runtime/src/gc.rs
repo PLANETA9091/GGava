@@ -201,6 +201,10 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
     root_refs.extend(vm.print_streams.keys().copied());
     root_refs.extend(vm.str_coders.keys().copied());
     root_refs.extend(vm.str_pending_value.keys().copied());
+    for (k, v) in vm.str_value_cache.iter() {
+        root_refs.push(*k);
+        root_refs.push(*v);
+    }
     root_refs.extend(vm.strb_class.keys().copied());
     root_refs.extend(vm.map_class.keys().copied());
     root_refs.extend(vm.latch_counts.keys().copied());
