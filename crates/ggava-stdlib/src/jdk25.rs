@@ -1667,6 +1667,20 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     add(&mut t, "net/minecraft/util/StrictJsonParser", &[
         ("parse", "(Ljava/io/Reader;)Lcom/google/gson/JsonElement;", strict_json_parse),
     ]);
+    // Gson JsonParser: same JsonReader mis-execution — route the common
+    // tree-model entry points through the Rust parser.
+    add(&mut t, "com/google/gson/JsonParser", &[
+        ("parseReader", "(Ljava/io/Reader;)Lcom/google/gson/JsonElement;", gson_parse_reader),
+        ("parseString", "(Ljava/lang/String;)Lcom/google/gson/JsonElement;", gson_parse_string),
+    ]);
+    // JsonReader string scans: the interpreted nextQuotedValue et al. eat
+    // string content at buffer refills; Rust re-implementations.
+    add(&mut t, "com/google/gson/stream/JsonReader", &[
+        ("nextQuotedValue", "(C)Ljava/lang/String;", jreader_next_quoted),
+        ("nextUnquotedValue", "()Ljava/lang/String;", jreader_next_unquoted),
+        ("skipQuotedValue", "(C)V", jreader_skip_quoted),
+        ("skipUnquotedValue", "()V", jreader_skip_unquoted),
+    ]);
     add(&mut t, "com/google/gson/stream/JsonReader", &[
         ("fillBuffer", "(I)Z", jreader_fill_buffer),
     ]);
@@ -6618,7 +6632,272 @@ pub(crate) fn jreader_fill_buffer(vm: &mut Vm, args: &[Value]) -> Result<Value, 
 /// the JSON in Rust and builds the corpus JsonElement tree directly
 /// (JsonPrimitive/JsonArray/JsonObject/JsonNull via their real ctors), so
 /// ALL downstream decoding sees exactly what HotSpot would.
+/// Gson JsonParser.parseReader(Reader) native: same mis-execution as
+/// StrictJsonParser (see below) — route through the Rust JSON parser.
+pub(crate) fn gson_parse_reader(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    strict_json_parse(vm, args)
+}
+
+/// Gson JsonParser.parseString(String) native: wrap the string in a corpus
+/// StringReader and reuse the Rust parse body.
+pub(crate) fn gson_parse_string(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = args[1].as_ref();
+    let sr_idx = rcls(vm, "java/io/StringReader")?;
+    vm.ensure_init(sr_idx)?;
+    let ctor = ggava_runtime::helpers::lookup_special(vm, sr_idx, "<init>", "(Ljava/lang/String;)V")
+        .ok_or_else(|| throw_new(vm, "java/lang/BootstrapMethodError", Some("StringReader ctor missing")))?;
+    let inst = interp::alloc_special(vm, sr_idx);
+    interp::call_slot(vm, ctor, &[Value::Ref(inst), Value::Ref(s)])?;
+    strict_json_parse(vm, &[Value::null(), Value::Ref(inst)])
+}
+
+// ---------- Gson JsonReader string-scan natives ----------
+// The corpus nextQuotedValue/skipQuotedValue mis-execute under the quick
+// compiler (string content eaten at buffer refills — see StrictJsonParser
+// note). Re-implemented in Rust over the same instance fields.
+
+fn jreader_fields(vm: &mut Vm, this: Ref) -> (Ref, i32, i32, Ref) {
+    let buf_r = get_field_value_local(vm, this, "buffer", "[C").as_ref();
+    let pos = get_field_value_local(vm, this, "pos", "I").as_int();
+    let limit = get_field_value_local(vm, this, "limit", "I").as_int();
+    let in_r = get_field_value_local(vm, this, "in", "Ljava/io/Reader;").as_ref();
+    (buf_r, pos, limit, in_r)
+}
+
+fn jreader_set_pos_limit(vm: &mut Vm, this: Ref, pos: i32, limit: i32) {
+    set_inst_field(vm, this, "pos", "I", Value::Int(pos));
+    set_inst_field(vm, this, "limit", "I", Value::Int(limit));
+}
+
+fn jreader_char_at(vm: &mut Vm, buf_r: Ref, i: i32) -> u16 {
+    match vm.heap.get(buf_r) {
+        Some(Obj::CharArray(c)) => c[i as usize],
+        _ => 0,
+    }
+}
+
+fn jreader_buf_len(vm: &mut Vm, buf_r: Ref) -> i32 {
+    match vm.heap.get(buf_r) {
+        Some(Obj::CharArray(c)) => c.len() as i32,
+        _ => 0,
+    }
+}
+
+/// Refill the buffer in place (replicates the corpus fillBuffer shift +
+/// read), returns true if at least one char was read.
+fn jreader_refill(vm: &mut Vm, this: Ref) -> Result<bool, Throw> {
+    let (buf_r, pos, limit, in_r) = jreader_fields(vm, this);
+    let mut pos = pos;
+    let mut limit = limit;
+    let line_start = get_field_value_local(vm, this, "lineStart", "I").as_int();
+    let mut line_start = line_start;
+    if limit != pos {
+        limit -= pos;
+        if let Some(Obj::CharArray(chars)) = vm.heap.get_mut(buf_r) {
+            chars.copy_within(pos as usize..(pos as usize + limit as usize), 0);
+        }
+        line_start -= pos;
+    } else {
+        limit = 0;
+    }
+    pos = 0;
+    let buflen = jreader_buf_len(vm, buf_r);
+    let n = interp::call_virtual_general(
+        vm,
+        in_r,
+        "read",
+        "([CII)I",
+        &[Value::Ref(in_r), Value::Ref(buf_r), Value::Int(limit), Value::Int(buflen - limit)],
+    )?
+    .as_int();
+    if n == -1 {
+        jreader_set_pos_limit(vm, this, pos, limit);
+        set_inst_field(vm, this, "lineStart", "I", Value::Int(line_start));
+        return Ok(false);
+    }
+    limit += n;
+    jreader_set_pos_limit(vm, this, pos, limit);
+    set_inst_field(vm, this, "lineStart", "I", Value::Int(line_start));
+    Ok(true)
+}
+
+fn jreader_read_more(vm: &mut Vm, this: Ref) -> Result<bool, Throw> {
+    // ensure at least one char is available; if buffer fully consumed,
+    // refill shifts everything left.
+    loop {
+        let (buf_r, pos, limit, _in_r) = jreader_fields(vm, this);
+        if pos < limit {
+            return Ok(true);
+        }
+        if !jreader_refill(vm, this)? {
+            return Ok(false);
+        }
+    }
+}
+
+fn jreader_escape(vm: &mut Vm, this: Ref, out: &mut Vec<u16>) -> Result<bool, Throw> {
+    // Handles the escape sequence after '\\'. Returns false on EOF.
+    if !jreader_read_more(vm, this)? {
+        return Ok(false);
+    }
+    let (buf_r, pos, _limit, _in_r) = jreader_fields(vm, this);
+    let c = jreader_char_at(vm, buf_r, pos);
+    let p = pos + 1;
+    let code = match c {
+        0x75 => { // 'u'
+            let mut v: u16 = 0;
+            for _ in 0..4 {
+                if !jreader_read_more(vm, this)? {
+                    return Ok(false);
+                }
+                let (buf_r2, p2, _l, _i) = jreader_fields(vm, this);
+                let h = jreader_char_at(vm, buf_r2, p2);
+                let d = (h as u8 as char).to_digit(16).unwrap_or(0) as u16;
+                v = (v << 4) | d;
+                jreader_set_pos_limit(vm, this, p2 + 1, _l);
+            }
+            v
+        }
+        _ => {
+            let decoded = match c {
+                0x27 => 0x27, // '
+                0x22 => 0x22, // "
+                0x5C => 0x5C, // backslash
+                0x6E => 0x0A, // n
+                0x72 => 0x0D, // r
+                0x74 => 0x09, // t
+                0x62 => 0x08, // b
+                0x66 => 0x0C, // f
+                other => other,
+            };
+            jreader_set_pos_limit(vm, this, p, _limit);
+            decoded
+        }
+    };
+    out.push(code);
+    Ok(true)
+}
+
+/// nextQuotedValue(char) — scan until the (unescaped) quote, consuming it.
+pub(crate) fn jreader_next_quoted(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let quote = args[1].as_int() as u16;
+    let mut out: Vec<u16> = Vec::new();
+    loop {
+        if !jreader_read_more(vm, this)? {
+            return Err(throw_new(vm, "java/io/EOFException", Some("nextQuotedValue: EOF")));
+        }
+        let (buf_r, pos, limit, _in_r) = jreader_fields(vm, this);
+        let mut i = pos;
+        let mut done = false;
+        while i < limit {
+            let c = jreader_char_at(vm, buf_r, i);
+            if c == quote {
+                jreader_set_pos_limit(vm, this, i + 1, limit);
+                done = true;
+                break;
+            }
+            if c == 0x5C {
+                // backslash: escape sequence (may cross the refill boundary —
+                // hand control back to the read_more/escape loop)
+                jreader_set_pos_limit(vm, this, i + 1, limit);
+                if !jreader_escape(vm, this, &mut out)? {
+                    return Err(throw_new(vm, "java/io/EOFException", Some("nextQuotedValue: bad escape")));
+                }
+                i = pos;
+                continue;
+            }
+            out.push(c);
+            i += 1;
+        }
+        if done {
+            break;
+        }
+        jreader_set_pos_limit(vm, this, i, limit);
+        if !jreader_read_more(vm, this)? {
+            return Err(throw_new(vm, "java/io/EOFException", Some("nextQuotedValue: unterminated string")));
+        }
+    }
+    Ok(Value::Ref(vm.intern_string(std::mem::take(&mut out))))
+}
+
+/// nextUnquotedValue() — scan until whitespace or a structural char.
+pub(crate) fn jreader_next_unquoted(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let mut out: Vec<u16> = Vec::new();
+    'outer: loop {
+        if !jreader_read_more(vm, this)? {
+            break;
+        }
+        let (buf_r, pos, limit, _in_r) = jreader_fields(vm, this);
+        let mut i = pos;
+        while i < limit {
+            let c = jreader_char_at(vm, buf_r, i);
+            if c == b':' as u16 || c == b',' as u16 || c == b'}' as u16 || c == b']' as u16
+                || c == b' ' as u16 || c == b'\t' as u16 || c == b'\n' as u16 || c == b'\r' as u16
+                || c == 0x0C || c == b'{' as u16 || c == b'[' as u16 || c == b'"' as u16
+                || c == b'\'' as u16 || c == b'/' as u16 || c == b'\\' as u16 || c == b';' as u16
+                || c == b'@' as u16 || c == b'#' as u16 || c == b'=' as u16
+            {
+                jreader_set_pos_limit(vm, this, i, limit);
+                break 'outer;
+            }
+            out.push(c);
+            i += 1;
+        }
+        jreader_set_pos_limit(vm, this, i, limit);
+    }
+    Ok(Value::Ref(vm.intern_string(std::mem::take(&mut out))))
+}
+
+/// skipQuotedValue(char) — same scan without building the string.
+pub(crate) fn jreader_skip_quoted(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let quote = args[1].as_int() as u16;
+    let mut dummy: Vec<u16> = Vec::new();
+    loop {
+        if !jreader_read_more(vm, this)? {
+            return Err(throw_new(vm, "java/io/EOFException", Some("skipQuotedValue: EOF")));
+        }
+        let (buf_r, pos, limit, _in_r) = jreader_fields(vm, this);
+        let mut i = pos;
+        let mut done = false;
+        while i < limit {
+            let c = jreader_char_at(vm, buf_r, i);
+            if c == quote {
+                jreader_set_pos_limit(vm, this, i + 1, limit);
+                done = true;
+                break;
+            }
+            if c == 0x5C {
+                jreader_set_pos_limit(vm, this, i + 1, limit);
+                if !jreader_escape(vm, this, &mut dummy)? {
+                    return Err(throw_new(vm, "java/io/EOFException", Some("skipQuotedValue: bad escape")));
+                }
+                i = pos;
+                continue;
+            }
+            i += 1;
+        }
+        if done {
+            break;
+        }
+        jreader_set_pos_limit(vm, this, i, limit);
+        if !jreader_read_more(vm, this)? {
+            return Err(throw_new(vm, "java/io/EOFException", Some("skipQuotedValue: unterminated string")));
+        }
+    }
+    Ok(Value::Int(0))
+}
+
+/// skipUnquotedValue()
+pub(crate) fn jreader_skip_unquoted(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let _ = jreader_next_unquoted(vm, args)?;
+    Ok(Value::Int(0))
+}
+
 pub(crate) fn strict_json_parse(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+
     use ggava_runtime::interp::{alloc_special, call_slot};
     // static method: args = [null, reader]
     let reader = args[1].as_ref();

@@ -673,3 +673,18 @@ interpreted pipeline machinery). IntPipeline.toArray/sum natives remain
 registered as pure corpus-fallback wrappers (side table never filled).
 
 Batteries: probes 17/17, j25_difftest 18/18, OpsProbe byte-identical.
+
+## Round 23: registry decode garbage — JsonReader string scans nativized
+
+Boot reached registry loading but every decoded JSON = empty strings
+("Not a boolean: ''", missed input {"":...}). Isolation:
+- getResourceAsStream: byte-identical vs HotSpot (input path fine)
+- JsonParser.parseString/parseReader: routed through the Rust strict
+  parser (tree correct — getters work; the garbage display = the corpus
+  toString WRITE path, cosmetic for decode)
+- DIRECT JsonReader reads: the interpreted nextQuotedValue et al. were
+  the "string content eaten" bug (already known from StrictJsonParser).
+  NATIVIZED in Rust: nextQuotedValue(C), nextUnquotedValue(),
+  skipQuotedValue(C), skipUnquotedValue() — OpsProbe6 byte-identical to
+  HotSpot (names, strings, numbers).
+The registry loader enters via Gson adapters over JsonReader = now fixed.
