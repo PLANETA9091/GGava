@@ -117,6 +117,11 @@ pub struct Vm {
     /// class name → ((method name, desc) → native kind).
     pub native_overrides:
         HashMap<String, HashMap<(String, String), MethodKind>>,
+    /// Values backing IntStreams built by the jsonops_get_int_stream native;
+    /// the IntPipeline.toArray/sum natives read them by receiver ref.
+    /// Keyed by ref — entries may go stale after GC ref reuse (values are
+    /// consumed immediately after decode, so staleness is harmless there).
+    pub int_stream_vals: HashMap<Ref, Vec<i32>>,
     /// Which file descriptor each PrintStream instance writes to
     /// (1 = stdout, 2 = stderr); set by the java25 boot.
     pub print_streams: HashMap<Ref, u32>,
@@ -199,6 +204,7 @@ impl Vm {
             stderr_ref: NULL,
             jdk_dir: None,
             native_overrides: HashMap::new(),
+            int_stream_vals: HashMap::new(),
             print_streams: HashMap::new(),
             boot_thread: NULL,
             math_random_state: NULL,

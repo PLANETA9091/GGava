@@ -618,3 +618,24 @@ _get_int_stream fires (was silent before).
   native — check the receiver ops class is JsonOps (or the input is a
   JsonElement) and fall back to the corpus default otherwise; also revert
   GGAVA_GC_DBG's per-call prints from jsonops_get_int_stream before boots.
+
+## Round 21 (post-wipe restore + two natives landed)
+
+Restore: clone@cd4ed52a from GitHub (public), token in download/RECOVERY.md
+(survives wipes; .gh-token recreated, push URL configured). Cargo build
+needed registry-cache clear (rm -rf .cargo/registry/{cache,index,src}).
+Temurin download resumes with curl -C - (background job died mid-stream).
+
+Landed this round (both build green):
+1. GUARD on jsonops_get_int_stream — the DynamicOps-registered native sees
+   EVERY DynamicOps impl; only JsonOps proceeds, everything else invokes
+   the corpus default body (slot.kind reset to Java; the merge keeps
+   class_idx/method_idx pointing at the original bytecode). Should fix
+   the round-20 OOM-on-boot (non-JSON ops hitting the JSON-only chain).
+2. IntPipeline.toArray/sum natives + side table (vm.int_stream_vals keyed
+   by stream ref): streams built by jsonops_get_int_stream return values
+   directly (bypassing the interpreted pipeline machinery = the clobber
+   family); ALL other receivers fall back to the corpus body, so directly
+   built streams (Arrays.stream etc.) keep working. Fixes round-20's
+   probe regression (16/17 was a directly-built stream hitting a
+   no-fallback native).

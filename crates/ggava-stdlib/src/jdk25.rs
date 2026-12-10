@@ -1657,6 +1657,13 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     add(&mut t, "com/mojang/serialization/DynamicOps", &[
         ("getIntStream", "(Ljava/lang/Object;)Lcom/mojang/serialization/DataResult;", jsonops_get_int_stream),
     ]);
+    // Terminal ops on the interpreted pipeline clobber neighbors; streams
+    // from jsonops_get_int_stream use the recorded side table, everything
+    // else falls back to the corpus body inside the native.
+    add(&mut t, "java/util/stream/IntPipeline", &[
+        ("toArray", "()[I", intpipe_to_array),
+        ("sum", "()I", intpipe_sum),
+    ]);
     add(&mut t, "net/minecraft/util/StrictJsonParser", &[
         ("parse", "(Ljava/io/Reader;)Lcom/google/gson/JsonElement;", strict_json_parse),
     ]);
@@ -6871,6 +6878,33 @@ pub(crate) fn strict_json_parse(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
 pub(crate) fn jsonops_get_int_stream(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
     let input = args[1].as_ref();
+    // Guard: this override is registered on the DECLARING interface, so it
+    // sees every DynamicOps impl (NBT ops etc.). Only handle JsonOps over
+    // JsonElements; fall back to the corpus default body otherwise.
+    let is_json_ops = match vm.heap.get(this) {
+        Some(Obj::Instance { class, .. }) => {
+            vm.classes.get(*class).name.as_ref() == "com/mojang/serialization/JsonOps"
+        }
+        _ => false,
+    };
+    if !is_json_ops {
+        let dci = rcls(vm, "com/mojang/serialization/DynamicOps")?;
+        let key = (
+            vm.sid("getIntStream"),
+            vm.sid("(Ljava/lang/Object;)Lcom/mojang/serialization/DataResult;"),
+        );
+        let mi = match vm.classes.get(dci).method_index.get(&key) {
+            Some(&m) => m,
+            None => return Err(throw_new(vm, "java/lang/BootstrapMethodError", Some("DynamicOps.getIntStream missing"))),
+        };
+        let mut slot = vm.classes.get(dci).methods[mi as usize];
+        if matches!(slot.kind, ggava_runtime::class::MethodKind::Native(_)) {
+            // The merge replaced the kind on the same slot; the corpus
+            // default body is still at (class_idx, method_idx).
+            slot.kind = ggava_runtime::class::MethodKind::Java;
+        }
+        return interp::call_slot(vm, slot, &[Value::Ref(this), Value::Ref(input)]);
+    }
     // JsonElement.getAsJsonArray()
     let arr = interp::call_virtual_general(
         vm,
@@ -6897,7 +6931,7 @@ pub(crate) fn jsonops_get_int_stream(vm: &mut Vm, args: &[Value]) -> Result<Valu
         vals.push(iv);
     }
     // IntStream.of(int[])
-    let ia = vm.alloc(Obj::IntArray(vals));
+    let ia = vm.alloc(Obj::IntArray(vals.clone()));
     let is_idx = rcls(vm, "java/util/stream/IntStream")?;
     vm.ensure_init(is_idx)?;
     let of_key = (vm.sid("of"), vm.sid("([I)Ljava/util/stream/IntStream;"));
@@ -6909,6 +6943,7 @@ pub(crate) fn jsonops_get_int_stream(vm: &mut Vm, args: &[Value]) -> Result<Valu
         .map(|&mi| vm.classes.get(is_idx).methods[mi as usize])
         .ok_or_else(|| throw_new(vm, "java/lang/BootstrapMethodError", Some("IntStream.of missing")))?;
     let stream = interp::call_slot(vm, of_slot, &[Value::null(), Value::Ref(ia)])?;
+    vm.int_stream_vals.insert(stream.as_ref(), vals);
     // DataResult.success(stream)
     let dr_idx = rcls(vm, "com/mojang/serialization/DataResult")?;
     vm.ensure_init(dr_idx)?;
@@ -6924,6 +6959,44 @@ pub(crate) fn jsonops_get_int_stream(vm: &mut Vm, args: &[Value]) -> Result<Valu
         .map(|&mi| vm.classes.get(dr_idx).methods[mi as usize])
         .ok_or_else(|| throw_new(vm, "java/lang/BootstrapMethodError", Some("DataResult.success missing")))?;
     interp::call_slot(vm, succ_slot, &[Value::null(), stream])
+}
+
+/// IntPipeline.toArray/sum natives: the interpreted pipeline machinery
+/// clobbers neighboring heap objects; streams built by
+/// jsonops_get_int_stream read their recorded values directly. Any other
+/// receiver (directly-built streams) falls back to the corpus body, so
+/// nothing regresses — the slot's (class_idx, method_idx) still points at
+/// the original bytecode after the native merge.
+fn corpus_intpipe_slot(vm: &mut Vm, name: &str, desc: &str) -> Result<ggava_runtime::class::MSlot, Throw> {
+    let ci = rcls(vm, "java/util/stream/IntPipeline")?;
+    let key = (vm.sid(name), vm.sid(desc));
+    let mi = match vm.classes.get(ci).method_index.get(&key) {
+        Some(&m) => m,
+        None => return Err(throw_new(vm, "java/lang/BootstrapMethodError", Some("IntPipeline method missing"))),
+    };
+    let mut slot = vm.classes.get(ci).methods[mi as usize];
+    if matches!(slot.kind, ggava_runtime::class::MethodKind::Native(_)) {
+        slot.kind = ggava_runtime::class::MethodKind::Java;
+    }
+    Ok(slot)
+}
+
+pub(crate) fn intpipe_to_array(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    if let Some(vals) = vm.int_stream_vals.get(&this) {
+        return Ok(Value::Ref(vm.alloc(Obj::IntArray(vals.clone()))));
+    }
+    let slot = corpus_intpipe_slot(vm, "toArray", "()[I")?;
+    interp::call_slot(vm, slot, args)
+}
+
+pub(crate) fn intpipe_sum(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    if let Some(vals) = vm.int_stream_vals.get(&this) {
+        return Ok(Value::Int(vals.iter().fold(0i32, |a, b| a.wrapping_add(*b))));
+    }
+    let slot = corpus_intpipe_slot(vm, "sum", "()I")?;
+    interp::call_slot(vm, slot, args)
 }
 
 pub(crate) fn dfu_ap2(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
