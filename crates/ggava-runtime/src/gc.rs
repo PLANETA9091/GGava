@@ -242,6 +242,10 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
         if vm.heap.slab[i].is_none() || vm.heap.marks[i] != 0 {
             continue;
         }
+        // Two-cycle aging: keep anything allocated since the previous GC
+        // (prev_gc_seq) or within the pin window. prev_gc_seq is updated to
+        // hold the pre-previous watermark below, so an object must have been
+        // present at BOTH of the last two GC starts to be sweepable.
         if vm.heap.seqs[i] > vm.heap.prev_gc_seq || vm.heap.seqs[i] > pin_floor {
             continue;
         }

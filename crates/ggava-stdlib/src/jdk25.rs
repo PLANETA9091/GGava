@@ -440,6 +440,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("hasNext", "()Z", itr_has_next),
         ("next", "()Ljava/lang/Object;", itr_next),
         ("remove", "()V", itr_remove),
+        ("forEachRemaining", "(Ljava/util/function/Consumer;)V", itr_for_each_remaining),
     ]);
 
     // ---------- java/util/HashMap ----------
@@ -1649,6 +1650,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("current0", "()J", sock::nativethread_current0),
         ("signal0", "(J)V", sock::nativethread_signal0),
         ("supportPendingSignals0", "()Z", sock::nativethread_support_pending),
+    ]);
+    add(&mut t, "net/minecraft/util/StrictJsonParser", &[
+        ("parse", "(Ljava/io/Reader;)Lcom/google/gson/JsonElement;", strict_json_parse),
     ]);
     add(&mut t, "com/google/gson/stream/JsonReader", &[
         ("fillBuffer", "(I)Z", jreader_fill_buffer),
@@ -6593,6 +6597,263 @@ pub(crate) fn jreader_fill_buffer(vm: &mut Vm, args: &[Value]) -> Result<Value, 
     set_inst_field(vm, this, "limit", "I", Value::Int(limit));
     set_inst_field(vm, this, "lineStart", "I", Value::Int(line_start));
     Ok(Value::Int(1))
+}
+
+/// StrictJsonParser.parse(Reader) native: the corpus Gson JsonReader
+/// mis-executes under the quick compiler (string content eaten at buffer
+/// refills — parsed JSON arrays come back with null elements). This parses
+/// the JSON in Rust and builds the corpus JsonElement tree directly
+/// (JsonPrimitive/JsonArray/JsonObject/JsonNull via their real ctors), so
+/// ALL downstream decoding sees exactly what HotSpot would.
+pub(crate) fn strict_json_parse(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    use ggava_runtime::interp::{alloc_special, call_slot};
+    // static method: args = [null, reader]
+    let reader = args[1].as_ref();
+    // Read all chars from the Reader.
+    let mut text: Vec<u16> = Vec::new();
+    let cbuf = vm.alloc(Obj::CharArray(vec![0u16; 4096]));
+    loop {
+        let n = interp::call_virtual_general(
+            vm,
+            reader,
+            "read",
+            "([CII)I",
+            &[Value::Ref(reader), Value::Ref(cbuf), Value::Int(0), Value::Int(4096)],
+        )?
+        .as_int();
+        if n <= 0 {
+            break;
+        }
+        if let Some(Obj::CharArray(c)) = vm.heap.get(cbuf) {
+            text.extend_from_slice(&c[0..n as usize]);
+        }
+    }
+    let mut gson = |name: &str| -> Result<u32, Throw> {
+        let idx = rcls(vm, &format!("com/google/gson/{}", name))?;
+        vm.ensure_init(idx)?;
+        Ok(idx)
+    };
+    let jp_idx = gson("JsonPrimitive")?;
+    let ja_idx = gson("JsonArray")?;
+    let jo_idx = gson("JsonObject")?;
+    let jnull_idx = gson("JsonNull")?;
+    let lpn_idx = rcls(vm, "com/google/gson/internal/LazilyParsedNumber")?;
+    vm.ensure_init(lpn_idx)?;
+
+    fn lpn_new(vm: &mut Vm, lpn_idx: u32, s: &str) -> Result<Ref, Throw> {
+        let st = vm.jstring_utf8(s);
+        let slot = ggava_runtime::helpers::lookup_special(vm, lpn_idx, "<init>", "(Ljava/lang/String;)V")
+            .ok_or_else(|| throw_new(vm, "java/lang/BootstrapMethodError", Some("LPN ctor missing")))?;
+        let inst = alloc_special(vm, lpn_idx);
+        call_slot(vm, slot, &[Value::Ref(inst), Value::Ref(st)])?;
+        Ok(inst)
+    }
+    fn prim_new(vm: &mut Vm, jp_idx: u32, v: Ref, desc: &str) -> Result<Ref, Throw> {
+        let slot = ggava_runtime::helpers::lookup_special(vm, jp_idx, "<init>", desc)
+            .ok_or_else(|| throw_new(vm, "java/lang/BootstrapMethodError", Some("JsonPrimitive ctor missing")))?;
+        let inst = alloc_special(vm, jp_idx);
+        call_slot(vm, slot, &[Value::Ref(inst), Value::Ref(v)])?;
+        Ok(inst)
+    }
+
+    struct P<'a> {
+        s: &'a [u16],
+        i: usize,
+        jp_idx: u32,
+        ja_idx: u32,
+        jo_idx: u32,
+        jnull_idx: u32,
+        lpn_idx: u32,
+    }
+    impl<'a> P<'a> {
+        fn ws(&mut self) {
+            while self.i < self.s.len() {
+                match self.s[self.i] {
+                    0x20 | 0x09 | 0x0a | 0x0d => self.i += 1,
+                    _ => break,
+                }
+            }
+        }
+        fn peek(&self) -> u16 {
+            if self.i < self.s.len() { self.s[self.i] } else { 0 }
+        }
+        fn expect_lit(&mut self, lit: &str, vm: &mut Vm) -> Result<(), Throw> {
+            let lit16: Vec<u16> = lit.encode_utf16().collect();
+            if self.s.len() >= self.i + lit16.len() && self.s[self.i..self.i + lit16.len()] == lit16[..] {
+                self.i += lit16.len();
+                Ok(())
+            } else {
+                Err(throw_new(vm, "com/google/gson/JsonSyntaxException", Some("bad literal")))
+            }
+        }
+        fn parse_string(&mut self, vm: &mut Vm) -> Result<Vec<u16>, Throw> {
+            self.i += 1; // opening quote
+            let mut out: Vec<u16> = Vec::new();
+            while self.i < self.s.len() {
+                let c = self.s[self.i];
+                self.i += 1;
+                match c {
+                    0x22 => return Ok(out),
+                    0x5c => {
+                        let esc = self.s[self.i];
+                        self.i += 1;
+                        match esc {
+                            0x22 => out.push(0x22),
+                            0x5c => out.push(0x5c),
+                            0x2f => out.push(0x2f),
+                            0x62 => out.push(0x08),
+                            0x66 => out.push(0x0c),
+                            0x6e => out.push(0x0a),
+                            0x72 => out.push(0x0d),
+                            0x74 => out.push(0x09),
+                            0x75 => {
+                                let mut v: u16 = 0;
+                                for _ in 0..4 {
+                                    let h = self.s[self.i];
+                                    self.i += 1;
+                                    let d = match h {
+                                        0x30..=0x39 => h - 0x30,
+                                        0x61..=0x66 => h - 0x61 + 10,
+                                        0x41..=0x46 => h - 0x41 + 10,
+                                        _ => 0,
+                                    };
+                                    v = (v << 4) | d as u16;
+                                }
+                                out.push(v);
+                            }
+                            _ => out.push(esc),
+                        }
+                    }
+                    _ => out.push(c),
+                }
+            }
+            Err(throw_new(vm, "com/google/gson/JsonSyntaxException", Some("unterminated string")))
+        }
+        fn parse_value(&mut self, vm: &mut Vm) -> Result<Ref, Throw> {
+            self.ws();
+            match self.peek() {
+                0x7b => self.parse_object(vm),
+                0x5b => self.parse_array(vm),
+                0x22 => {
+                    let s = self.parse_string(vm)?;
+                    let st = vm.jstring_utf8(&String::from_utf16_lossy(&s));
+                    prim_new(vm, self.jp_idx, st, "(Ljava/lang/String;)V")
+                }
+                0x74 | 0x66 => {
+                    let b = self.peek() == 0x74;
+                    self.expect_lit(if b { "true" } else { "false" }, vm)?;
+                    let st = vm.jstring_utf8(if b { "true" } else { "false" });
+                    prim_new(vm, self.jp_idx, st, "(Ljava/lang/String;)V")
+                }
+                0x6e => {
+                    self.expect_lit("null", vm)?;
+                    let slot = {
+                        let cls = vm.classes.get(self.jnull_idx);
+                        cls.statics
+                            .iter()
+                            .find(|s| vm.name_int(s.name_id) == "INSTANCE")
+                            .map(|s| s.value)
+                    };
+                    match slot {
+                        Some(Value::Ref(r)) => Ok(r),
+                        _ => Ok(NULL),
+                    }
+                }
+                _ => {
+                    let st = self.i;
+                    while self.i < self.s.len() {
+                        match self.s[self.i] {
+                            0x30..=0x39 | 0x2d | 0x2b | 0x2e | 0x65 | 0x45 => self.i += 1,
+                            _ => break,
+                        }
+                    }
+                    let raw = String::from_utf16_lossy(&self.s[st..self.i]);
+                    let n = lpn_new(vm, self.lpn_idx, &raw)?;
+                    prim_new(vm, self.jp_idx, n, "(Ljava/lang/Number;)V")
+                }
+            }
+        }
+        fn parse_array(&mut self, vm: &mut Vm) -> Result<Ref, Throw> {
+            self.i += 1; // '['
+            let arr = alloc_special(vm, self.ja_idx);
+            vm.ensure_init(self.ja_idx)?;
+            if let Some(cslot) = ggava_runtime::helpers::lookup_special(vm, self.ja_idx, "<init>", "()V") {
+                call_slot(vm, cslot, &[Value::Ref(arr)])?;
+            }
+            let add_slot = match ggava_runtime::helpers::lookup_virtual(vm, arr, "add", "(Lcom/google/gson/JsonElement;)V") {
+                Ok(s) => s,
+                Err(e) => return Err(e),
+            };
+            self.ws();
+            if self.peek() == 0x5d {
+                self.i += 1;
+                return Ok(arr);
+            }
+            loop {
+                let v = self.parse_value(vm)?;
+                call_slot(vm, add_slot, &[Value::Ref(arr), Value::Ref(v)])?;
+                self.ws();
+                match self.peek() {
+                    0x2c => {
+                        self.i += 1;
+                        self.ws();
+                    }
+                    0x5d => {
+                        self.i += 1;
+                        return Ok(arr);
+                    }
+                    _ => return Err(throw_new(vm, "com/google/gson/JsonSyntaxException", Some("bad array"))),
+                }
+            }
+        }
+        fn parse_object(&mut self, vm: &mut Vm) -> Result<Ref, Throw> {
+            self.i += 1; // '{'
+            let obj = alloc_special(vm, self.jo_idx);
+            vm.ensure_init(self.jo_idx)?;
+            if let Some(cslot) = ggava_runtime::helpers::lookup_special(vm, self.jo_idx, "<init>", "()V") {
+                call_slot(vm, cslot, &[Value::Ref(obj)])?;
+            }
+            let add_slot = match ggava_runtime::helpers::lookup_virtual(
+                vm,
+                obj,
+                "add",
+                "(Ljava/lang/String;Lcom/google/gson/JsonElement;)V",
+            ) {
+                Ok(s) => s,
+                Err(e) => return Err(e),
+            };
+            self.ws();
+            if self.peek() == 0x7d {
+                self.i += 1;
+                return Ok(obj);
+            }
+            loop {
+                self.ws();
+                let name = self.parse_string(vm)?;
+                self.ws();
+                if self.peek() == 0x3a {
+                    self.i += 1;
+                }
+                let v = self.parse_value(vm)?;
+                let nref = vm.jstring_utf8(&String::from_utf16_lossy(&name));
+                call_slot(vm, add_slot, &[Value::Ref(obj), Value::Ref(nref), Value::Ref(v)])?;
+                self.ws();
+                match self.peek() {
+                    0x2c => self.i += 1,
+                    0x7d => {
+                        self.i += 1;
+                        return Ok(obj);
+                    }
+                    _ => return Err(throw_new(vm, "com/google/gson/JsonSyntaxException", Some("bad object"))),
+                }
+            }
+        }
+    }
+
+    let mut p = P { s: &text, i: 0, jp_idx, ja_idx, jo_idx, jnull_idx, lpn_idx };
+    p.ws();
+    let v = p.parse_value(vm)?;
+    Ok(Value::Ref(v))
 }
 
 pub(crate) fn dfu_ap2(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
@@ -11566,6 +11827,46 @@ pub(crate) fn itr_has_next(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
         _ => return Ok(Value::Int(0)),
     };
     Ok(Value::Int(n as i32))
+}
+
+/// ArrayList$Itr.forEachRemaining: faithful iteration with a diagnostic —
+/// the registry-decode NPEs materialize here as NULL elements inside parsed
+/// JSON arrays (swept by the GC mid-parse). GGAVA_GC_DBG=1 prints each
+/// nulled slot ([fr-nulled]) as evidence for the GC-root audit.
+pub(crate) fn itr_for_each_remaining(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let action = args[1];
+    if action.as_ref() == 0 {
+        return Err(throw_new(vm, "java/lang/NullPointerException", Some("forEachRemaining action null")));
+    }
+    let (list, start) = match vm.heap.get(this) {
+        Some(Obj::ListItr { list, next }) => (*list, *next),
+        _ => return Ok(Value::null()),
+    };
+    let elems: Vec<Ref> = match vm.heap.get(list) {
+        Some(Obj::ArrayList { elems }) => elems.clone(),
+        _ => Vec::new(),
+    };
+    let dbg = std::env::var("GGAVA_GC_DBG").ok().as_deref() == Some("1");
+    let mut next = start;
+    while next < elems.len() {
+        let v = elems[next];
+        next += 1;
+        if let Some(Obj::ListItr { next: n2, .. }) = vm.heap.get_mut(this) {
+            *n2 = next;
+        }
+        if dbg && v == NULL {
+            eprintln!("[fr-nulled] list={} idx={}", list, next - 1);
+        }
+        interp::call_virtual_general(
+            vm,
+            action.as_ref(),
+            "accept",
+            "(Ljava/lang/Object;)V",
+            &[action, Value::Ref(v)],
+        )?;
+    }
+    Ok(Value::null())
 }
 
 pub(crate) fn itr_next(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {

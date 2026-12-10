@@ -513,3 +513,29 @@ content shape.
    Server thread → port 25565.
 4. Secondary cosmetic: String.format native drops its template
    ("hoevanilla" = identifier+packId concatenated, template lost).
+
+## Boot ladder round 17: Rust JSON parser native — the parse bridge
+
+### Landed (probes 17/17)
+- **StrictJsonParser.parse(Reader) native**: a full Rust recursive-descent
+  JSON parser building the corpus Gson tree (JsonPrimitive via typed ctors
+  String/Number+LazilyParsedNumber, JsonArray/JsonObject via their real
+  <init> + add, JsonNull.INSTANCE). Bypasses the mis-executing JsonReader
+  string handling entirely.
+- Progressive fixes: typed JsonPrimitive ctors (no Object ctor exists),
+  JsonObject/JsonArray real <init> runs after alloc_special (members/values
+  must be initialized).
+- Conservative sweep experiment reverted to PIN_CAP=2^21 (2M): the 8M pin
+  freed nothing (OOM at the first GC); 2M = the AA-boot balance.
+
+### CURRENT WALL (the last bridge)
+The parse builds the tree, but the JsonArray's stored elements read back as
+null: BisectProbe's checkAll sees top.get(i) == null after a parse that ran
+JsonObject/JsonArray add() calls successfully. The gap is in the
+JsonArray.add → values(Obj::ArrayList).add → our elems chain (al_add native
+exists; the elementData bridge may swallow the aastore, or the JsonArray's
+`values` field object differs from what get(size/get) reads back). Debug:
+dump `values` (the ArrayList) of the parsed top array via get_field_value_local
+and compare with what JsonArray.get returns. Once this bridge closes, the
+registries + tags decode perfectly (the decode paths were proven with
+direct-Gson probes), initServer continues to the Server thread → port 25565.

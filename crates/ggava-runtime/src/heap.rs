@@ -237,7 +237,7 @@ pub struct Heap {
 
 /// Objects allocated within this many allocations of the current one are
 /// pinned (the ring covers exactly this window).
-pub const PIN_CAP: u64 = 1 << 20;
+pub const PIN_CAP: u64 = 1 << 21;
 
 impl Heap {
     pub fn new() -> Heap {
