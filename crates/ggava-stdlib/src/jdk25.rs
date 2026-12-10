@@ -1675,6 +1675,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     ]);
     // JsonReader string scans: the interpreted nextQuotedValue et al. eat
     // string content at buffer refills; Rust re-implementations.
+    add(&mut t, "com/sun/jna/Native", &[
+        ("<clinit>", "()V", jna_fail_clinit),
+    ]);
     add(&mut t, "com/google/gson/stream/JsonReader", &[
         ("nextQuotedValue", "(C)Ljava/lang/String;", jreader_next_quoted),
         ("nextUnquotedValue", "()Ljava/lang/String;", jreader_next_unquoted),
@@ -6894,6 +6897,13 @@ pub(crate) fn jreader_skip_quoted(vm: &mut Vm, args: &[Value]) -> Result<Value, 
 pub(crate) fn jreader_skip_unquoted(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let _ = jreader_next_unquoted(vm, args)?;
     Ok(Value::Int(0))
+}
+
+/// JNA Native.<clinit>: throw UnsatisfiedLinkError so the class is marked
+/// erroneous and log4j's JNA-optional paths fall back immediately instead
+/// of spinning in the corpus retry loop (the boot stalled there).
+pub(crate) fn jna_fail_clinit(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Err(throw_new(vm, "java/lang/UnsatisfiedLinkError", Some("JNA disabled: GGava stubs log4j without JNA")))
 }
 
 pub(crate) fn strict_json_parse(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {

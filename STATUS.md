@@ -688,3 +688,17 @@ Boot reached registry loading but every decoded JSON = empty strings
   skipQuotedValue(C), skipUnquotedValue() — OpsProbe6 byte-identical to
   HotSpot (names, strings, numbers).
 The registry loader enters via Gson adapters over JsonReader = now fixed.
+
+## Round 24: JNA fail-fast unblocks logging; boot = grinding the block registry
+
+- com/sun/jna/Native.<clinit> nativized to throw UnsatisfiedLinkError →
+  log4j/oshi fall back gracefully (the "Did not JNA classes" ERROR = the
+  intended fallback; logging WORKS — the oshi error prints via log4j!).
+- The stall after it = NOT a deadlock: GGAVA_SPIN_DBG=1 samples show live
+  progress through SymmetricGroup3.permute → Pattern.matcher →
+  IdMapper.add = the interpreted block-state registry math = CPU-bound.
+- /proc reads: byte-identical vs HotSpot (oshi's fallback files fine).
+- BN/BO/BP instant 137 kills = background-task self-pkill artifact +
+  OOM; foreground runs show the boot alive and grinding.
+- Next: long-window boot (1500s+). The interpreted permutation math =
+  the boot's wall-clock bottleneck.
