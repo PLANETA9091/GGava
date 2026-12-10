@@ -552,7 +552,10 @@ impl Vm {
                 let key = (cf_methods[mi].name.clone(), cf_methods[mi].desc.clone());
                 if let Some(&nk) = ov.get(&key) {
                     cls.methods[mi].kind = nk;
-                    cls.quick[mi] = None;
+                    // Keep the quickened IR: native dispatch never reads it,
+                    // but corpus-body fallbacks (a native re-dispatching the
+                    // original bytecode via kind=Java) need it (interp.rs
+                    // panics on quick=None for a Java-kind slot).
                 }
             }
             if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {

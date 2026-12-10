@@ -6905,6 +6905,10 @@ pub(crate) fn jsonops_get_int_stream(vm: &mut Vm, args: &[Value]) -> Result<Valu
         }
         return interp::call_slot(vm, slot, &[Value::Ref(this), Value::Ref(input)]);
     }
+    let gist = std::env::var("GGAVA_GC_DBG").ok().as_deref() == Some("1");
+    if gist {
+        eprintln!("[gist] getIntStream entered: this={this} input={input}");
+    }
     // JsonElement.getAsJsonArray()
     let arr = interp::call_virtual_general(
         vm,
@@ -6915,6 +6919,9 @@ pub(crate) fn jsonops_get_int_stream(vm: &mut Vm, args: &[Value]) -> Result<Valu
     )?
     .as_ref();
     let size = interp::call_virtual_general(vm, arr, "size", "()I", &[Value::Ref(arr)])?.as_int();
+    if gist {
+        eprintln!("[gist] arr={arr} size={size}");
+    }
     let mut vals: Vec<i32> = Vec::with_capacity(size as usize);
     for i in 0..size {
         let elem = interp::call_virtual_general(vm, arr, "get", "(I)Lcom/google/gson/JsonElement;", &[Value::Ref(arr), Value::Int(i)])?;
@@ -6928,23 +6935,31 @@ pub(crate) fn jsonops_get_int_stream(vm: &mut Vm, args: &[Value]) -> Result<Valu
         // getOrThrow() then .intValue()
         let numv = interp::call_virtual_general(vm, num.as_ref(), "getOrThrow", "()Ljava/lang/Object;", &[num.clone()])?;
         let iv = interp::call_virtual_general(vm, numv.as_ref(), "intValue", "()I", &[numv.clone()])?.as_int();
+        if gist {
+            eprintln!("[gist] elem iv={iv}");
+        }
         vals.push(iv);
     }
-    // IntStream.of(int[])
-    let ia = vm.alloc(Obj::IntArray(vals.clone()));
-    let is_idx = rcls(vm, "java/util/stream/IntStream")?;
-    vm.ensure_init(is_idx)?;
-    let of_key = (vm.sid("of"), vm.sid("([I)Ljava/util/stream/IntStream;"));
-    let of_slot = vm
+    // Arrays.stream(int[]) — the NATIVE ggava/IntStream (values ride in
+    // vm.streams; sum/toArray/boxed all dispatch to ggava/IntStream natives,
+    // never into the interpreted pipeline machinery = the clobber family).
+    // NATIVE static call: [null, arg] placeholder convention.
+    let ia = vm.alloc(Obj::IntArray(vals));
+    let as_idx = rcls(vm, "java/util/Arrays")?;
+    vm.ensure_init(as_idx)?;
+    let st_key = (vm.sid("stream"), vm.sid("([I)Ljava/util/stream/IntStream;"));
+    let st_slot = vm
         .classes
-        .get(is_idx)
+        .get(as_idx)
         .method_index
-        .get(&of_key)
-        .map(|&mi| vm.classes.get(is_idx).methods[mi as usize])
-        .ok_or_else(|| throw_new(vm, "java/lang/BootstrapMethodError", Some("IntStream.of missing")))?;
-    let stream = interp::call_slot(vm, of_slot, &[Value::null(), Value::Ref(ia)])?;
-    vm.int_stream_vals.insert(stream.as_ref(), vals);
-    // DataResult.success(stream)
+        .get(&st_key)
+        .map(|&mi| vm.classes.get(as_idx).methods[mi as usize])
+        .ok_or_else(|| throw_new(vm, "java/lang/BootstrapMethodError", Some("Arrays.stream missing")))?;
+    let stream = interp::call_slot(vm, st_slot, &[Value::null(), Value::Ref(ia)])?;
+    if gist {
+        eprintln!("[gist] stream={} built", stream.as_ref());
+    }
+    // DataResult.success(stream) — JAVA static call: NO placeholder.
     let dr_idx = rcls(vm, "com/mojang/serialization/DataResult")?;
     vm.ensure_init(dr_idx)?;
     let succ_key = (
@@ -6958,7 +6973,7 @@ pub(crate) fn jsonops_get_int_stream(vm: &mut Vm, args: &[Value]) -> Result<Valu
         .get(&succ_key)
         .map(|&mi| vm.classes.get(dr_idx).methods[mi as usize])
         .ok_or_else(|| throw_new(vm, "java/lang/BootstrapMethodError", Some("DataResult.success missing")))?;
-    interp::call_slot(vm, succ_slot, &[Value::null(), stream])
+    interp::call_slot(vm, succ_slot, &[stream])
 }
 
 /// IntPipeline.toArray/sum natives: the interpreted pipeline machinery
@@ -6992,6 +7007,9 @@ pub(crate) fn intpipe_to_array(vm: &mut Vm, args: &[Value]) -> Result<Value, Thr
 
 pub(crate) fn intpipe_sum(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
+    if std::env::var("GGAVA_GC_DBG").ok().as_deref() == Some("1") {
+        eprintln!("[gist] sum recv={this} hit={}", vm.int_stream_vals.contains_key(&this));
+    }
     if let Some(vals) = vm.int_stream_vals.get(&this) {
         return Ok(Value::Int(vals.iter().fold(0i32, |a, b| a.wrapping_add(*b))));
     }

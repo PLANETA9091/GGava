@@ -639,3 +639,37 @@ Landed this round (both build green):
    built streams (Arrays.stream etc.) keep working. Fixes round-20's
    probe regression (16/17 was a directly-built stream hitting a
    no-fallback native).
+
+## Round 22: THE WALL DISSOLVED — it was three small bugs + a probe bug
+
+Root causes found this session, in order:
+1. **[null, arg] vs [arg] for Java statics**: call_slot on a JAVA static
+   method maps args by descriptor widths with NO receiver placeholder
+   (unbox_prim_args: recv = 0 for statics). The "placeholder convention"
+   applies to NATIVE statics only. jsonops_get_int_stream called
+   DataResult.success(stream) with [null, stream] → success received NULL
+   → Success[null] → getOrThrow returned null → every downstream NPE.
+   (IntStream.of worked by accident — the eager spliterator NPE never
+   fired because of([null, ia]) maps ia to of's second width... and the
+   stream object's array was never read: the side table covered it.)
+2. **NativeIface checkcast mapping**: is_instance_of_name mapped
+   Obj::NativeIface to K::Lambda(ifname) and resolved "ggava/IntStream"
+   as a class — not a subtype of java/util/stream/IntStream → CCE.
+   Now maps to the real interface (mirror of runtime_class_of_ref).
+3. **quick-IR retention**: the native merge cleared quick[mi]; any
+   corpus-body fallback (kind reset to Java) panicked
+   ("Java method without quickened IR") — Streams probe. IR kept now.
+4. **THE "CLOBBER WALL" WAS A PROBE BUG**: OpsProbe died at line 17
+   (getAsJsonObject("if_true") on a rule without if_true) — HOTSPOT
+   NPEs IDENTICALLY at the same line with the same output prefix
+   (try1 sum=1, try2 sum=1). The multi-session interpreted-pipeline
+   "clobber" never existed. With a null-guard, GGava's OpsProbe output
+   is BYTE-IDENTICAL to HotSpot 25 (tries=2 bad=0 DONE, exit 0).
+
+Also: jsonops_get_int_stream now builds the stream via the NATIVE
+Arrays.stream(int[]) → ggava/IntStream NativeIface (values in
+vm.streams; sum/toArray/boxed = ggava/IntStream natives; zero
+interpreted pipeline machinery). IntPipeline.toArray/sum natives remain
+registered as pure corpus-fallback wrappers (side table never filled).
+
+Batteries: probes 17/17, j25_difftest 18/18, OpsProbe byte-identical.

@@ -4542,9 +4542,18 @@ pub fn is_instance_of_name(vm: &mut Vm, r: Ref, target: &str) -> bool {
         Some(Obj::FloatArray(_)) => K::Arr("[F"),
         Some(Obj::DoubleArray(_)) => K::Arr("[D"),
         Some(Obj::RefArray { comp, .. }) => K::RefArr(comp.clone()),
-        Some(Obj::NativeIface { ifname }) => K::Lambda(ifname.clone()),
+        Some(Obj::NativeIface { ifname }) => {
+            // NativeIface sentinels stand in for real JDK interfaces: map to
+            // the public interface so casts/checkcasts see the real
+            // hierarchy (mirror of runtime_class_of_ref's mapping).
+            let real: Box<str> = match ifname.as_ref() {
+                "ggava/IntStream" => Box::from("java/util/stream/IntStream"),
+                "ggava/LongStream" => Box::from("java/util/stream/LongStream"),
+                other => Box::from(other),
+            };
+            K::Lambda(real)
+        }
         Some(Obj::Lambda { ifname, .. }) => K::Lambda(ifname.clone()),
-        Some(Obj::NativeIface { ifname }) => K::Lambda(ifname.clone()),
         Some(Obj::Comparator { .. }) => K::Comparator,
         Some(Obj::RecordMethod { .. }) => K::RecordMethod,
         Some(Obj::HashMapItr { .. }) => K::ListItr, // view iterator ≈ Iterator
