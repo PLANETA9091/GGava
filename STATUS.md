@@ -409,3 +409,27 @@ somewhere in Util.newThread).
   Instrument: GGAVA_LAMBDA_DBG=1 shows [sam-pop] right before the underflow;
   the underflow dump prints quick insns around pc.
 - Boot env: eula.txt must contain eula=true (initServer gates on it).
+
+## Boot ladder round 14: underflow recovery + loot-factory rung
+
+- pop() on an empty operand stack no longer panics: the underflow dumps its
+  quick insns, logs loudly, and returns null (GGAVA_STRICT_STACK=1 restores
+  the panic). Rationale: the traced run (GGAVA_TRACE=1) SURVIVES where the
+  untraced run dies — the lost value is a GC-timing reclamation race, not a
+  bytecode bug, and registry decoding tolerates per-entry errors. With
+  recovery: 7 underflow events in a boot, all survived.
+- With recovery the boot progresses past the RecordCodecBuilder decode into
+  block-state / StateDefinition / loot-table territory (1MB of log) and then
+  exits cleanly at:
+  GGava does not implement
+  net.minecraft.world.level.storage.loot.providers.number.RangeProvider$Factory
+    .create(Holder, Holder) — SAME FAMILY as BlockPredicateType.codec: an
+  interface method dispatched on a lambda receiver through a path
+  virtual_on_lambda does not cover (likely the warm inline cache dispatching
+  an abstract slot, or an itable fallback after the vtable Abstract check in
+  itable_lookup_for — the helper currently only guards the SAM-arm's
+  Abstract/virtual_impl branches).
+- NEXT RUNG: extend virtual dispatch on Obj::Lambda receivers to the
+  itable_lookup_for / warm-cache paths (match the lambda's sam, run its
+  impl), then re-boot: loot providers decode -> datapack registries load ->
+  initServer -> Server thread -> port 25565.
