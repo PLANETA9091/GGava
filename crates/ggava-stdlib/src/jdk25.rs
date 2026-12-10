@@ -1651,6 +1651,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("signal0", "(J)V", sock::nativethread_signal0),
         ("supportPendingSignals0", "()Z", sock::nativethread_support_pending),
     ]);
+    add(&mut t, "com/mojang/serialization/JsonOps", &[
+        ("getIntStream", "(Ljava/lang/Object;)Lcom/mojang/serialization/DataResult;", jsonops_get_int_stream),
+    ]);
     add(&mut t, "net/minecraft/util/StrictJsonParser", &[
         ("parse", "(Ljava/io/Reader;)Lcom/google/gson/JsonElement;", strict_json_parse),
     ]);
@@ -6854,6 +6857,70 @@ pub(crate) fn strict_json_parse(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
     p.ws();
     let v = p.parse_value(vm)?;
     Ok(Value::Ref(v))
+}
+
+/// JsonOps.getIntStream native: the corpus flatMap runs a multi-stage
+/// stream pipeline (toList/allMatch/mapToInt) whose quick-compiled code
+/// clobbers neighboring heap objects (parsed JSON arrays read back as nulls
+/// on the NEXT access). This builds the IntStream directly: collect the
+/// numbers element-wise via the ops' own getNumberValue, then hand the
+/// int[] to the corpus IntStream.of — no interpreted pipeline executes.
+pub(crate) fn jsonops_get_int_stream(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let input = args[1].as_ref();
+    // JsonElement.getAsJsonArray()
+    let arr = interp::call_virtual_general(
+        vm,
+        input,
+        "getAsJsonArray",
+        "()Lcom/google/gson/JsonArray;",
+        &[Value::Ref(input)],
+    )?
+    .as_ref();
+    let size = interp::call_virtual_general(vm, arr, "size", "()I", &[Value::Ref(arr)])?.as_int();
+    let mut vals: Vec<i32> = Vec::with_capacity(size as usize);
+    for i in 0..size {
+        let elem = interp::call_virtual_general(vm, arr, "get", "(I)Lcom/google/gson/JsonElement;", &[Value::Ref(arr), Value::Int(i)])?;
+        let num = interp::call_virtual_general(
+            vm,
+            this,
+            "getNumberValue",
+            "(Ljava/lang/Object;)Lcom/mojang/serialization/DataResult;",
+            &[Value::Ref(this), elem],
+        )?;
+        // getOrThrow() then .intValue()
+        let numv = interp::call_virtual_general(vm, num.as_ref(), "getOrThrow", "()Ljava/lang/Object;", &[num.clone()])?;
+        let iv = interp::call_virtual_general(vm, numv.as_ref(), "intValue", "()I", &[numv.clone()])?.as_int();
+        vals.push(iv);
+    }
+    // IntStream.of(int[])
+    let ia = vm.alloc(Obj::IntArray(vals));
+    let is_idx = rcls(vm, "java/util/stream/IntStream")?;
+    vm.ensure_init(is_idx)?;
+    let of_key = (vm.sid("of"), vm.sid("([I)Ljava/util/stream/IntStream;"));
+    let of_slot = vm
+        .classes
+        .get(is_idx)
+        .method_index
+        .get(&of_key)
+        .map(|&mi| vm.classes.get(is_idx).methods[mi as usize])
+        .ok_or_else(|| throw_new(vm, "java/lang/BootstrapMethodError", Some("IntStream.of missing")))?;
+    let stream = interp::call_slot(vm, of_slot, &[Value::null(), Value::Ref(ia)])?;
+    // DataResult.success(stream)
+    let dr_idx = rcls(vm, "com/mojang/serialization/DataResult")?;
+    vm.ensure_init(dr_idx)?;
+    let succ_key = (
+        vm.sid("success"),
+        vm.sid("(Ljava/lang/Object;)Lcom/mojang/serialization/DataResult;"),
+    );
+    let succ_slot = vm
+        .classes
+        .get(dr_idx)
+        .method_index
+        .get(&succ_key)
+        .map(|&mi| vm.classes.get(dr_idx).methods[mi as usize])
+        .ok_or_else(|| throw_new(vm, "java/lang/BootstrapMethodError", Some("DataResult.success missing")))?;
+    interp::call_slot(vm, succ_slot, &[Value::null(), stream])
 }
 
 pub(crate) fn dfu_ap2(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {

@@ -564,3 +564,31 @@ the parse native's jstring keys vs the corpus get's key using different
 string-identity paths.
 AFTER THIS: registries + tags decode (proven by the direct-Gson probes),
 initServer continues → Server thread → port 25565.
+
+## Boot ladder round 19: getIntStream native landed — wall persists
+
+- JsonOps.getIntStream native: registered on com/mojang/serialization/JsonOps,
+  builds the IntStream via corpus IntStream.of(int[]) + DataResult.success,
+  skipping the interpreted pipeline. Probes 17/17, build clean.
+- OpsProbe STILL fails at `rule.getAsJsonObject("if_true")` on try 3 — so the
+  clobber happens BEFORE the pipeline runs, or the native did not dispatch
+  (verify: add a one-line print at the top of jsonops_get_int_stream and rerun
+  OpsProbe — if nothing prints, the dispatch bypassed the override; check the
+  invokeinterface path resolves the receiver class vs the interface class).
+- The clobber happens between try2 and the try3 field access: the 2 successful
+  getIntStream calls ran the corpus pipeline machinery (getOrThrow/sum chains)
+  in between. Suspect the interpreted stream/int-pipeline bytecode family
+  (IntPipeline/AbstractPipeline/sinks) writing out of bounds — the same
+  quick-compile mis-exec family as ap2/fillBuffer.
+- Next session plan (in order):
+  1. Verify the getIntStream native actually dispatches ([vol]-style print).
+  2. If it does and the wall persists: native-override the remaining
+     DynamicOps stream methods (getLongStream/getDoubleStream/getList/
+     getBooleanValue) and then chase the IntPipeline sum/toArray clobber by
+     native-overriding IntPipeline.sum + ReferencePipeline.toList.
+  3. All decode probes live in scripts/ (OpsProbe/BisectProbe/DumpProbe/
+     StatProbe/ValProbe/GsonProbe/FileJsonProbe/SBProbe/BPProbe/CFProbe/
+     ConcProbe/JRProbe/CopyProbe/ReaderProbe) with /tmp/tprobe classes —
+     recompile with javac -cp /home/z/my-project/GGava/mc-test/mc-classes.
+- Boot state: reaches world creation; tags/registries decode up to the point
+  where this heap clobber corrupts decoded JSON → Missing tag ×85 → exit.
