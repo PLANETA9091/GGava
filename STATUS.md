@@ -479,3 +479,37 @@ somewhere in Util.newThread).
   25565.
 - Secondary: String.format native drops the template ("hoevanilla" garbage
   error messages) — fix its arg handling so error diagnostics are readable.
+
+## Boot ladder round 16: the isolation is complete — root = managed-thread frame parking
+
+### Probe matrix (all deterministic)
+- FileReader parse + decode of hoe.json offsets: PERFECT (off=0/1/0, bad=0)
+- Files.newInputStream + InputStreamReader + StrictJsonParser (the exact
+  boot stack), single-threaded: PERFECT (offs=6 bad=0)
+- 26 files decoded CONCURRENTLY on plain java.lang.Thread: PERFECT (0 bad)
+- JsonReader.fillBuffer native: landed (faithful reimplementation)
+- The boot (managed threads + cooperative scheduler): DynamicOps.getIntStream
+  NPE with NULL elements inside a parsed JSON array → tag store empty →
+  `Missing tag: 'minecraft:infiniburn_overworld'` ×85 → no world → exit.
+
+### Conclusion
+The JSON content is eaten only when the parse runs on GGava's managed
+(cooperative-scheduler) threads: a frame parked mid-parse loses or corrupts
+locals/stack state on resume, so JsonArray elements materialize as null.
+Plain threads with identical code are byte-perfect. THE ROOT IS IN THE
+SCHEDULER'S FRAME PARK/RESUME (snapshot/restore of Frame.locals/stack and
+pos/limit bookkeeping across yields), not in IO, not in Gson, not in JSON
+content shape.
+
+### NEXT RUNG (precise)
+1. Reproduce on managed threads: run the ConcProbe decode inside a thread
+   created via the boot's native thread machinery (GGavaNativeThread /
+   Thread.start from the managed world) — confirm the null-element mangle.
+2. Audit the cooperative scheduler's frame save/restore: where a parked
+   frame's locals + operand stack are copied out and back (frame_pool,
+   tl_side, thread_recs), looking for shallow-vs-deep copy bugs and
+   pos/limit/pc fields not persisted across yields.
+3. After the fix: tags load, infiburn resolves, initServer continues →
+   Server thread → port 25565.
+4. Secondary cosmetic: String.format native drops its template
+   ("hoevanilla" = identifier+packId concatenated, template lost).
