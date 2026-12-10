@@ -1726,30 +1726,72 @@ fn resolve_lambda_site(
     if bsm.arguments.len() < 3 {
         return Err(throw_new(vm, "java/lang/BootstrapMethodError", Some("lambda bootstrap missing args")));
     }
-    let sam_desc = cf.cp.method_type(bsm.arguments[0]).map_err(|e| bad_cp(vm, e))?.to_string();
+    let sam_desc = match cf.cp.method_type(bsm.arguments[0]) {
+        Ok(s) => s.to_string(),
+        Err(e) => {
+            if std::env::var("GGAVA_LAMBDA_DBG").ok().as_deref() == Some("1") {
+                eprintln!("[lambda-fail] site={} sam_type cp err {:?}", indy_desc, e);
+            }
+            return Err(bad_cp(vm, e));
+        }
+    };
     let indy_desc_dbg = indy_desc.to_string();
-    let (mh_kind, mhref) = cf.cp.method_handle(bsm.arguments[1]).map_err(|e| bad_cp(vm, e))?;
-    let (tclass, tname, tdesc) = cf
-        .cp
-        .member_ref(mhref, ggava_classfile::RefKind::Method)
-        .map_err(|e| bad_cp(vm, e))?;
-    let target = resolve_class_or_throw(vm, &tclass)?;
+    let (mh_kind, mhref) = match cf.cp.method_handle(bsm.arguments[1]) {
+        Ok(v) => v,
+        Err(e) => {
+            if std::env::var("GGAVA_LAMBDA_DBG").ok().as_deref() == Some("1") {
+                eprintln!("[lambda-fail] site={} mh cp err {:?}", indy_desc, e);
+            }
+            return Err(bad_cp(vm, e));
+        }
+    };
+    let (tclass, tname, tdesc) = match cf.cp.member_ref(mhref, ggava_classfile::RefKind::Method) {
+        Ok(v) => v,
+        Err(e) => {
+            if std::env::var("GGAVA_LAMBDA_DBG").ok().as_deref() == Some("1") {
+                eprintln!("[lambda-fail] site={} member_ref err {:?}", indy_desc, e);
+            }
+            return Err(bad_cp(vm, e));
+        }
+    };
+    if std::env::var("GGAVA_LAMBDA_DBG").ok().as_deref() == Some("1") {
+        eprintln!(
+            "[lambda-in] site={} sam={} impl={}.{}{} kind={}",
+            indy_desc, sam_desc, tclass, tname, tdesc, mh_kind
+        );
+    }
+    let target = match resolve_class_or_throw(vm, &tclass) {
+        Ok(t) => t,
+        Err(e) => {
+            if std::env::var("GGAVA_LAMBDA_DBG").ok().as_deref() == Some("1") {
+                eprintln!("[lambda-fail] site={} class resolve err", indy_desc);
+            }
+            return Err(e);
+        }
+    };
     let nid = vm.sid(&tname);
     let did = vm.sid(&tdesc);
     let key = (nid, did);
     let impl_slot = {
         let cls = vm.classes.get(target);
-        cls.smap
+        match cls
+            .smap
             .get(&key)
             .copied()
             .or_else(|| cls.method_index.get(&key).map(|&mi| cls.methods[mi as usize]))
-            .ok_or_else(|| {
-                throw_new(
+        {
+            Some(s) => s,
+            None => {
+                if std::env::var("GGAVA_LAMBDA_DBG").ok().as_deref() == Some("1") {
+                    eprintln!("[lambda-fail] site={} impl {}.{}/{} not found", indy_desc, tclass, tname, tdesc);
+                }
+                return Err(throw_new(
                     vm,
                     "java/lang/BootstrapMethodError",
                     Some(&format!("lambda impl {}.{}/{} not found", tclass, tname, tdesc)),
-                )
-            })?
+                ));
+            }
+        }
     };
     let instance_impl = impl_slot.flags & ggava_classfile::acc::STATIC == 0;
     // Captures come in two shapes: indy call-site args (modern javac pops
@@ -2068,15 +2110,53 @@ fn virtual_on_lambda(
     user: &[Value],
     pc: usize,
     bc_pc: u16,
-) -> Option<Result<Step, Throw>> {
-    let (sam, impl_slot, captured, bound_this) = match vm.heap.get(recv) {
-        Some(Obj::Lambda { sam, impl_slot, captured, bound_this, .. }) => {
-            (*sam, *impl_slot, captured.clone(), *bound_this)
+) -> Option<Result<Option<Step>, Throw>> {
+    let (sam, impl_slot, captured, bound_this, ctor) = match vm.heap.get(recv) {
+        Some(Obj::Lambda { sam, impl_slot, captured, bound_this, ctor, .. }) => {
+            (*sam, *impl_slot, captured.clone(), *bound_this, *ctor)
         }
         _ => return None,
     };
-    if sam != (vm.sid(mname), vm.sid(mdesc)) {
+    let vol_match = sam == (vm.sid(mname), vm.sid(mdesc));
+    if std::env::var("GGAVA_LAMBDA_DBG").ok().as_deref() == Some("1") {
+        let (sn, sd) = &sam;
+        eprintln!(
+            "[vol] recv={} m={} ctor={} match={} sam=({}, {}) invoked=({}, {}) caps={}",
+            recv, mname, ctor, vol_match,
+            vm.name_int(*sn), vm.name_int(*sd), mname, mdesc, captured.len()
+        );
+    }
+    if !vol_match {
         return None;
+    }
+    if ctor {
+        // Constructor method-ref receiver (UniformGenerator::new as a
+        // Factory): allocate the instance, run the real ctor with the SAM
+        // args, and leave the instance on the stack as the call result —
+        // the caller early-returns past the SAM-adaptation block.
+        let inst = alloc_special(vm, impl_slot.class_idx);
+        if let Err(e) = vm.ensure_init(impl_slot.class_idx) {
+            return Some(Err(e));
+        }
+        let mut cfull = Vec::with_capacity(user.len() + 1);
+        cfull.push(Value::Ref(inst));
+        cfull.extend(user.iter().copied());
+        let run = if let MethodKind::Java = impl_slot.kind {
+            match call_slot(vm, impl_slot, &cfull) {
+                Ok(_) => None,
+                Err(e) => Some(Err(e)),
+            }
+        } else {
+            match dispatch_call(vm, impl_slot, &cfull, pc, bc_pc) {
+                Ok(_) => None,
+                Err(e) => Some(Err(e)),
+            }
+        };
+        if let Some(err) = run {
+            return Some(err);
+        }
+        push(vm, Value::Ref(inst));
+        return Some(Ok(None));
     }
     let full: Vec<Value> = if bound_this {
         let mut a = Vec::with_capacity(captured.len() + user.len());
@@ -2089,7 +2169,10 @@ fn virtual_on_lambda(
             Err(e) => return Some(Err(e)),
         }
     };
-    Some(dispatch_call(vm, impl_slot, &full, pc, bc_pc))
+    match dispatch_call(vm, impl_slot, &full, pc, bc_pc) {
+        Ok(step) => Some(Ok(Some(step))),
+        Err(e) => Some(Err(e)),
+    }
 }
 
 fn build_impl_args(vm: &mut Vm, impl_slot: MSlot, captured: &[Value], user: &[Value]) -> Result<Vec<Value>, Throw> {
@@ -2362,6 +2445,28 @@ fn dispatch_call(
                     }
                 }
             }
+            // Lambda receiver implementing this interface: the interface's
+            // slot is abstract and itable_lookup_for cannot resolve it — run
+            // the lambda's SAM impl (ctor method-refs allocate first). This
+            // covers both the itable path and warm-cache dispatches.
+            if !slot.is_static() {
+                if let Some(first) = args.first() {
+                    let recv = first.as_ref();
+                    if recv != NULL {
+                        if matches!(vm.heap.get(recv), Some(Obj::Lambda { .. })) {
+                            let mname = vm.name_int(slot.name_id).to_string();
+                            let mdesc = vm.name_int(slot.desc_id).to_string();
+                            let user: Vec<Value> = args[1..].to_vec();
+                            match virtual_on_lambda(vm, recv, &mname, &mdesc, &user, caller_pc, caller_bc_pc) {
+                                Some(Ok(None)) => return Ok(Step::Next), // ctor handled, value pushed
+                                Some(Ok(Some(step))) => return Ok(step),
+                                Some(Err(e)) => return Err(e),
+                                None => {}
+                            }
+                        }
+                    }
+                }
+            }
             let cn = vm.classes.get(slot.class_idx).name.replace('/', ".");
             Err(throw_new(
                 vm,
@@ -2552,6 +2657,39 @@ pub fn call_virtual_general(
                 }
                 let mname = vm.name_int(impl_slot.name_id).to_string();
                 let mdesc = vm.name_int(impl_slot.desc_id).to_string();
+                // Lambda receiver implementing the declared interface (e.g.
+                // `factory::create` where factory = UniformGenerator::new):
+                // lookup_virtual lands on the interface's ABSTRACT slot and
+                // call_slot heals. Run the lambda's SAM impl instead, with
+                // completion semantics (call_slot contract).
+                if let Some(Obj::Lambda { sam: lsam, impl_slot: limpl, captured: lcap, bound_this: lbound, ctor: lctor, .. }) = vm.heap.get(recv_r).cloned() {
+                    if lsam == (vm.sid(&mname), vm.sid(&mdesc)) {
+                        let user2: Vec<Value> = full[1..].to_vec();
+                        if lctor {
+                            let inst = alloc_special(vm, limpl.class_idx);
+                            if let Err(e) = vm.ensure_init(limpl.class_idx) {
+                                return Err(e);
+                            }
+                            let mut cfull = Vec::with_capacity(user2.len() + 1);
+                            cfull.push(Value::Ref(inst));
+                            cfull.extend(user2.iter().copied());
+                            call_slot(vm, limpl, &cfull)?;
+                            return Ok(Value::Ref(inst));
+                        }
+                        let mut full2 = if lbound {
+                            let mut a = Vec::with_capacity(lcap.len() + user2.len());
+                            a.extend(lcap.iter().copied());
+                            a.extend(user2.iter().copied());
+                            a
+                        } else {
+                            build_impl_args(vm, limpl, &lcap, &user2)?
+                        };
+                        if limpl.is_static() && matches!(limpl.kind, crate::class::MethodKind::Native(_)) {
+                            full2.insert(0, Value::null());
+                        }
+                        return call_slot(vm, limpl, &full2);
+                    }
+                }
                 let slot = crate::helpers::lookup_virtual(vm, recv_r, &mname, &mdesc)?;
                 return call_slot(vm, slot, &full);
             }
@@ -2779,7 +2917,9 @@ fn special_ref_dispatch(
             return Ok(Some(r));
         }
         let mut user = vec![Value::null(); n_sam as usize];
-        if std::env::var("GGAVA_LAMBDA_DBG").ok().as_deref() == Some("1") {
+        // GGAVA_SAM_POP_DBG only — this fires on EVERY SAM dispatch and the
+        // eprintln flood OOMs long boots before they reach the loot decode.
+        if std::env::var("GGAVA_SAM_POP_DBG").ok().as_deref() == Some("1") {
             let tops: Vec<String> = frame(vm).stack.iter().rev().take(8).map(|v| format!("{v:?}")).collect();
             let caller = vm.frames.last().map(|f| format!("{}::{} pc={}", vm.classes.get(f.slot.class_idx).name, vm.name_int(f.slot.name_id), f.pc));
             eprintln!("[sam-pop] nid={} n_sam={} caller={:?} stack(top8)={}", vm.name_int(nid), n_sam, caller, tops.join(" | "));
@@ -2864,21 +3004,27 @@ fn special_ref_dispatch(
             let recv2 = full[0].as_ref();
             let mname = vm.name_int(impl_slot.name_id).to_string();
             let mdesc = vm.name_int(impl_slot.desc_id).to_string();
-            if let Some(r) = virtual_on_lambda(vm, recv2, &mname, &mdesc, &full[1..], *pc, insn.bc_pc) {
-                r
-            } else {
-                let slot = itable_lookup_for(vm, recv2, impl_slot.name_id, impl_slot.desc_id)?;
-                dispatch_call(vm, slot, &full, *pc, insn.bc_pc)
+            match virtual_on_lambda(vm, recv2, &mname, &mdesc, &full[1..], *pc, insn.bc_pc) {
+                Some(Ok(None)) => return Ok(Some(Step::Next)), // ctor handled, value pushed
+                Some(Ok(Some(step))) => Ok(step),
+                Some(Err(e)) => Err(e),
+                None => {
+                    let slot = itable_lookup_for(vm, recv2, impl_slot.name_id, impl_slot.desc_id)?;
+                    dispatch_call(vm, slot, &full, *pc, insn.bc_pc)
+                }
             }
         } else if virtual_impl {
             let recv2 = full[0].as_ref();
             let mname = vm.name_int(impl_slot.name_id).to_string();
             let mdesc = vm.name_int(impl_slot.desc_id).to_string();
-            if let Some(r) = virtual_on_lambda(vm, recv2, &mname, &mdesc, &full[1..], *pc, insn.bc_pc) {
-                r
-            } else {
-                let slot = crate::helpers::lookup_virtual(vm, recv2, &mname, &mdesc)?;
-                dispatch_call(vm, slot, &full, *pc, insn.bc_pc)
+            match virtual_on_lambda(vm, recv2, &mname, &mdesc, &full[1..], *pc, insn.bc_pc) {
+                Some(Ok(None)) => return Ok(Some(Step::Next)),
+                Some(Ok(Some(step))) => Ok(step),
+                Some(Err(e)) => Err(e),
+                None => {
+                    let slot = crate::helpers::lookup_virtual(vm, recv2, &mname, &mdesc)?;
+                    dispatch_call(vm, slot, &full, *pc, insn.bc_pc)
+                }
             }
         } else {
             dispatch_call(vm, impl_slot, &full, *pc, insn.bc_pc)

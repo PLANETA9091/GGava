@@ -1650,6 +1650,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("signal0", "(J)V", sock::nativethread_signal0),
         ("supportPendingSignals0", "()Z", sock::nativethread_support_pending),
     ]);
+    add(&mut t, "com/google/gson/stream/JsonReader", &[
+        ("fillBuffer", "(I)Z", jreader_fill_buffer),
+    ]);
     add(&mut t, "com/mojang/serialization/DataResult$Instance", &[
         ("ap2", "(Lcom/mojang/datafixers/kinds/App;Lcom/mojang/datafixers/kinds/App;Lcom/mojang/datafixers/kinds/App;)Lcom/mojang/datafixers/kinds/App;", dfu_ap2),
     ]);
@@ -6529,6 +6532,69 @@ pub(crate) fn unixfdi_closeintfd(vm: &mut Vm, args: &[Value]) -> Result<Value, T
 /// bytecode (operand underflow at the Success ctor) — this reimplements the
 /// exact bytecode semantics; the partial/absent path falls back to the
 /// Applicative.ap2 interface default via interpreted dispatch.
+/// JsonReader.fillBuffer native: the corpus bytecode's merged limit/pos
+/// arithmetic mis-executes under the quick compiler — chunks of string
+/// content get eaten at the 1024-char buffer refill (StrictJsonParser
+/// returns mangled JSON for files > 1KB). Faithful reimplementation of the
+/// bytecode; Reader reads stay interpreted.
+pub(crate) fn jreader_fill_buffer(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let mut need = args[1].as_int();
+    let buf_r = get_field_value_local(vm, this, "buffer", "[C").as_ref();
+    let mut pos = get_field_value_local(vm, this, "pos", "I").as_int();
+    let mut limit = get_field_value_local(vm, this, "limit", "I").as_int();
+    let mut line_start = get_field_value_local(vm, this, "lineStart", "I").as_int();
+    let line_number = get_field_value_local(vm, this, "lineNumber", "I").as_int();
+    let in_r = get_field_value_local(vm, this, "in", "Ljava/io/Reader;").as_ref();
+    line_start -= pos;
+    if limit != pos {
+        limit -= pos;
+        // System.arraycopy(buffer, pos, buffer, 0, limit) — overlapping copy.
+        if let Some(Obj::CharArray(chars)) = vm.heap.get_mut(buf_r) {
+            chars.copy_within(pos as usize..(pos as usize + limit as usize), 0);
+        }
+    } else {
+        limit = 0;
+    }
+    pos = 0;
+    loop {
+        let buflen = match vm.heap.get(buf_r) {
+            Some(Obj::CharArray(c)) => c.len() as i32,
+            _ => 0,
+        };
+        let n = interp::call_virtual_general(
+            vm,
+            in_r,
+            "read",
+            "([CII)I",
+            &[Value::Ref(in_r), Value::Ref(buf_r), Value::Int(limit), Value::Int(buflen - limit)],
+        )?
+        .as_int();
+        if n == -1 {
+            return Ok(Value::Int(0));
+        }
+        limit += n;
+        if line_number == 0 && line_start == 0 && limit > 0 {
+            let c0 = match vm.heap.get(buf_r) {
+                Some(Obj::CharArray(c)) => c[0],
+                _ => 0,
+            };
+            if c0 == 65279 {
+                pos += 1;
+                line_start += 1;
+                need += 1;
+            }
+        }
+        if limit >= need {
+            break;
+        }
+    }
+    set_inst_field(vm, this, "pos", "I", Value::Int(pos));
+    set_inst_field(vm, this, "limit", "I", Value::Int(limit));
+    set_inst_field(vm, this, "lineStart", "I", Value::Int(line_start));
+    Ok(Value::Int(1))
+}
+
 pub(crate) fn dfu_ap2(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     use ggava_runtime::interp::{alloc_special, call_slot};
     let this = args[0].as_ref();

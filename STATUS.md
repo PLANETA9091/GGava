@@ -433,3 +433,49 @@ somewhere in Util.newThread).
   itable_lookup_for / warm-cache paths (match the lambda's sam, run its
   impl), then re-boot: loot providers decode -> datapack registries load ->
   initServer -> Server thread -> port 25565.
+
+## Boot ladder round 15: lambda-receiver dispatch complete — boot reaches WORLD CREATION
+
+### Landed (probes 17/17)
+1. **call_virtual_general virtual_impl: lambda receivers now dispatch correctly**
+   (the ROOT of the RangeProvider$Factory.create heal). The combiner
+   `factory::create` = impl REF_invokeInterface Factory.create + captured
+   [factory]; its runtime receiver = the UniformGenerator::new ctor-ref
+   lambda. lookup_virtual landed on the interface's ABSTRACT slot → call_slot
+   heal. Now: if the receiver is an Obj::Lambda whose sam matches, run the
+   lambda's impl with completion semantics; ctor refs allocate the instance,
+   run the real <init>, return it.
+2. **virtual_on_lambda gained ctor handling** (alloc + run ctor + push
+   instance; the SAM-arm early-returns past the SAM-adaptation box logic) +
+   dispatch_call's Abstract arm routes lambda receivers through it too
+   (covers itable + warm-cache paths).
+3. **JsonReader.fillBuffer native** (faithful to the corpus bytecode): part
+   of the JSON text mangling fix set. Verified: FileReader parse + decode of
+   hoe.json offsets is byte-perfect (off=0/1/0, bad=0).
+4. Instrumentation: [lambda-in]/[lambda-fail] at resolve_lambda_site, [vol]
+   at the helper; [sam-pop] gated behind GGAVA_SAM_POP_DBG (its flood OOM'd
+   long traced boots); [indy-res] added then removed (too hot).
+5. NOTE: JsonElement.toString()/the Gson WRITER still mangles long JSON in
+   error messages — cosmetic, but the same mis-exec family lives in the
+   writer path too.
+
+### Boot state (world creation reached!)
+- ZERO abstract-heal events. Loot providers, block predicates, codecs — all
+  decode. RegistryDataLoader loads registries; block states build
+  (StateDefinition/EnumProperty); the boot enters WORLD CREATION and exits
+  at: `IllegalStateException: Missing tag: 'minecraft:infiniburn_overworld'
+  in 'minecraft:block'` (85 events).
+- The tag store is empty because concurrent registry decodes throw NPEs in
+  `DynamicOps.getIntStream` (null array elements). Direct probes of the same
+  file via FileReader + Gson decode PERFECTLY, so the corruption is specific
+  to the PACK STREAM path (FixedPathPackResources openStream → InputStreamReader
+  → StrictJsonParser) under the cooperative scheduler with concurrent
+  ParallelMapTransform tasks interleaving reads.
+- NEXT RUNG (precise): reproduce the mangle through the PACK read path
+  (open the pack for data/minecraft/block_transformer/hoe.json, parse, print
+  the offset elements), find which layer mis-decodes (pack native byte read,
+  InputStreamReader, or interleaving), fix it, then the tag store populates,
+  infiburn resolves, and initServer continues to the Server thread → port
+  25565.
+- Secondary: String.format native drops the template ("hoevanilla" garbage
+  error messages) — fix its arg handling so error diagnostics are readable.
