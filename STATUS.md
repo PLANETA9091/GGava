@@ -770,3 +770,50 @@ Every diagnostic tool is already in the binary: GGAVA_MEM_DBG=1 (the
 per-GC RSS+slab+IR+body split), GGAVA_GC_DBG, [pulse] (the alloc-path
 RSS), [sid]/[hist] (the interner + the per-class histogram),
 GGAVA_SPIN_DBG=1 (the stall sampler).
+
+## Round 27 (this session): the GC-in-native-phases fix landed; boot still wall-limited by the memory ceiling
+
+ENVIRONMENT REBUILD (sandbox was wiped):
+- rustup 1.100.1, Temurin 25.0.5.1+2 restored at tools/jdk; jdk25-base corpus
+  REBUILT from the jimage (the old corpus had lost java/*): java.base + 22
+  modules flattened (java.logging was the missing NoClassDefFoundError wall).
+- mc branch restored from GitHub @ 1ebaadfc; token in /home/z/my-project/
+  ggava/.ggava-token (gitignored, never committed).
+
+LANDED (all green: difftest 18/18, probes 17/17, xtest 19/19; commits
+d8098fa2 + 1cf08ee8 pushed to origin/mc):
+1. Hot-path diet round 2: sid fast-table (FxHash+verify), fvi/vcall
+   resolved caches, allocation-free instance dispatch in
+   call_virtual_general (was deep-cloning the receiver's fields vec per
+   call), SAM identity compared by Sids.
+2. Per-method unbox plans + box-class cache (kills the per-call
+   Descriptor::parse + args-vec clone — the measured 1GB-outstanding site).
+3. GC safe point AT NATIVE ENTRY: dispatch args rooted via
+   vm.dispatch_args; freed slots deferred one GC cycle (stale Rust-local
+   refs read None gracefully). THE root cause of the grind OOM: the GC
+   only triggered between interpreted instructions and the grind runs
+   whole loops inside one native call — live == alloc_total, 16.7M dead
+   objects, RSS 2.5GB+.
+4. GGAVA_GC_INTERVAL=4M in boot_mc.sh (reclamation starts at the 2nd GC).
+5. mimalloc watchdog thread (mi_collect + malloc_trim every 2s).
+6. Diagnostics: [sid]/[sid-x] print RSS + outstanding bytes + per-category
+   sums (inst_buf/arr_buf/IR/slab_cap/regex_pat).
+
+MEASURED this session (mc_boot.log artifacts in the repo):
+- GC reclaims in the grind: gc=2 freed 3.5M objects, gc=3 freed 7.3M
+  (live 8M -> 4.65M; inst_buf 359 -> 196MB, arr 185 -> 106MB).
+- Boot wall: killed by the sandbox memory ceiling (~2.58GB RSS) in the
+  JSON/registry decode phase. At the kill: outstanding 2.6GB with only
+  ~1.5GB attributed (slab cap 896MB + inst 196 + arr 106 + IR 123 +
+  seqs/marks/pin ~170 + bodies/misc ~150) — ~1.1GB UNATTRIBUTED.
+
+NEXT SESSION (the rung to port-open, in order):
+1. Name the unattributed 1.1GB: run with GGAVA_GC_DBG=1 (the [gc] line
+   prints pooled/reused per GC) and extend the [sid-x] sum with pools
+   bytes, free/free_pending lens, slab_len and live (one edit in vm.rs).
+2. If it is the pools: cap pooled bytes (drain when > 128MB). If it is
+   slab Vec reallocation spikes: grow the slab by +25% instead of
+   doubling (smooths the 448MB transient at the 8M->16M resize).
+3. RSS comparison vs HotSpot 25 (scripts/boot_jdk_ref.sh is ready) AFTER
+   port-open; honest numbers only.
+4. Every probe/suite stays byte-exact; commit + push per milestone.
