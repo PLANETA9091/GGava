@@ -210,16 +210,45 @@ pub fn lookup_virtual(vm: &mut Vm, recv: Ref, name: &str, desc: &str) -> Result<
     }
     let class_idx = crate::interp::runtime_class_of_ref(vm, recv)?;
     let key = (vm.sid(name), vm.sid(desc));
+    // Resolved-slot cache: vtable/itable resolution is deterministic per
+    // (class, method), and MSlot is Copy — one FxHash lookup replaces the
+    // SipHash vtable probe on the boot's hottest dispatch path.
+    let ckey = (class_idx, key.0, key.1);
+    if let Some(&slot) = vm.vcall_cache.get(&ckey) {
+        return Ok(slot);
+    }
     let found = vm.classes.get(class_idx).vtable.get(&key).copied();
-    match found {
-        Some(s) => Ok(s),
+    let slot = match found {
+        Some(s) => s,
         None => {
             // Interface default methods live in the itable (Collection.stream
             // on an ArrayList, for example).
-            let s = crate::interp::itable_lookup_for(vm, recv, key.0, key.1)?;
-            Ok(s)
+            crate::interp::itable_lookup_for(vm, recv, key.0, key.1)?
         }
+    };
+    vm.vcall_cache.insert(ckey, slot);
+    Ok(slot)
+}
+
+/// Sid-direct variant of `lookup_virtual` for callers that already hold
+/// interned method name/desc Sids (lambda SAM dispatch) — no string
+/// hashing at all.
+pub fn lookup_virtual_sids(vm: &mut Vm, recv: Ref, nid: Sid, did: Sid) -> Result<MSlot, Throw> {
+    if recv == NULL {
+        return Err(throw_npe(vm, None));
     }
+    let class_idx = crate::interp::runtime_class_of_ref(vm, recv)?;
+    let ckey = (class_idx, nid, did);
+    if let Some(&slot) = vm.vcall_cache.get(&ckey) {
+        return Ok(slot);
+    }
+    let found = vm.classes.get(class_idx).vtable.get(&(nid, did)).copied();
+    let slot = match found {
+        Some(s) => s,
+        None => crate::interp::itable_lookup_for(vm, recv, nid, did)?,
+    };
+    vm.vcall_cache.insert(ckey, slot);
+    Ok(slot)
 }
 
 /// Common conversions of a stack value to its Java string form

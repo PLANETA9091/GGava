@@ -2605,104 +2605,107 @@ pub fn call_virtual_general(
     desc: &str,
     args: &[Value],
 ) -> Result<Value, Throw> {
-    let nid = vm.sid(name);
-    let did = vm.sid(desc);
-    if let Some(Obj::Lambda { sam, impl_slot, captured, bound_this, ctor, n_sam, virtual_impl, .. }) =
-        vm.heap.get(recv).cloned()
-    {
-        if sam == (nid, did) {
-            let user: Vec<Value> = args[1..].to_vec();
-            if ctor {
-                let inst = alloc_special(vm, impl_slot.class_idx);
-                // javac ctor method refs have NO captures: the indy site's
-                // args ARE the SAM args (they also landed in `captured`
-                // because the resolver pops the whole site desc). Passing
-                // captured + user doubled every argument and shifted the
-                // ctor's params (as_int Ref panic, EntityAttachments chain).
-                let mut full = Vec::with_capacity(user.len() + 1);
-                full.push(Value::Ref(inst));
-                full.extend(user);
-                call_slot(vm, *impl_slot, &full)?;
-                return Ok(Value::Ref(inst));
-            }
-            // javac lambda body arg layout: (outer_this, captures..., SAM
-            // params...) — captured[0] IS the enclosing instance, so
-            // captured + user matches javac's locals exactly. The old
-            // receiver=lambda-object convention left javac's capture locals
-            // (beyond outer) filled with SAM args (VoxelShape
-            // lambda$findIndex$0 axis → garbage → getCoords NPE).
-            let mut full: Vec<Value> = if bound_this {
-                let mut a = Vec::with_capacity(captured.len() + user.len());
-                a.extend(captured.iter().copied());
-                a.extend(user);
-                a
-            } else {
-                let mut a = Vec::with_capacity(captured.len() + user.len());
-                a.extend(captured.iter().copied());
-                a.extend(user);
-                a
-            };
-            // Static native impls expect the placeholder-style convention
-            // ([null, params...]); Java impls take bare locals.
-            if impl_slot.is_static() && matches!(impl_slot.kind, crate::class::MethodKind::Native(_)) {
-                full.insert(0, Value::null());
-            }
-            // REF_invokeVirtual/Interface impls: the slot resolved the
-            // DECLARED class (e.g. Object::toString → Object.toString); the
-            // runtime receiver's override must win. Dispatch virtually.
-            if virtual_impl {
-                let recv_r = full[0].as_ref();
-                if recv_r == 0 {
-                    return Err(throw_npe(vm, None));
-                }
-                let mname = vm.name_int(impl_slot.name_id).to_string();
-                let mdesc = vm.name_int(impl_slot.desc_id).to_string();
-                // Lambda receiver implementing the declared interface (e.g.
-                // `factory::create` where factory = UniformGenerator::new):
-                // lookup_virtual lands on the interface's ABSTRACT slot and
-                // call_slot heals. Run the lambda's SAM impl instead, with
-                // completion semantics (call_slot contract).
-                if let Some(Obj::Lambda { sam: lsam, impl_slot: limpl, captured: lcap, bound_this: lbound, ctor: lctor, .. }) = vm.heap.get(recv_r).cloned() {
-                    if lsam == (vm.sid(&mname), vm.sid(&mdesc)) {
-                        let user2: Vec<Value> = full[1..].to_vec();
-                        if lctor {
-                            let inst = alloc_special(vm, limpl.class_idx);
-                            if let Err(e) = vm.ensure_init(limpl.class_idx) {
-                                return Err(e);
-                            }
-                            let mut cfull = Vec::with_capacity(user2.len() + 1);
-                            cfull.push(Value::Ref(inst));
-                            cfull.extend(user2.iter().copied());
-                            call_slot(vm, *limpl, &cfull)?;
-                            return Ok(Value::Ref(inst));
-                        }
-                        let mut full2 = if lbound {
-                            let mut a = Vec::with_capacity(lcap.len() + user2.len());
-                            a.extend(lcap.iter().copied());
-                            a.extend(user2.iter().copied());
-                            a
-                        } else {
-                            build_impl_args(vm, *limpl, &lcap, &user2)?
-                        };
-                        if limpl.is_static() && matches!(limpl.kind, crate::class::MethodKind::Native(_)) {
-                            full2.insert(0, Value::null());
-                        }
-                        return call_slot(vm, *limpl, &full2);
-                    }
-                }
-                let slot = crate::helpers::lookup_virtual(vm, recv_r, &mname, &mdesc)?;
-                return call_slot(vm, slot, &full);
-            }
-            return call_slot(vm, *impl_slot, &full);
-        }
-    }
-    // Native Comparator chains: compare handled by the engine.
+    // Native Comparator chains: compare handled by the engine. (Checked
+    // first — a heap object is either a Comparator or a Lambda, never
+    // both, so the ordering is unobservable.)
     if name == "compare" {
         if matches!(vm.heap.get(recv), Some(Obj::Comparator { .. })) {
             let v = crate::helpers::cmp_dispatch_compare(vm, recv, args.get(1).copied().unwrap_or(Value::null()),
                 args.get(2).copied().unwrap_or(Value::null()))?;
             return Ok(v);
         }
+    }
+    let nid = vm.sid(name);
+    let did = vm.sid(desc);
+    // Lambda SAM dispatch. ONE heap read; copy the small fields and clone
+    // only the capture list. Plain-instance receivers — the boot's hot
+    // path (voxel shape tests dispatch hundreds of millions of isFull
+    // calls) — fall straight through to lookup_virtual with zero
+    // allocations: the old code deep-cloned the receiver's whole fields
+    // vec per call even though the lambda branch never applied.
+    let lam = match vm.heap.get(recv) {
+        Some(Obj::Lambda { sam, impl_slot, captured, bound_this, ctor, virtual_impl, .. }) => {
+            if *sam == (nid, did) {
+                Some((**impl_slot, captured.clone(), *bound_this, *ctor, *virtual_impl))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    if let Some((impl_slot, captured, _bound_this, ctor, virtual_impl)) = lam {
+        let user: Vec<Value> = args[1..].to_vec();
+        if ctor {
+            let inst = alloc_special(vm, impl_slot.class_idx);
+            // javac ctor method refs have NO captures: the indy site's
+            // args ARE the SAM args (they also landed in `captured`
+            // because the resolver pops the whole site desc). Passing
+            // captured + user doubled every argument and shifted the
+            // ctor's params (as_int Ref panic, EntityAttachments chain).
+            let mut full = Vec::with_capacity(user.len() + 1);
+            full.push(Value::Ref(inst));
+            full.extend(user);
+            call_slot(vm, impl_slot, &full)?;
+            return Ok(Value::Ref(inst));
+        }
+        // javac lambda body arg layout: (outer_this, captures..., SAM
+        // params...) — captured[0] IS the enclosing instance, so
+        // captured + user matches javac's locals exactly. The old
+        // receiver=lambda-object convention left javac's capture locals
+        // (beyond outer) filled with SAM args (VoxelShape
+        // lambda$findIndex$0 axis → garbage → getCoords NPE). The old
+        // bound_this true/false arms built the same vector; collapsed.
+        let mut full: Vec<Value> = Vec::with_capacity(captured.len() + user.len());
+        full.extend(captured.iter().copied());
+        full.extend(user);
+        // Static native impls expect the placeholder-style convention
+        // ([null, params...]); Java impls take bare locals.
+        if impl_slot.is_static() && matches!(impl_slot.kind, crate::class::MethodKind::Native(_)) {
+            full.insert(0, Value::null());
+        }
+        // REF_invokeVirtual/Interface impls: the slot resolved the
+        // DECLARED class (e.g. Object::toString → Object.toString); the
+        // runtime receiver's override must win. Dispatch virtually.
+        if virtual_impl {
+            let recv_r = full[0].as_ref();
+            if recv_r == 0 {
+                return Err(throw_npe(vm, None));
+            }
+            // SAM identity is the interned (name, desc) of the impl slot —
+            // compare Sids directly; the Sid-direct lookup variant needs no
+            // string materialization at all.
+            if let Some(Obj::Lambda { sam: lsam, impl_slot: limpl, captured: lcap, bound_this: lbound, ctor: lctor, .. }) = vm.heap.get(recv_r).cloned() {
+                if lsam == (impl_slot.name_id, impl_slot.desc_id) {
+                    let user2: Vec<Value> = full[1..].to_vec();
+                    if lctor {
+                        let inst = alloc_special(vm, limpl.class_idx);
+                        if let Err(e) = vm.ensure_init(limpl.class_idx) {
+                            return Err(e);
+                        }
+                        let mut cfull = Vec::with_capacity(user2.len() + 1);
+                        cfull.push(Value::Ref(inst));
+                        cfull.extend(user2.iter().copied());
+                        call_slot(vm, *limpl, &cfull)?;
+                        return Ok(Value::Ref(inst));
+                    }
+                    let mut full2 = if lbound {
+                        let mut a = Vec::with_capacity(lcap.len() + user2.len());
+                        a.extend(lcap.iter().copied());
+                        a.extend(user2.iter().copied());
+                        a
+                    } else {
+                        build_impl_args(vm, *limpl, &lcap, &user2)?
+                    };
+                    if limpl.is_static() && matches!(limpl.kind, crate::class::MethodKind::Native(_)) {
+                        full2.insert(0, Value::null());
+                    }
+                    return call_slot(vm, *limpl, &full2);
+                }
+            }
+            let slot = crate::helpers::lookup_virtual_sids(vm, recv_r, impl_slot.name_id, impl_slot.desc_id)?;
+            return call_slot(vm, slot, &full);
+        }
+        return call_slot(vm, impl_slot, &full);
     }
     let slot = lookup_virtual(vm, recv, name, desc)?;
     crate::interp::call_slot(vm, slot, args)

@@ -12834,10 +12834,21 @@ pub(crate) fn get_field_value_local(vm: &mut Vm, r: Ref, name: &str, desc: &str)
         Some(Obj::Instance { class, .. }) => *class,
         _ => return Value::null(),
     };
+    // Resolved-offset cache: offsets are fixed at class load, so
+    // (receiver class, name, desc) -> offset never goes stale. The voxel
+    // registry loop resolves ~10 fields per voxel test × 200M+ tests.
+    let ckey = (cls_idx, key.0, key.1);
+    if let Some(&off) = vm.fvi_cache.get(&ckey) {
+        if let Some(Obj::Instance { fields, .. }) = vm.heap.get(r) {
+            return fields[off as usize];
+        }
+        return Value::null();
+    }
     let mut cur = Some(cls_idx);
     while let Some(c) = cur {
         let cls = vm.classes.get(c);
         if let Some(&off) = cls.inst_idx.get(&key) {
+            vm.fvi_cache.insert(ckey, off);
             if let Some(Obj::Instance { fields, .. }) = vm.heap.get(r) {
                 return fields[off as usize];
             }

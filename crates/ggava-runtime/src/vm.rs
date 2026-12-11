@@ -69,6 +69,74 @@ pub struct Frame {
 
 static ITABLE_PROBE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// FxHash-style multiply-xor hasher: the sid/vtable/fvi caches are hit
+/// billions of times per boot (the voxel-shape registry loop alone makes
+/// 2.15B sid calls), so SipHash's ~20ns per lookup is a measurable cost.
+#[derive(Default, Clone, Copy)]
+pub struct FxBuild;
+
+pub struct FxHasher {
+    hash: u64,
+}
+
+const FX_SEED: u64 = 0x517c_c1b7_2722_0a95;
+
+impl FxHasher {
+    #[inline(always)]
+    fn mix(&mut self, v: u64) {
+        self.hash = (self.hash ^ v).wrapping_mul(FX_SEED);
+    }
+}
+
+impl std::hash::Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.mix(b as u64);
+        }
+    }
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.mix(i as u64);
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.mix(i as u64);
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.mix(i);
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.mix(i as u64);
+    }
+}
+
+impl std::hash::BuildHasher for FxBuild {
+    type Hasher = FxHasher;
+    fn build_hasher(&self) -> FxHasher {
+        FxHasher { hash: 0 }
+    }
+}
+
+pub type FxMap<K, V> = HashMap<K, V, FxBuild>;
+
+/// Multiply-xor hash over string bytes (same constant as FxHasher) — used
+/// by the sid fast table so a 2-8 char name costs a handful of multiplies.
+#[inline]
+pub fn fxhash_str(b: &[u8]) -> u64 {
+    let mut h = 0u64;
+    for &byte in b {
+        h = (h.rotate_left(5) ^ byte as u64).wrapping_mul(FX_SEED);
+    }
+    h
+}
+
 pub struct Vm {
     pub classes: Classes,
     pub heap: Heap,
@@ -175,6 +243,18 @@ pub struct Vm {
     pub latch_counts: HashMap<Ref, i64>,
     /// java25 regex: Matcher search position + last match groups.
     pub regex_mstate: HashMap<Ref, (usize, Vec<(usize, usize)>)>,
+    /// Fast sid table: content hash -> interned Sid (verified on hit).
+    /// Every interpreter dispatch resolves names through sid(); the
+    /// interner's Rc-keyed SipHash table is too slow for 2B+ calls.
+    pub sid_fast: FxMap<u64, Sid>,
+    /// Resolved instance-field offsets: (receiver class, name, desc) ->
+    /// offset into the fields vec. Offsets are fixed at class load, so a
+    /// negative-free positive cache is always valid.
+    pub fvi_cache: FxMap<(u32, Sid, Sid), u32>,
+    /// Resolved virtual-dispatch slots: (receiver class, name, desc) ->
+    /// MSlot. vtable/itable resolution is deterministic per class, so the
+    /// cache is always valid.
+    pub vcall_cache: FxMap<(u32, Sid, Sid), MSlot>,
 }
 
 impl Vm {
@@ -229,6 +309,9 @@ impl Vm {
             current_thread: 0,
             latch_counts: HashMap::new(),
             regex_mstate: HashMap::new(),
+            sid_fast: HashMap::with_hasher(FxBuild),
+            fvi_cache: HashMap::with_hasher(FxBuild),
+            vcall_cache: HashMap::with_hasher(FxBuild),
         };
         // Pre-intern the always-present names.
         vm.intern.intern("java/lang/Object");
@@ -251,7 +334,25 @@ impl Vm {
                 eprintln!("[sid-bt] {}", std::backtrace::Backtrace::force_capture());
             }
         }
-        self.intern.intern(s)
+        // Fast table: one multiply-xor hash over the bytes, verify the
+        // interned content on hit (64-bit collisions are handled by the
+        // fall-through — the slow path is still correct).
+        let h = fxhash_str(s.as_bytes());
+        if let Some(&id) = self.sid_fast.get(&h) {
+            if &*self.intern.get(id) == s {
+                return id;
+            }
+        }
+        let id = self.intern.intern(s);
+        self.sid_fast.insert(h, id);
+        id
+    }
+
+    /// Sid lookup for `&'static str` names (literals in the natives).
+    /// Same fast table as sid(); kept as a separate entry point so call
+    /// sites in the field-access helpers document the staticness contract.
+    pub fn sid_static(&mut self, s: &'static str) -> Sid {
+        self.sid(s)
     }
 
     pub fn name(&self, id: Sid) -> Rc<str> {
