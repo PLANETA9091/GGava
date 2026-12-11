@@ -2113,7 +2113,7 @@ fn virtual_on_lambda(
 ) -> Option<Result<Option<Step>, Throw>> {
     let (sam, impl_slot, captured, bound_this, ctor) = match vm.heap.get(recv) {
         Some(Obj::Lambda { sam, impl_slot, captured, bound_this, ctor, .. }) => {
-            (*sam, *impl_slot, captured.clone(), *bound_this, *ctor)
+            (*sam, **impl_slot, captured.clone(), *bound_this, *ctor)
         }
         _ => return None,
     };
@@ -2622,7 +2622,7 @@ pub fn call_virtual_general(
                 let mut full = Vec::with_capacity(user.len() + 1);
                 full.push(Value::Ref(inst));
                 full.extend(user);
-                call_slot(vm, impl_slot, &full)?;
+                call_slot(vm, *impl_slot, &full)?;
                 return Ok(Value::Ref(inst));
             }
             // javac lambda body arg layout: (outer_this, captures..., SAM
@@ -2673,7 +2673,7 @@ pub fn call_virtual_general(
                             let mut cfull = Vec::with_capacity(user2.len() + 1);
                             cfull.push(Value::Ref(inst));
                             cfull.extend(user2.iter().copied());
-                            call_slot(vm, limpl, &cfull)?;
+                            call_slot(vm, *limpl, &cfull)?;
                             return Ok(Value::Ref(inst));
                         }
                         let mut full2 = if lbound {
@@ -2682,18 +2682,18 @@ pub fn call_virtual_general(
                             a.extend(user2.iter().copied());
                             a
                         } else {
-                            build_impl_args(vm, limpl, &lcap, &user2)?
+                            build_impl_args(vm, *limpl, &lcap, &user2)?
                         };
                         if limpl.is_static() && matches!(limpl.kind, crate::class::MethodKind::Native(_)) {
                             full2.insert(0, Value::null());
                         }
-                        return call_slot(vm, limpl, &full2);
+                        return call_slot(vm, *limpl, &full2);
                     }
                 }
                 let slot = crate::helpers::lookup_virtual(vm, recv_r, &mname, &mdesc)?;
                 return call_slot(vm, slot, &full);
             }
-            return call_slot(vm, impl_slot, &full);
+            return call_slot(vm, *impl_slot, &full);
         }
     }
     // Native Comparator chains: compare handled by the engine.
@@ -2819,7 +2819,7 @@ fn special_ref_dispatch(
         let (sam, impl_slot, captured, bound_this, ctor, n_sam, ifname, virtual_impl) = match vm.heap.get(recv)
         {
             Some(Obj::Lambda { sam, impl_slot, captured, bound_this, ctor, n_sam, ifname, virtual_impl, .. }) => {
-                (*sam, *impl_slot, captured.clone(), *bound_this, *ctor, *n_sam, ifname.clone(), *virtual_impl)
+                (*sam, **impl_slot, captured.clone(), *bound_this, *ctor, *n_sam, ifname.clone(), *virtual_impl)
             }
             _ => unreachable!(),
         };
@@ -4141,8 +4141,8 @@ fn exec_insn(vm: &mut Vm, q: &QuickMethod, insn: Insn, pc: &mut usize) -> Result
                     let obj = vm.alloc(Obj::Lambda {
                         ifname: ifname.clone(),
                         sam,
-                        impl_slot,
-                        captured: caps,
+                        impl_slot: Box::new(impl_slot),
+                        captured: Box::new(caps),
                         bound_this,
                         ctor,
                         n_sam,
@@ -4213,8 +4213,8 @@ fn exec_insn(vm: &mut Vm, q: &QuickMethod, insn: Insn, pc: &mut usize) -> Result
                         let obj = vm.alloc(Obj::Lambda {
                             ifname,
                             sam,
-                            impl_slot,
-                            captured: captured.to_vec(),
+                            impl_slot: Box::new(impl_slot),
+                            captured: Box::new(captured.to_vec()),
                             bound_this,
                             ctor,
                             n_sam,
@@ -4420,53 +4420,53 @@ pub fn alloc_special(vm: &mut Vm, class_idx: u32) -> Ref {
         }
         "java/util/ArrayList" => vm.alloc(Obj::ArrayList { elems: Vec::new() }),
         "java/util/HashMap" => vm.alloc(Obj::HashMap {
-            entries: Vec::new(),
-            buckets: vec![u32::MAX; 16],
+            entries: Box::new(Vec::new()),
+            buckets: Box::new(vec![u32::MAX; 16]),
             cap: 16,
             live: 0,
             ordered: false,
-            ins_order: Vec::new(),
+            ins_order: Box::new(Vec::new()),
         }),
         "java/util/concurrent/ConcurrentHashMap" => {
             let r = vm.alloc(Obj::HashMap {
-                entries: Vec::new(),
-                buckets: vec![u32::MAX; 16],
+                entries: Box::new(Vec::new()),
+                buckets: Box::new(vec![u32::MAX; 16]),
                 cap: 16,
                 live: 0,
                 ordered: false,
-                ins_order: Vec::new(),
+                ins_order: Box::new(Vec::new()),
             });
             vm.map_class.insert(r, class_idx);
             r
         }
         "__unused_concurrent_hashmap__" => vm.alloc(Obj::HashMap {
-            entries: Vec::new(),
-            buckets: vec![u32::MAX; 16],
+            entries: Box::new(Vec::new()),
+            buckets: Box::new(vec![u32::MAX; 16]),
             cap: 16,
             live: 0,
             ordered: false,
-            ins_order: Vec::new(),
+            ins_order: Box::new(Vec::new()),
         }),
         // HashMap subclasses whose inherited native map ops must work.
         "java/lang/ProcessEnvironment" => {
             let r = vm.alloc(Obj::HashMap {
-                entries: Vec::new(),
-                buckets: vec![u32::MAX; 16],
+                entries: Box::new(Vec::new()),
+                buckets: Box::new(vec![u32::MAX; 16]),
                 cap: 16,
                 live: 0,
                 ordered: false,
-                ins_order: Vec::new(),
+                ins_order: Box::new(Vec::new()),
             });
             vm.map_class.insert(r, class_idx);
             r
         }
         "java/util/LinkedHashMap" => vm.alloc(Obj::HashMap {
-            entries: Vec::new(),
-            buckets: vec![u32::MAX; 16],
+            entries: Box::new(Vec::new()),
+            buckets: Box::new(vec![u32::MAX; 16]),
             cap: 16,
             live: 0,
             ordered: true,
-            ins_order: Vec::new(),
+            ins_order: Box::new(Vec::new()),
         }),
         "java/util/Random" => vm.alloc(Obj::Random { seed: 0, have_gaussian: false, gaussian: 0.0 }),
         _ => {

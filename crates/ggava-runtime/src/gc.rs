@@ -23,6 +23,13 @@
 //! (`GGAVA_GC_INTERVAL`) to stress exactly that.
 
 use crate::heap::{Obj, PIN_CAP, NULL};
+
+#[cfg(target_os = "linux")]
+extern "C" {
+    fn malloc_trim(pad: usize) -> i32;
+}
+#[cfg(not(target_os = "linux"))]
+unsafe fn malloc_trim(_pad: usize) -> i32 { 0 }
 use crate::quick::Cache;
 use crate::value::Value;
 use crate::vm::Vm;
@@ -65,7 +72,7 @@ fn children(vm: &Vm, r: u32, out: &mut Vec<u32>) {
         Obj::RefArray { elems, .. } => out.extend(elems.iter().copied().filter(|&x| x != NULL)),
         Obj::ArrayList { elems } => out.extend(elems.iter().copied().filter(|&x| x != NULL)),
         Obj::HashMap { entries, .. } => {
-            for e in entries {
+            for e in entries.iter() {
                 if e.key != NULL {
                     out.push(e.key);
                 }
@@ -101,7 +108,7 @@ fn children(vm: &Vm, r: u32, out: &mut Vec<u32>) {
             }
         }
         Obj::Lambda { captured, .. } => {
-            for v in captured {
+            for v in captured.iter() {
                 if let Value::Ref(x) = v {
                     if *x != NULL {
                         out.push(*x);
@@ -116,6 +123,10 @@ fn children(vm: &Vm, r: u32, out: &mut Vec<u32>) {
 /// Runs one mark-sweep cycle. Returns the number of freed objects.
 pub fn gc_run(vm: &mut Vm) -> u64 {
     let t0 = std::time::Instant::now();
+    // Give the freed pages back to the OS: glibc keeps them in its arenas
+    // otherwise, and the Minecraft registry phase reallocs millions of Vec
+    // buffers — RSS was tracking the high-water mark, not the live set.
+    unsafe { malloc_trim(0) };
     let total = vm.heap.alloc_total;
     for m in vm.heap.marks.iter_mut() {
         *m = 0;
@@ -274,6 +285,78 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
             t0.elapsed().as_millis(),
             vm.heap.pools.pooled_total,
             vm.heap.pools.reused_total
+        );
+    }
+    // Memory breakdown (GGAVA_MEM_DBG=1): where the RSS actually goes.
+    if std::env::var("GGAVA_MEM_DBG").ok().as_deref() == Some("1") {
+        let slot_sz = std::mem::size_of::<Option<Obj>>();
+        let seq_sz = std::mem::size_of::<u64>();
+        let mut inner: usize = 0;
+        let mut by_kind: [usize; 8] = [0; 8]; // 0=bool 1=byte 2=short 3=char 4=int 5=long 6=f/d 7=ref
+        for s in vm.heap.slab.iter().flatten() {
+            inner += match s {
+                Obj::BoolArray(v) => { by_kind[0] += v.capacity(); v.capacity() }
+                Obj::ByteArray(v) => { by_kind[1] += v.capacity(); v.capacity() }
+                Obj::ShortArray(v) => { by_kind[2] += v.capacity() * 2; v.capacity() * 2 }
+                Obj::CharArray(v) => { by_kind[3] += v.capacity() * 2; v.capacity() * 2 }
+                Obj::IntArray(v) => { by_kind[4] += v.capacity() * 4; v.capacity() * 4 }
+                Obj::LongArray(v) => { by_kind[5] += v.capacity() * 8; v.capacity() * 8 }
+                Obj::FloatArray(v) => { by_kind[6] += v.capacity() * 4; v.capacity() * 4 }
+                Obj::DoubleArray(v) => { by_kind[6] += v.capacity() * 8; v.capacity() * 8 }
+                Obj::RefArray { elems, .. } => { by_kind[7] += elems.capacity() * 4; elems.capacity() * 4 }
+                Obj::Instance { fields, .. } => fields.capacity() * std::mem::size_of::<Value>(),
+                _ => 0,
+            };
+        }
+        let mut ir_b: usize = 0;
+        let mut n_methods = 0usize;
+        let mut body_b = 0usize;
+        for c in vm.classes.list.iter() {
+            for q in c.quick.iter().flatten() {
+                n_methods += 1;
+                ir_b += q.insns.capacity() * std::mem::size_of::<crate::quick::Insn>()
+                    + q.consts.capacity() * std::mem::size_of::<Value>()
+                    + q.caches.borrow().capacity() * 8;
+            }
+            if let crate::class::ClassBody::Java(cf) = &c.body {
+                body_b += std::mem::size_of::<ggava_classfile::ClassFile>()
+                    + cf.methods.len() * 64
+                    + cf.fields.len() * 32;
+                for m in &cf.methods {
+                    body_b += 96 + m.name.capacity() + m.desc.capacity()
+                        + m.code.as_ref().map(|c| 24 + c.bytecode.capacity() + c.exception_table.capacity() * 16).unwrap_or(0)
+                        + m.throws.capacity() * 16;
+                }
+            }
+        }
+        // Per-class instance histogram (top 10) — what is the live set?
+        {
+            use std::collections::HashMap as IHM;
+            let mut h: IHM<u32, usize> = IHM::new();
+            for s in vm.heap.slab.iter().flatten() {
+                if let Obj::Instance { class, .. } = s {
+                    *h.entry(*class).or_insert(0) += 1;
+                }
+            }
+            let mut v: Vec<(usize, u32)> = h.into_iter().map(|(c, n)| (n, c)).collect();
+            v.sort_unstable();
+            let names: Vec<String> = v.iter().rev().take(10)
+                .map(|&(n, c)| format!("{}x{}", vm.classes.get(c).name, n))
+                .collect();
+            eprintln!("[hist] {}", names.join(" | "));
+        }
+        let rss = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| s.lines().find(|l| l.starts_with("VmRSS:")).map(|l| l.split_whitespace().nth(1).unwrap_or("?").to_string()))
+            .unwrap_or_default();
+        eprintln!(
+            "[mem] gc={} rss_kb={} slab_len={} live={} slot_sz={}B slab_b={} seqs_b={} inner_b={} ir_b={} body_b={} ncls={} nmeth={} kindMB=bool={} byt={} shrt={} chr={} int={} lng={} fd={} ref={}",
+            vm.heap.gc_count, rss, vm.heap.slab.len(), vm.heap.live, slot_sz,
+            vm.heap.slab.len() * slot_sz, vm.heap.slab.len() * seq_sz, inner, ir_b, body_b,
+            vm.classes.list.len(), n_methods,
+            by_kind[0] / (1024 * 1024), by_kind[1] / (1024 * 1024), by_kind[2] / (1024 * 1024),
+            by_kind[3] / (1024 * 1024), by_kind[4] / (1024 * 1024), by_kind[5] / (1024 * 1024),
+            by_kind[6] / (1024 * 1024), by_kind[7] / (1024 * 1024)
         );
     }
     freed

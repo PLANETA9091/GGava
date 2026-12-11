@@ -603,7 +603,7 @@ pub mod hm {
                 }
                 tails[b] = i as u32;
             }
-            *buckets = nb;
+            **buckets = nb;
             *cap = new_cap;
         }
     }
@@ -723,7 +723,7 @@ pub mod hm {
     pub fn iter_order(vm: &Vm, this: ggava_runtime::Ref) -> Vec<usize> {
         if let Some(Obj::HashMap { ordered: true, ins_order, entries, .. }) = vm.heap.get(this) {
             let mut out = Vec::with_capacity(ins_order.len());
-            for &i in ins_order {
+            for &i in ins_order.iter() {
                 if !entries[i as usize].dead {
                     out.push(i as usize);
                 }

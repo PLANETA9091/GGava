@@ -12660,7 +12660,7 @@ fn hm_iter_order_refs(vm: &mut Vm, this: Ref) -> Vec<(Ref, Ref)> {
     // Order-aware (LinkedHashMap → insertion order; HashMap → bin order).
     let order = crate::util::hm::iter_order(vm, this);
     let entries = match vm.heap.get(this) {
-        Some(Obj::HashMap { entries, .. }) => entries.clone(),
+        Some(Obj::HashMap { entries, .. }) => *entries.clone(),
         _ => Vec::new(),
     };
     order

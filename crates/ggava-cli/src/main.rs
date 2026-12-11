@@ -13,7 +13,51 @@ fn usage() -> ! {
     std::process::exit(2);
 }
 
+/// jemalloc global allocator — see the note in Cargo.toml.
+#[global_allocator]
+static GLOBAL_ALLOC: CountingAlloc = CountingAlloc(mimalloc::MiMalloc);
+
+/// Allocation profiler: every 1GB of malloc'd bytes, print a backtrace of
+/// the current allocation (the Rust-side live-set hog exposes its site).
+/// GGAVA_ALLOC_TRACE=1 gates it.
+struct CountingAlloc(mimalloc::MiMalloc);
+
+unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        let p = self.0.alloc(layout);
+        if ALLOC_TRACE_ON.load(std::sync::atomic::Ordering::Relaxed) {
+            ALLOC_BYTES.fetch_add(layout.size() as u64, std::sync::atomic::Ordering::Relaxed);
+            let gb = ALLOC_BYTES.load(std::sync::atomic::Ordering::Relaxed) / (1 << 30);
+            if gb > LAST_GB.load(std::sync::atomic::Ordering::Relaxed) {
+                LAST_GB.store(gb, std::sync::atomic::Ordering::Relaxed);
+                eprintln!("[alloc-site] crossed {}GB:", gb);
+                std::backtrace::Backtrace::force_capture();
+            }
+        }
+        p
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        ALLOC_BYTES.fetch_sub(layout.size() as u64, std::sync::atomic::Ordering::Relaxed);
+        self.0.dealloc(ptr, layout)
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
+        ALLOC_BYTES.fetch_add(new_size as u64, std::sync::atomic::Ordering::Relaxed);
+        ALLOC_BYTES.fetch_sub(layout.size() as u64, std::sync::atomic::Ordering::Relaxed);
+        self.0.realloc(ptr, layout, new_size)
+    }
+    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
+        self.0.alloc_zeroed(layout)
+    }
+}
+
+static ALLOC_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST_GB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static ALLOC_TRACE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn main() {
+    if std::env::var("GGAVA_ALLOC_TRACE").ok().as_deref() == Some("1") {
+        ALLOC_TRACE_ON.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut classpath_spec = String::new();
     let mut jar: Option<String> = None;

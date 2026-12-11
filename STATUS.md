@@ -727,3 +727,46 @@ NEXT SESSION (the rung to 100%):
    server version" → world creation → port 25565.
 Every probe is green (17/17 probes, 18/18 difftest, OpsProbe/JsonReader/
 Gson-parse byte-identical vs HotSpot 25).
+
+## Round 26 (this session): the memory campaign — half the diet landed, the rest fully mapped
+
+LANDED (all green: probes 17/17, difftest 18/18):
+1. **Heap-slot diet: 96B → 56B (-42%)** — boxed the fat Obj variants
+   (HashMap.entries/buckets/ins_order → Box<Vec<_>>, Lambda.impl_slot →
+   Box<MSlot>, Lambda.captured → Box<Vec<Value>>); pattern sites still
+   compile. Profiled: slab 361MB→211MB at the same live count.
+2. **Global allocator = mimalloc** (CountingAlloc wrapper; alloc_zeroed
+   MUST pass through — a non-zeroing shortcut corrupts the JVM and
+   panics at interp.rs:3896).
+3. Periodic malloc_trim (gated, in the alloc path).
+
+THE FULL DIAGNOSIS (the boot's remaining wall, every number measured):
+- Phase map: registry JSON decode ZERO errors ✓ → log4j/oshi fall back ✓
+  → block-state registration = the explosion window (t≈70–140s,
+  +1GB/20s, dies at ~2.8–3GB vs the sandbox's 2GB commit limit).
+- Histogram at peak: CubePointRange ×924k, IndirectMerger ×176k,
+  DiscreteCubeMerger ×92k, HashMap$Node ×86k, DoubleArrayList ×38k,
+  BlockState ×35k — the SHAPE machinery dominates the live set.
+- The growth is NOT the allocator: glibc, mimalloc(+purge0), jemalloc
+  (+dirty_decay 0) all show the same slope; it is true live data.
+- It is NOT heap.alloc() (alloc_total freezes at 12M; heap accounting =
+  785MB while RSS reaches 3GB) and NOT ClassBody (18MB total).
+- It IS ~1.8 bytes of permanent residency per `Vm::sid` call: the
+  block-registration loop calls sid() 2.15 BILLION times
+  (get_field_value_local → fvi_i → dv_is_full_wide per voxel test).
+  All three allocators retain small-block churn → the RSS tracks the
+  call count, not the live set. THE NEXT FIX = cache the (name,desc)
+  Sids per call site (get_field_value_local takes &'static str names —
+  a per-Vm HashMap<&'static str, Sid> kills the churn AND ~75% of the
+  CPU in this phase) + reduce per-call temps in call_virtual_general.
+- Vm-side maps all verified bounded (str_table 59k, streams, etc).
+
+NEXT SESSION (the rung to 100%, everything else is done):
+1. Cache field-name Sids (the 1.8B/call churn fix) → RSS stays near the
+   785MB baseline + the shape phase = ~4x faster.
+2. Boot completes → server.properties → "Starting minecraft server
+   version" → world creation → port 25565.
+Every diagnostic tool is already in the binary: GGAVA_MEM_DBG=1 (the
+per-GC RSS+slab+IR+body split), GGAVA_GC_DBG, [pulse] (the alloc-path
+RSS), [sid]/[hist] (the interner + the per-class histogram),
+GGAVA_SPIN_DBG=1 (the stall sampler).

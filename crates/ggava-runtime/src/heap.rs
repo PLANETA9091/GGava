@@ -60,9 +60,12 @@ pub enum Obj {
     /// chaining entries per bin (Java 8 layout: append preserves insertion
     /// order within a bin, so bin-ascending traversal == Java iteration).
     HashMap {
-        entries: Vec<HashEntry>,
+        // Boxed payload: this + Lambda set the enum slot size (the heap slab
+        // pays `size_of::<Option<Obj>>()` per object); boxing the Vec fields
+        // keeps `Obj::HashMap { entries, .. }` pattern sites compiling.
+        entries: Box<Vec<HashEntry>>,
         /// Head entry index per bin; `u32::MAX` = empty bin.
-        buckets: Vec<u32>,
+        buckets: Box<Vec<u32>>,
         /// Table capacity (Java: 16, doubling at 0.75 load). Never shrinks.
         cap: u32,
         /// Cached count of live entries.
@@ -72,7 +75,7 @@ pub enum Obj {
         ordered: bool,
         /// Insertion sequence of entry indices (dead entries skipped at
         /// iteration); maintained only when `ordered`.
-        ins_order: Vec<u32>,
+        ins_order: Box<Vec<u32>>,
     },
     /// java.util.Random state (exact Java LCG).
     Random { seed: u64, have_gaussian: bool, gaussian: f64 },
@@ -105,9 +108,9 @@ pub enum Obj {
         /// Interned (name, desc) of the SAM method at the call site.
         sam: (crate::class::Sid, crate::class::Sid),
         /// Implementation method (javac-generated lambda$body).
-        impl_slot: crate::class::MSlot,
+        impl_slot: Box<crate::class::MSlot>,
         /// Captured constants (prepended to SAM args for static impls).
-        captured: Vec<Value>,
+        captured: Box<Vec<Value>>,
         /// impl is an instance lambda-body method in the SAME class (the
         /// lambda object is the receiver); false = method-reference-style
         /// impl whose receiver comes from the first SAM argument.
@@ -138,6 +141,13 @@ pub struct HashEntry {
 }
 
 pub const NULL: Ref = 0;
+
+#[cfg(target_os = "linux")]
+extern "C" {
+    fn malloc_trim(pad: usize) -> i32;
+}
+#[cfg(not(target_os = "linux"))]
+unsafe fn malloc_trim(_pad: usize) -> i32 { 0 }
 
 /// Inner-buffer pools: the sweep returns dropped Vecs here and allocation
 /// reuses them (the region-arena fast path — cuts malloc/free churn on the
@@ -233,6 +243,8 @@ pub struct Heap {
     pub gc_freed_total: u64,
     /// Inner-buffer pools (region-arena fast path).
     pub pools: Pools,
+    /// Last malloc_trim wall-clock instant (RSS diet).
+    pub last_trim: std::time::Instant,
 }
 
 /// Objects allocated within this many allocations of the current one are
@@ -243,6 +255,7 @@ impl Heap {
     pub fn new() -> Heap {
         Heap {
             pools: Pools::default(),
+            last_trim: std::time::Instant::now(),
             slab: vec![None],
             free: Vec::new(),
             live: 0,
@@ -262,6 +275,28 @@ impl Heap {
     pub fn alloc(&mut self, obj: Obj) -> Ref {
         self.live += 1;
         self.alloc_total += 1;
+        // Periodic malloc_trim: the registry phase reallocs millions of Vec
+        // buffers whose growth bypasses alloc()'s counter, so the GC trigger
+        // never fires and glibc's arenas hold every freed page — RSS tracked
+        // the high-water mark (+1.2GB/20s) instead of the live set. Trim on a
+        // 2s wall clock (the clock read is gated to every 64k allocs so the
+        // steady-state cost is ~one vDSO call per 64k allocations).
+        if self.alloc_total % 65536 == 0 {
+            let now = std::time::Instant::now();
+            if now.duration_since(self.last_trim).as_secs_f64() > 2.0 {
+                self.last_trim = now;
+                unsafe { malloc_trim(0) };
+            }
+        }
+        // RSS pulse from the alloc path: proves whether alloc() itself keeps
+        // running during the registry growth phase.
+        if self.alloc_total % 4_000_000 == 0 {
+            let rss = std::fs::read_to_string("/proc/self/status")
+                .ok()
+                .and_then(|s| s.lines().find(|l| l.starts_with("VmRSS:")).map(|l| l.split_whitespace().nth(1).unwrap_or("?").to_string()))
+                .unwrap_or_default();
+            eprintln!("[pulse] alloc_total={} live={} slab_len={} rss_kb={}", self.alloc_total, self.live, self.slab.len(), rss);
+        }
         {
             use crate::heap::Obj as O;
             let k = match obj {

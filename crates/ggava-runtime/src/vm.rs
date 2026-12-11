@@ -238,6 +238,19 @@ impl Vm {
     // ---------- interning ----------
 
     pub fn sid(&mut self, s: &str) -> Sid {
+        {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NSID: AtomicU64 = AtomicU64::new(0);
+            let n = NSID.fetch_add(1, Ordering::Relaxed) + 1;
+            if n % 50_000_000 == 0 {
+                let rss = std::fs::read_to_string("/proc/self/status")
+                    .ok()
+                    .and_then(|s| s.lines().find(|l| l.starts_with("VmRSS:")).map(|l| l.split_whitespace().nth(1).unwrap_or("?").to_string()))
+                    .unwrap_or_default();
+                eprintln!("[sid] n={} interned={} rss_kb={}", n, self.intern.strings.len(), rss);
+                eprintln!("[sid-bt] {}", std::backtrace::Backtrace::force_capture());
+            }
+        }
         self.intern.intern(s)
     }
 
@@ -367,6 +380,18 @@ impl Vm {
         }
         if let Some(idx) = self.classes.find(name) {
             return Ok(idx);
+        }
+        {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NCL: AtomicU64 = AtomicU64::new(0);
+            let n = NCL.fetch_add(1, Ordering::Relaxed) + 1;
+            if n % 500 == 0 {
+                let rss = std::fs::read_to_string("/proc/self/status")
+                    .ok()
+                    .and_then(|s| s.lines().find(|l| l.starts_with("VmRSS:")).map(|l| l.split_whitespace().nth(1).unwrap_or("?").to_string()))
+                    .unwrap_or_default();
+                eprintln!("[clsload] n={} newest={} rss_kb={}", n, name, rss);
+            }
         }
         // Array pseudo-class?
         if name.starts_with('[') {

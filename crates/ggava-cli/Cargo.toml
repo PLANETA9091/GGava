@@ -12,3 +12,7 @@ path = "src/main.rs"
 [dependencies]
 ggava-runtime = { path = "../ggava-runtime" }
 ggava-stdlib = { path = "../ggava-stdlib" }
+# Global allocator: mimalloc returns freed pages to the OS (glibc's arenas
+# hoard them), which was the boot's RSS wall — the block-registration phase
+# reallocs millions of Vec buffers (+1GB/20s) that the GC counter never sees.
+mimalloc = { version = "0.1", default-features = false }
