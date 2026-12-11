@@ -221,6 +221,10 @@ fn put_buf<T>(pool: &mut Vec<Vec<Vec<T>>>, v: Vec<T>) {
 pub struct Heap {
     pub(crate) slab: Vec<Option<Obj>>,
     pub(crate) free: Vec<u32>,
+    /// Slots swept in the most recent GC — reusable only from the NEXT GC
+    /// (deferred reuse: a stale Ref in an in-flight native's Rust locals
+    /// reads None for one interval instead of landing on a reused slot).
+    pub(crate) free_pending: Vec<u32>,
     pub(crate) live: usize,
     pub alloc_kinds: [u64; 20],
     pub alloc_total: u64,
@@ -258,6 +262,7 @@ impl Heap {
             last_trim: std::time::Instant::now(),
             slab: vec![None],
             free: Vec::new(),
+            free_pending: Vec::new(),
             live: 0,
             alloc_kinds: [0; 20],
             alloc_total: 0,

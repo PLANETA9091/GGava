@@ -127,6 +127,11 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
     // otherwise, and the Minecraft registry phase reallocs millions of Vec
     // buffers — RSS was tracking the high-water mark, not the live set.
     unsafe { malloc_trim(0) };
+    // Slots swept last cycle become reusable only now: a stale Ref held in
+    // a Rust local of an in-flight native call reads `None` (handled
+    // gracefully everywhere) for one full GC interval instead of pointing
+    // into a freshly reused slot.
+    vm.heap.free.extend(vm.heap.free_pending.drain(..));
     let total = vm.heap.alloc_total;
     for m in vm.heap.marks.iter_mut() {
         *m = 0;
@@ -228,6 +233,13 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
         root_refs.push(*v);
     }
     root_refs.extend(vm.id_hashes.keys().copied());
+    // Dispatch temporaries: the args a native call is currently running
+    // with (the interpreter pops them off the frame stack into
+    // temporaries before a native runs — only rooted here).
+    let dispatch_snapshot: Vec<Value> = vm.dispatch_args.clone();
+    for v in dispatch_snapshot.iter() {
+        mark_value(vm, &mut wl, v);
+    }
 
     for v in &roots {
         mark_value(vm, &mut wl, v);
@@ -261,7 +273,7 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
             continue;
         }
         let obj = vm.heap.slab[i].take();
-        vm.heap.free.push(i as u32);
+        vm.heap.free_pending.push(i as u32);
         // Region-arena fast path: dead objects hand their inner buffers
         // back to the pools before the shell is dropped.
         if let Some(obj) = obj {

@@ -255,6 +255,20 @@ pub struct Vm {
     /// MSlot. vtable/itable resolution is deterministic per class, so the
     /// cache is always valid.
     pub vcall_cache: FxMap<(u32, Sid, Sid), MSlot>,
+    /// Per-method unbox plans (interp::UnboxPlan): one entry per method
+    /// that an interpreted call ever reaches — kills the per-call
+    /// Descriptor::parse + args-vec clone in unbox_prim_args.
+    pub unbox_cache: HashMap<(u32, u32), std::rc::Rc<crate::interp::UnboxPlan>>,
+    /// Is this class one of the 8 primitive box classes? Cached per class
+    /// index (the unbox path consulted it per boxed arg with a String
+    /// alloc per check).
+    pub box_classes: HashMap<u32, bool>,
+    /// Rooted dispatch arguments for the duration of a native call —
+    /// makes the GC trigger at native entry as safe as the between-
+    /// instructions trigger (the interpreter pops args off the frame
+    /// stack into temporaries before a native runs; without this rooting
+    /// a GC at native entry could sweep an old arg object).
+    pub dispatch_args: Vec<Value>,
 }
 
 impl Vm {
@@ -312,6 +326,9 @@ impl Vm {
             sid_fast: HashMap::with_hasher(FxBuild),
             fvi_cache: HashMap::with_hasher(FxBuild),
             vcall_cache: HashMap::with_hasher(FxBuild),
+            unbox_cache: HashMap::new(),
+            box_classes: HashMap::new(),
+            dispatch_args: Vec::with_capacity(16),
         };
         // Pre-intern the always-present names.
         vm.intern.intern("java/lang/Object");
@@ -330,7 +347,49 @@ impl Vm {
                     .ok()
                     .and_then(|s| s.lines().find(|l| l.starts_with("VmRSS:")).map(|l| l.split_whitespace().nth(1).unwrap_or("?").to_string()))
                     .unwrap_or_default();
-                eprintln!("[sid] n={} interned={} rss_kb={}", n, self.intern.strings.len(), rss);
+                let outstanding = crate::RT_ALLOC_BYTES.load(std::sync::atomic::Ordering::Relaxed);
+                // Sum the runtime-side categories so the whale is named:
+                // instance field buffers, array payloads, IR + classfile
+                // bodies (fresh, not the stale GC-time values), out/err.
+                let (mut inst_buf, mut arr_buf, mut ir_sum, mut body_sum, mut caches_sum) =
+                    (0u64, 0u64, 0u64, 0u64, 0u64);
+                for slot in self.heap.slab.iter().flatten() {
+                    match slot {
+                        Obj::Instance { fields, .. } => inst_buf += fields.capacity() as u64 * std::mem::size_of::<Value>() as u64,
+                        Obj::RefArray { elems, comp } => arr_buf += (elems.capacity() * 4 + comp.capacity()) as u64,
+                        Obj::Str(u) | Obj::StrBuilder(u) => arr_buf += u.capacity() as u64 * 2,
+                        Obj::ArrayList { elems } => arr_buf += elems.capacity() as u64 * 4,
+                        Obj::IntArray(a) => arr_buf += a.capacity() as u64 * 4,
+                        Obj::LongArray(a) => arr_buf += a.capacity() as u64 * 8,
+                        Obj::BoolArray(a) => arr_buf += a.capacity() as u64,
+                        Obj::ByteArray(a) => arr_buf += a.capacity() as u64,
+                        Obj::ShortArray(a) => arr_buf += a.capacity() as u64 * 2,
+                        Obj::CharArray(a) => arr_buf += a.capacity() as u64 * 2,
+                        Obj::FloatArray(a) => arr_buf += a.capacity() as u64 * 4,
+                        Obj::DoubleArray(a) => arr_buf += a.capacity() as u64 * 8,
+                        Obj::HashMap { entries, buckets, ins_order, .. } => {
+                            arr_buf += (entries.capacity() * std::mem::size_of::<crate::heap::HashEntry>()
+                                + buckets.capacity() * 4 + ins_order.capacity() * 4) as u64
+                        }
+                        Obj::HashMapItr { order, .. } | Obj::MapSpliterator { order, .. } => arr_buf += order.capacity() as u64 * 4,
+                        Obj::Lambda { captured, .. } => arr_buf += captured.capacity() as u64 * std::mem::size_of::<Value>() as u64,
+                        Obj::RecordMethod { comps, .. } => arr_buf += comps.capacity() as u64 * 8,
+                        _ => {}
+                    }
+                }
+                for c in self.classes.list.iter() {
+                    for m in c.quick.iter().flatten() {
+                        ir_sum += (m.insns.capacity() * std::mem::size_of::<crate::quick::Insn>()
+                            + m.consts.capacity() * 16
+                            + m.caches.borrow().capacity() * std::mem::size_of::<crate::quick::Cache>()
+                            + m.bc_to_insn.capacity() * 4) as u64;
+                    }
+                }
+                let _ = (&mut body_sum, &mut caches_sum);
+                eprintln!("[sid] n={} interned={} rss_kb={} out_mb={} inst_buf_mb={} arr_buf_mb={} ir_mb={} outbytes={} errbytes={} slab_cap={} regex_pat={}",
+                    n, self.intern.strings.len(), rss, outstanding >> 20,
+                    inst_buf >> 20, arr_buf >> 20, ir_sum >> 20, self.out.len(), self.err.len(),
+                    self.heap.slab.capacity(), self.regex_patterns.len());
                 eprintln!("[sid-bt] {}", std::backtrace::Backtrace::force_capture());
             }
         }

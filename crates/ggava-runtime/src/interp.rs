@@ -165,7 +165,18 @@ pub fn call_slot(vm: &mut Vm, slot: MSlot, args: &[Value]) -> Result<Value, Thro
     // for static natives, [recv, a, b...] for instance natives) — only the
     // interpreter's dispatch_call prepends the static placeholder.
     match slot.kind {
-        MethodKind::Native(f) => f(vm, args),
+        MethodKind::Native(f) => {
+            // Native-entry GC safe point, same contract as dispatch_call:
+            // args rooted for the duration, freed slots deferred one GC.
+            if vm.gc_interval != 0
+                && vm.heap.alloc_total - vm.heap.last_gc_at >= vm.gc_interval
+            {
+                vm.dispatch_args.clear();
+                vm.dispatch_args.extend_from_slice(args);
+                crate::gc::gc_run(vm);
+            }
+            f(vm, args)
+        }
         MethodKind::Abstract => {
             let cn = vm.classes.get(slot.class_idx).name.replace('/', ".");
             if npe_dbg() {
@@ -233,69 +244,94 @@ pub fn call_slot(vm: &mut Vm, slot: MSlot, args: &[Value]) -> Result<Value, Thro
 /// signatures (e.g. `BiFunction<Integer,Schema,V99>` → `V99.<init>(I,Schema)`).
 /// GGava has no adapter, so the boxed Ref landed in an `int` local and the
 /// body's int arithmetic panicked (datafixer schema factories).
-fn unbox_prim_args(vm: &mut Vm, slot: MSlot, args: &[Value]) -> Vec<Value> {
+/// Per-method unbox plan: the descriptor parse happens ONCE per method —
+/// the per-call parse (plus the unconditional args-vec clone) was the
+/// single largest allocation-churn source of the registry grind
+/// (GGAVA_ALLOC_TRACE: Descriptor::parse from unbox_prim_args crossed the
+/// 1GB outstanding mark in ~40s of boot).
+pub struct UnboxPlan {
+    /// params.len() + recv — the arity contract of this method's calls.
+    pub arity: usize,
+    /// Slots (arg index, prim desc char) that may need unboxing.
+    pub slots: Box<[(usize, u8)]>,
+}
+
+fn unbox_plan(vm: &mut Vm, slot: MSlot) -> std::rc::Rc<UnboxPlan> {
+    let key = (slot.class_idx, slot.method_idx);
+    if let Some(p) = vm.unbox_cache.get(&key) {
+        return p.clone();
+    }
     let desc = vm.name_int(slot.desc_id);
-    let d = Descriptor::parse(desc);
-    // For instance methods args[0] is the receiver and d.params EXCLUDES it —
-    // param j lives at args[j + recv]. (The old 1:1 mapping made the length
-    // check fail for EVERY instance call, silently disabling the unbox.)
+    let d = Descriptor::parse(&desc);
     let recv = if slot.is_static() { 0usize } else { 1usize };
-    if d.params.len() + recv != args.len() {
-        return args.to_vec();
+    let mut slots = Vec::new();
+    for (i, p) in d.params.iter().enumerate() {
+        let b = p.as_str().as_bytes();
+        if b.len() == 1 && matches!(b[0], b'I' | b'J' | b'S' | b'B' | b'C' | b'Z' | b'F' | b'D') {
+            slots.push((i + recv, b[0]));
+        }
+    }
+    let plan = std::rc::Rc::new(UnboxPlan {
+        arity: d.params.len() + recv,
+        slots: slots.into_boxed_slice(),
+    });
+    vm.unbox_cache.insert(key, plan.clone());
+    plan
+}
+
+/// Returns None when the args can be used as-is (the overwhelmingly common
+/// case — no allocation); Some(out) when at least one boxed primitive was
+/// actually replaced.
+fn unbox_prim_args(vm: &mut Vm, slot: MSlot, args: &[Value]) -> Option<Vec<Value>> {
+    let plan = unbox_plan(vm, slot);
+    if plan.slots.is_empty() || args.len() != plan.arity {
+        return None;
     }
     let mut needs = false;
-    for (i, p) in d.params.iter().enumerate() {
-        let ai = i + recv;
-        if matches!(args[ai], Value::Ref(r) if r != NULL)
-            && matches!(
-                p.as_str(),
-                "I" | "J" | "S" | "B" | "C" | "Z" | "F" | "D"
-            )
-        {
+    for &(ai, _) in &plan.slots {
+        if matches!(args.get(ai), Some(Value::Ref(r)) if *r != NULL) {
             needs = true;
             break;
         }
     }
     if !needs {
-        return args.to_vec();
+        return None;
     }
     let mut out = args.to_vec();
-    for (i, p) in d.params.iter().enumerate() {
-        let ai = i + recv;
+    for &(ai, _) in &plan.slots {
         let r = match out[ai] {
             Value::Ref(r) if r != NULL => r,
             _ => continue,
         };
-        if !matches!(p.as_str(), "I" | "J" | "S" | "B" | "C" | "Z" | "F" | "D") {
-            continue;
-        }
         // Boxed values live at fields[0] (see stdlib set_field_value: all 8
         // box classes store their primitive in slot 0).
-        let cls_name = match vm.heap.get(r) {
-            Some(crate::heap::Obj::Instance { class, .. }) => {
-                vm.classes.get(*class).name.to_string()
-            }
+        let cls_idx = match vm.heap.get(r) {
+            Some(crate::heap::Obj::Instance { class, .. }) => *class,
             _ => continue,
         };
-        if matches!(
-            cls_name.as_str(),
-            "java/lang/Integer"
-                | "java/lang/Long"
-                | "java/lang/Double"
-                | "java/lang/Float"
-                | "java/lang/Short"
-                | "java/lang/Byte"
-                | "java/lang/Character"
-                | "java/lang/Boolean"
-        ) {
-            if let Some(crate::heap::Obj::Instance { fields, .. }) = vm.heap.get(r) {
-                if !fields.is_empty() {
-                    out[ai] = fields[0];
-                }
+        let is_box = *vm.box_classes.entry(cls_idx).or_insert_with(|| {
+            matches!(
+                &*vm.classes.get(cls_idx).name,
+                "java/lang/Integer"
+                    | "java/lang/Long"
+                    | "java/lang/Double"
+                    | "java/lang/Float"
+                    | "java/lang/Short"
+                    | "java/lang/Byte"
+                    | "java/lang/Character"
+                    | "java/lang/Boolean"
+            )
+        });
+        if !is_box {
+            continue;
+        }
+        if let Some(crate::heap::Obj::Instance { fields, .. }) = vm.heap.get(r) {
+            if !fields.is_empty() {
+                out[ai] = fields[0];
             }
         }
     }
-    out
+    Some(out)
 }
 
 #[inline]
@@ -321,7 +357,10 @@ pub fn push_java_frame(vm: &mut Vm, slot: MSlot, args: &[Value]) -> Result<(), T
     let args_owned;
     let args: &[Value] = {
         args_owned = unbox_prim_args(vm, slot, args);
-        &args_owned
+        match &args_owned {
+            Some(v) => &v[..],
+            None => args,
+        }
     };
     let cls = vm.classes.get(slot.class_idx);
     let quick = cls.quick
@@ -2409,6 +2448,19 @@ fn dispatch_call(
                 full.push(Value::null());
             }
             full.extend_from_slice(args);
+            // Native-entry GC safe point: the grind phases (shape joins,
+            // JSON decode) run whole loops inside ONE native call, so the
+            // between-instructions trigger never fires there and dead
+            // intermediates piled up to 16.7M objects (live == alloc_total).
+            // The dispatch args are rooted in vm.dispatch_args for the
+            // duration; freed slots are reused only after the NEXT GC.
+            if vm.gc_interval != 0
+                && vm.heap.alloc_total - vm.heap.last_gc_at >= vm.gc_interval
+            {
+                vm.dispatch_args.clear();
+                vm.dispatch_args.extend_from_slice(&full);
+                crate::gc::gc_run(vm);
+            }
             let v = f(vm, &full)?;
             // Void methods leave nothing on the operand stack.
             if !vm.name_int(slot.desc_id).ends_with(")V") {

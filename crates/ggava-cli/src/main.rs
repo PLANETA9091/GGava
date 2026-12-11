@@ -25,22 +25,25 @@ struct CountingAlloc(mimalloc::MiMalloc);
 unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
         let p = self.0.alloc(layout);
+        mirror_alloc(layout.size() as i64);
         if ALLOC_TRACE_ON.load(std::sync::atomic::Ordering::Relaxed) {
             ALLOC_BYTES.fetch_add(layout.size() as u64, std::sync::atomic::Ordering::Relaxed);
             let gb = ALLOC_BYTES.load(std::sync::atomic::Ordering::Relaxed) / (1 << 30);
             if gb > LAST_GB.load(std::sync::atomic::Ordering::Relaxed) {
                 LAST_GB.store(gb, std::sync::atomic::Ordering::Relaxed);
-                eprintln!("[alloc-site] crossed {}GB:", gb);
-                std::backtrace::Backtrace::force_capture();
+                eprintln!("[alloc-site] outstanding crossed {}GB:\n{}", gb,
+                    std::backtrace::Backtrace::force_capture());
             }
         }
         p
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        mirror_alloc(-(layout.size() as i64));
         ALLOC_BYTES.fetch_sub(layout.size() as u64, std::sync::atomic::Ordering::Relaxed);
         self.0.dealloc(ptr, layout)
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
+        mirror_alloc(new_size as i64 - layout.size() as i64);
         ALLOC_BYTES.fetch_add(new_size as u64, std::sync::atomic::Ordering::Relaxed);
         ALLOC_BYTES.fetch_sub(layout.size() as u64, std::sync::atomic::Ordering::Relaxed);
         self.0.realloc(ptr, layout, new_size)
@@ -54,7 +57,43 @@ static ALLOC_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 static LAST_GB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static ALLOC_TRACE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+// Mirror outstanding bytes into the runtime static so the Vm::sid
+// diagnostics can report live-allocation pressure next to RSS.
+fn mirror_alloc(delta: i64) {
+    use std::sync::atomic::Ordering;
+    if delta >= 0 {
+        ggava_runtime::RT_ALLOC_BYTES.fetch_add(delta as u64, Ordering::Relaxed);
+    } else {
+        ggava_runtime::RT_ALLOC_BYTES.fetch_sub((-delta) as u64, Ordering::Relaxed);
+    }
+}
+
+/// mimalloc's segment collector: releases freed pages back to the OS.
+/// The registry-grind phases allocate/free millions of transient buffers
+/// through paths that never touch Vm::alloc (so the heap's own trim gate
+/// never fires); without a periodic collect, the allocator retains every
+/// freed segment and RSS tracked the churn high-water (+26MB/s), not the
+/// ~900MB live set. malloc_trim covers any glibc arena remnants.
+extern "C" {
+    fn mi_collect(force: bool);
+    fn malloc_trim(pad: usize) -> i32;
+}
+
+fn spawn_alloc_watchdog() {
+    std::thread::Builder::new()
+        .name("alloc-watchdog".into())
+        .spawn(|| loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            unsafe {
+                mi_collect(true);
+                malloc_trim(0);
+            }
+        })
+        .expect("watchdog spawn");
+}
+
 fn main() {
+    spawn_alloc_watchdog();
     if std::env::var("GGAVA_ALLOC_TRACE").ok().as_deref() == Some("1") {
         ALLOC_TRACE_ON.store(true, std::sync::atomic::Ordering::Relaxed);
     }

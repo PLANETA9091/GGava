@@ -24,6 +24,11 @@ pub use throw::Throw;
 pub use value::{Descriptor, Value};
 pub use vm::{Frame, Vm};
 
+/// Outstanding Rust-side allocation bytes (maintained by the CLI's
+/// CountingAlloc wrapper). The Vm::sid diagnostics read it to correlate
+/// RSS growth with live allocations.
+pub static RT_ALLOC_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The underlying classfile parser crate (re-exported for benches).
 pub use ggava_classfile;
 
