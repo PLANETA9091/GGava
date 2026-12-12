@@ -999,3 +999,41 @@ NEXT (single rung left):
   the same TypeAdapters$33.
 - After the routing catches, the "" primitives disappear and the boot
   advances past registry load; then verify suites + boot to port-open.
+
+
+## Round 32: recycle recovery + TWO registry fixes (block_transformer & chat_type CLEARED)
+
+Environment wipe recovery (repo@de44be09 restored from origin/mc, cargo
+1.100.1 + Temurin 25.0.5.1 reinstalled, jdk25-base rebuilt via jimage
+flatten + tools/jdk lib copy — NOTE: the stdlib reads JVM resources
+(tzdb.dat) from tools/jdk-25.0.5.1+2/lib; keep that canonical layout
+and extend scripts/restore_toolchain.sh with the lib copy next time).
+
+Fix 1 — boolean primitives (THE old "Not a boolean" bug):
+- Real gson tree building stores JsonPrimitive(Boolean); our strict
+  parser stored JsonPrimitive(String "true"). JsonOps.getBooleanValue
+  gates on isBoolean() (instanceof Boolean) → every string boolean
+  failed. Fix: the parse's 0x74/0x66 arm now allocates a real Boolean
+  instance (field value = Int 0/1) and builds JsonPrimitive(Boolean).
+- Result: block_transformer + chat_type registry errors GONE.
+
+Fix 2 — Gson.fromJson routing completed:
+- The failing calls use the (String|Reader, Class<T>) overloads (not
+  Type!) — registered all 12 fromJson overloads (Class/Type/TypeToken
+  shapes); gson_type_is_json_element unwraps TypeToken (field `type`,
+  not runtimeType). The [fj] probe now fires and shows JsonObject/
+  JsonArray shapes routing to the corpus fallback correctly.
+
+Fix 3 (built, NOT yet booted) — ConcurrentHolderGetter.get:
+- dimension_type/enchantment/etc. fail with "Missing tag: ..." —
+  HolderSetCodec.lookupTag errors when HolderGetter.get(TagKey) returns
+  empty. Real MC's registration getter (MappedRegistry$1) uses
+  getOrCreateTagForRegistration (never empty); our ConcurrentHolderGetter
+  tagCache.computeIfAbsent+lambda pipeline mis-executes to empty.
+- Native added: chg_get_tag/chg_get_element replicate
+  computeIfAbsent(k → original.get(k)) with direct cache get/put.
+  Difftest 18/18 after the change. NEXT: boot and check.
+
+Remaining error registries at last boot: dimension_type (Missing tag
+infiniburn_overworld), enchantment (Missing tag enchantable/*), root,
+sulfur_cube_archetype — all expected to clear with Fix 3.

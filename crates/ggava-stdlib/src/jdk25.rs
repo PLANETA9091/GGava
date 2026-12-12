@@ -1670,11 +1670,23 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     ]);
     // Gson JsonParser: same JsonReader mis-execution — route the common
     // tree-model entry points through the Rust parser.
+    add(&mut t, "net/minecraft/core/registries/ConcurrentHolderGetter", &[
+        ("get", "(Lnet/minecraft/tags/TagKey;)Ljava/util/Optional;", chg_get_tag),
+        ("get", "(Lnet/minecraft/resources/ResourceKey;)Ljava/util/Optional;", chg_get_element),
+    ]);
     add(&mut t, "com/google/gson/Gson", &[
         ("fromJson", "(Lcom/google/gson/stream/JsonReader;Ljava/lang/reflect/Type;)Ljava/lang/Object;", gson_from_json_jsonreader_t),
         ("fromJson", "(Ljava/io/Reader;Ljava/lang/reflect/Type;)Ljava/lang/Object;", gson_from_json_reader_t),
         ("fromJson", "(Ljava/lang/String;Ljava/lang/reflect/Type;)Ljava/lang/Object;", gson_from_json_string_t),
         ("fromJson", "(Lcom/google/gson/JsonElement;Ljava/lang/reflect/Type;)Ljava/lang/Object;", gson_from_json_element_t),
+        ("fromJson", "(Lcom/google/gson/stream/JsonReader;Ljava/lang/Class;)Ljava/lang/Object;", gson_from_json_jsonreader_c),
+        ("fromJson", "(Ljava/io/Reader;Ljava/lang/Class;)Ljava/lang/Object;", gson_from_json_reader_c),
+        ("fromJson", "(Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/Object;", gson_from_json_string_c),
+        ("fromJson", "(Lcom/google/gson/JsonElement;Ljava/lang/Class;)Ljava/lang/Object;", gson_from_json_element_c),
+        ("fromJson", "(Lcom/google/gson/stream/JsonReader;Lcom/google/gson/reflect/TypeToken;)Ljava/lang/Object;", gson_from_json_jsonreader_tt),
+        ("fromJson", "(Ljava/io/Reader;Lcom/google/gson/reflect/TypeToken;)Ljava/lang/Object;", gson_from_json_reader_tt),
+        ("fromJson", "(Ljava/lang/String;Lcom/google/gson/reflect/TypeToken;)Ljava/lang/Object;", gson_from_json_string_tt),
+        ("fromJson", "(Lcom/google/gson/JsonElement;Lcom/google/gson/reflect/TypeToken;)Ljava/lang/Object;", gson_from_json_element_tt),
     ]);
     add(&mut t, "com/google/gson/JsonPrimitive", &[
         ("getAsString", "()Ljava/lang/String;", gson_jprim_get_as_string),
@@ -7052,13 +7064,166 @@ pub(crate) fn gson_jprim_get_as_string(vm: &mut Vm, args: &[Value]) -> Result<Va
     res
 }
 
-/// Type == JsonElement.class check: the Type arg is a corpus Class mirror.
+/// Type == JsonElement.class check: a corpus Class mirror, a TypeToken
+/// wrapping one (runtimeType field), or null-safe anything else → false.
 fn gson_type_is_json_element(vm: &mut Vm, typ: Ref) -> bool {
-    match vm.heap.get(typ) {
-        Some(Obj::Class(c)) => vm.classes.get(*c).name.as_ref() == "com/google/gson/JsonElement",
+    match vm.heap.get(typ).cloned() {
+        Some(Obj::Class(c)) => vm.classes.get(c).name.as_ref() == "com/google/gson/JsonElement",
+        Some(Obj::Instance { class, fields }) => {
+            if vm.classes.get(class).name.as_ref() != "com/google/gson/reflect/TypeToken" {
+                return false;
+            }
+            let (nid, did) = (vm.sid("type"), vm.sid("Ljava/lang/reflect/Type;"));
+            match vm.classes.get(class).inst_idx.get(&(nid, did)) {
+                Some(&i) => match fields.get(i as usize).copied() {
+                    Some(Value::Ref(r)) => gson_type_is_json_element(vm, r),
+                    _ => false,
+                },
+                None => false,
+            }
+        }
         _ => false,
     }
 }
+
+/// Class<T> == JsonElement.class check (the Class<T> overloads).
+fn gson_class_is_json_element(vm: &mut Vm, c: Ref) -> bool {
+    match vm.heap.get(c) {
+        Some(Obj::Class(cls)) => vm.classes.get(*cls).name.as_ref() == "com/google/gson/JsonElement",
+        _ => false,
+    }
+}
+
+macro_rules! gson_from_json_cls {
+    ($name:ident, $parse:path, $src:expr, $desc:expr) => {
+        pub(crate) fn $name(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+            let c = args[2].as_ref();
+            if std::env::var("GGAVA_FJ_DBG").ok().as_deref() == Some("1") {
+                eprintln!("[fj] {} typ={}", stringify!($name), gson_type_dbg(vm, c));
+            }
+            if gson_class_is_json_element(vm, c) {
+                return $parse(vm, &[Value::null(), Value::Ref(args[1].as_ref())]);
+            }
+            gson_from_json_fallback(vm, args, $desc)
+        }
+    };
+}
+
+gson_from_json_cls!(
+    gson_from_json_reader_c,
+    strict_json_parse,
+    args[1].as_ref(),
+    "(Ljava/io/Reader;Ljava/lang/Class;)Ljava/lang/Object;"
+);
+gson_from_json_cls!(
+    gson_from_json_string_c,
+    gson_parse_string,
+    args[1].as_ref(),
+    "(Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/Object;"
+);
+gson_from_json_cls!(
+    gson_from_json_jsonreader_c,
+    gson_parse_jsonreader,
+    args[1].as_ref(),
+    "(Lcom/google/gson/stream/JsonReader;Ljava/lang/Class;)Ljava/lang/Object;"
+);
+gson_from_json_cls!(
+    gson_from_json_element_c,
+    gson_identity,
+    args[1].as_ref(),
+    "(Lcom/google/gson/JsonElement;Ljava/lang/Class;)Ljava/lang/Object;"
+);
+
+/// Identity passthrough (arg 1 already the result).
+pub(crate) fn gson_identity(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    Ok(args[1])
+}
+
+/// ConcurrentHolderGetter.get(TagKey): tagCache.computeIfAbsent(key, k ->
+/// original.get(k)). The corpus computeIfAbsent+lambda pipeline mis-executes
+/// (the element-parse tag lookup returned empty, so HolderSetCodec.lookupTag
+/// produced "Missing tag: ..." for every tag-registered element). Replicate
+/// the semantics directly: cache hit → return; miss → original.get, cache,
+/// return (computeIfAbsent caches the lambda result unconditionally).
+fn chg_get_via_cache(vm: &mut Vm, args: &[Value], cache_name: &str, get_desc: &str) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let key = args[1];
+    let cache = get_field_value_local(vm, this, cache_name, "Ljava/util/Map;");
+    let cached = interp::call_virtual_general(
+        vm,
+        cache.as_ref(),
+        "get",
+        "(Ljava/lang/Object;)Ljava/lang/Object;",
+        &[Value::Ref(cache.as_ref()), key],
+    )?;
+    if !cached.is_null() {
+        return Ok(cached);
+    }
+    let original = get_field_value_local(vm, this, "original", "Lnet/minecraft/core/HolderGetter;");
+    let r = interp::call_virtual_general(
+        vm,
+        original.as_ref(),
+        "get",
+        get_desc,
+        &[Value::Ref(original.as_ref()), key],
+    )?;
+    interp::call_virtual_general(
+        vm,
+        cache.as_ref(),
+        "put",
+        "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+        &[Value::Ref(cache.as_ref()), key, r],
+    )?;
+    Ok(r)
+}
+
+pub(crate) fn chg_get_tag(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    chg_get_via_cache(vm, args, "tagCache", "(Lnet/minecraft/tags/TagKey;)Ljava/util/Optional;")
+}
+
+pub(crate) fn chg_get_element(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    chg_get_via_cache(vm, args, "elementCache", "(Lnet/minecraft/resources/ResourceKey;)Ljava/util/Optional;")
+}
+
+macro_rules! gson_from_json_tt {
+    ($name:ident, $parse:path, $src:expr, $desc:expr) => {
+        pub(crate) fn $name(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+            let tt = args[2].as_ref();
+            if std::env::var("GGAVA_FJ_DBG").ok().as_deref() == Some("1") {
+                eprintln!("[fj] {} tt={}", stringify!($name), gson_type_dbg(vm, tt));
+            }
+            if gson_type_is_json_element(vm, tt) {
+                return $parse(vm, &[Value::null(), Value::Ref(args[1].as_ref())]);
+            }
+            gson_from_json_fallback(vm, args, $desc)
+        }
+    };
+}
+
+gson_from_json_tt!(
+    gson_from_json_reader_tt,
+    strict_json_parse,
+    args[1].as_ref(),
+    "(Ljava/io/Reader;Lcom/google/gson/reflect/TypeToken;)Ljava/lang/Object;"
+);
+gson_from_json_tt!(
+    gson_from_json_string_tt,
+    gson_parse_string,
+    args[1].as_ref(),
+    "(Ljava/lang/String;Lcom/google/gson/reflect/TypeToken;)Ljava/lang/Object;"
+);
+gson_from_json_tt!(
+    gson_from_json_jsonreader_tt,
+    gson_parse_jsonreader,
+    args[1].as_ref(),
+    "(Lcom/google/gson/stream/JsonReader;Lcom/google/gson/reflect/TypeToken;)Ljava/lang/Object;"
+);
+gson_from_json_tt!(
+    gson_from_json_element_tt,
+    gson_identity,
+    args[1].as_ref(),
+    "(Lcom/google/gson/JsonElement;Lcom/google/gson/reflect/TypeToken;)Ljava/lang/Object;"
+);
 
 /// Corpus-body fallback for unhandled Gson.fromJson shapes.
 fn gson_from_json_fallback(vm: &mut Vm, args: &[Value], desc: &str) -> Result<Value, Throw> {
@@ -7087,7 +7252,7 @@ fn gson_type_dbg(vm: &mut Vm, typ: Ref) -> String {
         Some(Obj::Instance { class, fields }) => {
             let cn = vm.classes.get(class).name.to_string();
             if cn == "com/google/gson/reflect/TypeToken" {
-                let (nid, did) = (vm.sid("runtimeType"), vm.sid("Ljava/lang/reflect/Type;"));
+                let (nid, did) = (vm.sid("type"), vm.sid("Ljava/lang/reflect/Type;"));
                 let inner = match vm.classes.get(class).inst_idx.get(&(nid, did)) {
                     Some(&i) => match fields.get(i as usize).copied() {
                         Some(Value::Ref(r)) => gson_type_dbg(vm, r),
@@ -7326,11 +7491,19 @@ pub(crate) fn strict_json_parse(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
                 0x74 | 0x66 => {
                     let b = self.peek() == 0x74;
                     self.expect_lit(if b { "true" } else { "false" }, vm)?;
-                    let st = vm.jstring_utf8(if b { "true" } else { "false" });
+                    // Real gson tree building stores JsonPrimitive(Boolean):
+                    // JsonOps.getBooleanValue gates on isBoolean() (a
+                    // Boolean instance check), so a string-valued primitive
+                    // fails the codec with "Not a boolean". Build a real
+                    // Boolean (field value = Int 0/1) and wrap it.
+                    let bool_idx = rcls(vm, "java/lang/Boolean")?;
+                    vm.ensure_init(bool_idx)?;
+                    let inst = interp::alloc_special(vm, bool_idx);
+                    set_field_value(vm, inst, Value::Int(if b { 1 } else { 0 }));
                     if std::env::var("GGAVA_PRIM_DBG").ok().as_deref() == Some("1") {
-                        eprintln!("[prim-new] str_ref={} content={}", st, if b { "true" } else { "false" });
+                        eprintln!("[prim-new] bool_ref={} content={}", inst, if b { "true" } else { "false" });
                     }
-                    prim_new(vm, self.jp_idx, st, "(Ljava/lang/String;)V")
+                    prim_new(vm, self.jp_idx, inst, "(Ljava/lang/Boolean;)V")
                 }
                 0x6e => {
                     self.expect_lit("null", vm)?;
