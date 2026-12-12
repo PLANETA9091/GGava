@@ -29,6 +29,33 @@ pub use vm::{Frame, Vm};
 /// RSS growth with live allocations.
 pub static RT_ALLOC_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Outstanding bytes per size class (idx = ceil-log2 of the size): the
+/// shape of whatever the [sid] walk fails to attribute shows up here.
+pub static SIZE_BUCKETS: [std::sync::atomic::AtomicU64; 32] = {
+    use std::sync::atomic::AtomicU64 as A;
+    #[allow(clippy::declare_interior_mutable_const)]
+    const Z: A = A::new(0);
+    [Z; 32]
+};
+
+pub fn size_bucket_add(size: usize, delta: i64) {
+    let b = (usize::BITS - size.max(1).leading_zeros()) as usize;
+    let bucket = &SIZE_BUCKETS[b.min(31)];
+    if delta >= 0 {
+        bucket.fetch_add(delta as u64, std::sync::atomic::Ordering::Relaxed);
+    } else {
+        bucket.fetch_sub((-delta) as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub fn size_buckets_snapshot() -> [u64; 32] {
+    let mut out = [0u64; 32];
+    for (i, b) in SIZE_BUCKETS.iter().enumerate() {
+        out[i] = b.load(std::sync::atomic::Ordering::Relaxed);
+    }
+    out
+}
+
 /// The underlying classfile parser crate (re-exported for benches).
 pub use ggava_classfile;
 

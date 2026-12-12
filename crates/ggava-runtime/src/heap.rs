@@ -352,6 +352,15 @@ impl Heap {
                 i
             }
             None => {
+                // Smooth growth: a straight Vec push doubles the capacity —
+                // at 8M slots that is a transient +448MB realloc at the
+                // worst moment of the grind. Grow by 6.25% (>=64k slots)
+                // instead.
+                if self.slab.len() == self.slab.capacity() {
+                    self.slab.reserve((self.slab.len() / 16).max(65536));
+                    self.marks.reserve((self.marks.len() / 16).max(65536));
+                    self.seqs.reserve((self.seqs.len() / 16).max(65536));
+                }
                 self.slab.push(Some(obj));
                 self.marks.push(0);
                 self.seqs.push(self.alloc_total);
@@ -492,6 +501,30 @@ impl Heap {
     pub fn new_string_utf8(&mut self, s: &str) -> Ref {
         let u: Vec<u16> = s.encode_utf16().collect();
         self.new_string(u)
+    }
+
+    /// Total bytes of buffers currently parked in the region pools.
+    pub fn pooled_bytes(&self) -> usize {
+        fn pb<T>(pool: &Vec<Vec<Vec<T>>>, w: usize) -> usize {
+            pool.iter().flatten().map(|v| v.capacity() * w).sum()
+        }
+        let mut b = self
+            .pools
+            .inst
+            .iter()
+            .map(|(n, vs)| vs.len() * (*n as usize) * std::mem::size_of::<Value>())
+            .sum::<usize>();
+        b += pb(&self.pools.ra, 4)
+            + pb(&self.pools.al, 4)
+            + pb(&self.pools.u8, 1)
+            + pb(&self.pools.i8, 1)
+            + pb(&self.pools.i16, 2)
+            + pb(&self.pools.u16, 2)
+            + pb(&self.pools.i32, 4)
+            + pb(&self.pools.i64, 8)
+            + pb(&self.pools.f32, 4)
+            + pb(&self.pools.f64, 8);
+        b
     }
 
     /// Instance field read; panics if the ref is not an instance.

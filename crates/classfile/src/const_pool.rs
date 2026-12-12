@@ -78,6 +78,20 @@ impl ConstantPool {
         ConstantPool { slots: vec![None] }
     }
 
+    /// Deep heap content of the parsed pool: the boxed Utf8 strings plus
+    /// the slot vector itself. The MC corpus's giant classes (Blocks
+    /// clinit et al) carry tens of thousands of Utf8 entries per class —
+    /// this is the metaspace analogue and dominated the unattributed RSS.
+    pub fn deep_bytes(&self) -> usize {
+        let mut b = self.slots.capacity() * std::mem::size_of::<Option<CpEntry>>();
+        for slot in self.slots.iter().flatten() {
+            if let CpEntry::Utf8(s) = slot {
+                b += s.capacity() + std::mem::size_of::<String>();
+            }
+        }
+        b
+    }
+
     pub fn len(&self) -> usize {
         self.slots.len()
     }

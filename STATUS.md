@@ -817,3 +817,41 @@ NEXT SESSION (the rung to port-open, in order):
 3. RSS comparison vs HotSpot 25 (scripts/boot_jdk_ref.sh is ready) AFTER
    port-open; honest numbers only.
 4. Every probe/suite stays byte-exact; commit + push per milestone.
+
+## Round 28 (this session): the memory model is now fully measured — the grind's whale is zeroed allocations
+
+Landed (suites 18/18 + 17/17 + 19/19 after every change):
+1. Slab growth smoothing: +6.25% steps instead of Vec-doubling (kills the
+   +448MB transient at the 8M->16M slot resize).
+2. GC-tail truncation: after each sweep, dead trailing slots are dropped
+   and the pages returned (slab 16.7M -> 8.4M slots at the grind point).
+3. GC interval default 4M; 2M used in the measured runs below.
+4. Complete allocation attribution: size-class histogram via the global
+   allocator (SIZE_BUCKETS), per-variant live census ([sid-var]),
+   deep constant-pool bytes (cp_mb), pools/free/marks/seqs all printed.
+
+THE MEASURED MEMORY MODEL at the JSON/registry grind point (n=1.5B sid
+calls, GGAVA_GC_INTERVAL=2M):
+- RSS 2.05GB (was 2.55GB before this round at the same boot point: -0.5GB).
+- outstanding 1973MB = huge bucket 1536MB + small buckets ~433MB.
+- Walked live data: slab 470MB + seqs 67MB + marks 8MB + inst_buf 122MB +
+  arr_buf 81MB + IR 123MB + deep cp 106MB + pools 2MB + misc ~30MB =
+  ~1.0GB. The other ~1GB lives in ZEROED allocations (vec![0; N]):
+  alloc_zeroed bypassed every counter — the shape machinery's BitSet
+  words / registry arrays were invisible. Fixed: alloc_zeroed now counts.
+- Live census: inst 6.06M, arrays/other 2.18M, lambda 184k, str 38k.
+- The boot dies at a +1.1GB burst inside ONE 50M-sid-call window
+  (RSS 2.1 -> 3.2GB): a giant zeroed vec in the registry's shape
+  machinery (bsdv_join words scale as n1*n2*n3; a multi-block merge
+  produces a monster BitSet). This is the next rung.
+
+NEXT SESSION (the rung to port-open):
+1. GGAVA_HUGE_DBG=1 now prints backtraces for >=32MB allocs AND the
+   first crossing reallocs; extend the hook to alloc_zeroed crossings
+   and re-run: the burst's exact site prints in the window before the
+   kill.
+2. Either nativize/bound that site (the join's words Vec) or free the
+   burst's intermediates faster (GC at the join's chunk boundaries).
+3. HotSpot runs the same join in ~250MB of heap — the zeroed words are
+   transient there; make them transient here (sweep at join exit).
+4. Then port-open, then scripts/boot_jdk_ref.sh for the RSS comparison.

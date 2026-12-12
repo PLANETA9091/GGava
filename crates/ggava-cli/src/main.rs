@@ -26,6 +26,11 @@ unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
         let p = self.0.alloc(layout);
         mirror_alloc(layout.size() as i64);
+        ggava_runtime::size_bucket_add(layout.size(), layout.size() as i64);
+        if layout.size() >= (1 << 25) && std::env::var("GGAVA_HUGE_DBG").ok().as_deref() == Some("1") {
+            eprintln!("[huge-alloc] {}MB:\n{}", layout.size() >> 20,
+                std::backtrace::Backtrace::force_capture());
+        }
         if ALLOC_TRACE_ON.load(std::sync::atomic::Ordering::Relaxed) {
             ALLOC_BYTES.fetch_add(layout.size() as u64, std::sync::atomic::Ordering::Relaxed);
             let gb = ALLOC_BYTES.load(std::sync::atomic::Ordering::Relaxed) / (1 << 30);
@@ -39,17 +44,35 @@ unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
         mirror_alloc(-(layout.size() as i64));
+        ggava_runtime::size_bucket_add(layout.size(), -(layout.size() as i64));
         ALLOC_BYTES.fetch_sub(layout.size() as u64, std::sync::atomic::Ordering::Relaxed);
         self.0.dealloc(ptr, layout)
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
         mirror_alloc(new_size as i64 - layout.size() as i64);
+        ggava_runtime::size_bucket_add(layout.size(), -(layout.size() as i64));
+        ggava_runtime::size_bucket_add(new_size, new_size as i64);
+        if new_size >= (1 << 25) && layout.size() < (1 << 25)
+            && std::env::var("GGAVA_HUGE_DBG").ok().as_deref() == Some("1")
+        {
+            eprintln!("[huge-realloc] {}B -> {}MB:\n{}", layout.size(), new_size >> 20,
+                std::backtrace::Backtrace::force_capture());
+        }
         ALLOC_BYTES.fetch_add(new_size as u64, std::sync::atomic::Ordering::Relaxed);
         ALLOC_BYTES.fetch_sub(layout.size() as u64, std::sync::atomic::Ordering::Relaxed);
         self.0.realloc(ptr, layout, new_size)
     }
     unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
-        self.0.alloc_zeroed(layout)
+        let p = self.0.alloc_zeroed(layout);
+        // Zeroed allocations (vec![0; N]) previously bypassed every
+        // counter — ~1GB of the grind's shape-machinery words were
+        // invisible to RT_ALLOC_BYTES and the size buckets.
+        mirror_alloc(layout.size() as i64);
+        ggava_runtime::size_bucket_add(layout.size(), layout.size() as i64);
+        if ALLOC_TRACE_ON.load(std::sync::atomic::Ordering::Relaxed) {
+            ALLOC_BYTES.fetch_add(layout.size() as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+        p
     }
 }
 

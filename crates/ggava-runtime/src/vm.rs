@@ -306,7 +306,7 @@ impl Vm {
             gc_interval: std::env::var("GGAVA_GC_INTERVAL")
                 .ok()
                 .and_then(|v| v.parse().ok())
-                .unwrap_or(8_000_000),
+                .unwrap_or(4_000_000),
             frame_pool: Vec::with_capacity(64),
             native_ifaces: HashMap::new(),
             regex_patterns: HashMap::new(),
@@ -353,6 +353,7 @@ impl Vm {
                 // bodies (fresh, not the stale GC-time values), out/err.
                 let (mut inst_buf, mut arr_buf, mut ir_sum, mut body_sum, mut caches_sum) =
                     (0u64, 0u64, 0u64, 0u64, 0u64);
+                let mut variant_counts = [0u64; 11];
                 for slot in self.heap.slab.iter().flatten() {
                     match slot {
                         Obj::Instance { fields, .. } => inst_buf += fields.capacity() as u64 * std::mem::size_of::<Value>() as u64,
@@ -372,12 +373,57 @@ impl Vm {
                                 + buckets.capacity() * 4 + ins_order.capacity() * 4) as u64
                         }
                         Obj::HashMapItr { order, .. } | Obj::MapSpliterator { order, .. } => arr_buf += order.capacity() as u64 * 4,
-                        Obj::Lambda { captured, .. } => arr_buf += captured.capacity() as u64 * std::mem::size_of::<Value>() as u64,
+                        Obj::Lambda { captured, impl_slot, ifname, .. } => {
+                            arr_buf += captured.capacity() as u64 * std::mem::size_of::<Value>() as u64
+                                + std::mem::size_of::<crate::class::MSlot>() as u64
+                                + ifname.len() as u64;
+                        }
                         Obj::RecordMethod { comps, .. } => arr_buf += comps.capacity() as u64 * 8,
-                        _ => {}
+                        other => {
+                            // Per-variant census: instances/arrays are summed
+                            // above; everything else counted by kind.
+                            let k = match other {
+                                Obj::Instance { .. } => 0,
+                                Obj::Str(_) | Obj::StrBuilder(_) => 1,
+                                Obj::HashMap { .. } => 2,
+                                Obj::ArrayList { .. } => 3,
+                                Obj::Lambda { .. } => 4,
+                                Obj::RefArray { .. } | Obj::BoolArray(_) | Obj::ByteArray(_)
+                                | Obj::ShortArray(_) | Obj::CharArray(_) | Obj::IntArray(_)
+                                | Obj::LongArray(_) | Obj::FloatArray(_) | Obj::DoubleArray(_) => 5,
+                                Obj::HashMapItr { .. } | Obj::ListItr { .. } | Obj::ListSpliterator { .. }
+                                | Obj::MapSpliterator { .. } => 6,
+                                Obj::Comparator { .. } => 7,
+                                _ => 8,
+                            };
+                            variant_counts[k] += 1;
+                        }
                     }
+                    let k = match slot {
+                        Obj::Instance { .. } => 0,
+                        Obj::Lambda { .. } => 1,
+                        Obj::Str(_) => 2,
+                        Obj::HashMap { .. } => 3,
+                        Obj::ArrayList { .. } => 4,
+                        Obj::Class(_) => 5,
+                        _ => 6,
+                    };
+                    variant_counts[k] += 1;
                 }
+                eprintln!("[sid-var] inst={} lambda={} str={} hashmap={} arraylist={} class={} other={} (detailed by inner arm: {:?})",
+                    variant_counts[0], variant_counts[1], variant_counts[2], variant_counts[3],
+                    variant_counts[4], variant_counts[5], variant_counts[6], variant_counts);
                 for c in self.classes.list.iter() {
+                    // Deep classfile content: the constant pool's boxed
+                    // entries (Rc<str> names, descs, attributes) are the
+                    // metaspace analogue — measure them, not just the shell.
+                    if let crate::class::ClassBody::Java(cf) = &c.body {
+                        body_sum += cf.cp.deep_bytes() as u64
+                            + c.methods.capacity() as u64 * std::mem::size_of::<crate::class::MSlot>() as u64
+                            + (c.vtable.capacity() + c.itable.capacity() + c.method_index.capacity()
+                                + c.inst_idx.capacity() + c.static_idx.capacity() + c.smap.capacity()
+                                + c.ifaces_all.capacity()) as u64 * 48;
+                    }
                     for m in c.quick.iter().flatten() {
                         ir_sum += (m.insns.capacity() * std::mem::size_of::<crate::quick::Insn>()
                             + m.consts.capacity() * 16
@@ -385,11 +431,24 @@ impl Vm {
                             + m.bc_to_insn.capacity() * 4) as u64;
                     }
                 }
-                let _ = (&mut body_sum, &mut caches_sum);
-                eprintln!("[sid] n={} interned={} rss_kb={} out_mb={} inst_buf_mb={} arr_buf_mb={} ir_mb={} outbytes={} errbytes={} slab_cap={} regex_pat={}",
+                eprintln!("[sid] n={} interned={} rss_kb={} out_mb={} inst_buf_mb={} arr_buf_mb={} ir_mb={} cp_mb={} slab_len={} slab_cap={} live={} free={} fpending={} pools_mb={} marks_len={} seqs_cap={} regex_pat={}",
                     n, self.intern.strings.len(), rss, outstanding >> 20,
-                    inst_buf >> 20, arr_buf >> 20, ir_sum >> 20, self.out.len(), self.err.len(),
-                    self.heap.slab.capacity(), self.regex_patterns.len());
+                    inst_buf >> 20, arr_buf >> 20, ir_sum >> 20, body_sum >> 20,
+                    self.heap.slab.len(), self.heap.slab.capacity(), self.heap.live,
+                    self.heap.free.len(), self.heap.free_pending.len(),
+                    self.heap.pooled_bytes() >> 20, self.heap.marks.capacity(),
+                    self.heap.seqs.capacity(), self.regex_patterns.len());
+                let sb = crate::size_buckets_snapshot();
+                let labels: [(usize, &str); 10] = [(6, "<64B"), (8, "<256B"), (10, "<1K"), (12, "<4K"), (14, "<16K"), (16, "<64K"), (18, "<256K"), (20, "<1M"), (24, "<16M"), (31, "huge")];
+                let mut parts = Vec::new();
+                let mut prev = 0;
+                for (idx, name) in labels.iter() {
+                    let mut sum = 0u64;
+                    for b in prev..=*idx { sum += sb[b]; }
+                    if sum > (1 << 20) { parts.push(format!("{}:{}MB", name, sum >> 20)); }
+                    prev = *idx + 1;
+                }
+                eprintln!("[sid-sz] {}", parts.join(" "));
                 eprintln!("[sid-bt] {}", std::backtrace::Backtrace::force_capture());
             }
         }

@@ -286,6 +286,36 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
     vm.heap.last_gc_at = total;
     vm.heap.gc_count += 1;
     vm.heap.gc_freed_total += freed;
+    // Tail truncation: objects never move (Refs are indices), so scattered
+    // dead slots stay as holes — but the grind's garbage is allocation-
+    // ordered, i.e. TAIL-heavy. Slots above the highest surviving object
+    // are pure capacity; drop them and give the pages back (896MB of
+    // slab + 126MB of seqs were being held by capacity alone at the
+    // previous kill point). A stale Ref past the new length reads None —
+    // the same graceful degradation as deferred slot reuse.
+    {
+        let slab = &mut vm.heap.slab;
+        let mut new_len = slab.len();
+        while new_len > 0 && slab[new_len - 1].is_none() {
+            new_len -= 1;
+        }
+        // Keep a small pad so the very next allocations don't re-grow.
+        let pad = (vm.heap.live / 64).max(4096) as usize;
+        let target = (new_len + pad).min(slab.len());
+        if target + 65536 < slab.len() {
+            slab.truncate(target);
+            slab.shrink_to_fit();
+            vm.heap.marks.truncate(target);
+            vm.heap.marks.shrink_to_fit();
+            vm.heap.seqs.truncate(target);
+            vm.heap.seqs.shrink_to_fit();
+            vm.heap.free.retain(|&i| (i as usize) < target);
+            vm.heap.free_pending.retain(|&i| (i as usize) < target);
+            if std::env::var("GGAVA_GC_DBG").ok().as_deref() == Some("1") {
+                eprintln!("[gc-tail] truncated slab to {} slots", target);
+            }
+        }
+    }
     if std::env::var("GGAVA_GC_DBG").ok().as_deref() == Some("1") {
         eprintln!(
             "[gc] n={} total={} slab={} freed={} live={} took_ms={} pooled={} reused={}",
