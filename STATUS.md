@@ -1080,3 +1080,17 @@ NEXT (head-start for round 34):
 3. Also check: does our bootstrap bind VANILLA tags at all
    (infiniburn_* are vanilla tags — should be present in the vanilla
    bootstrap!).
+4. STRONGEST SIGNAL (end of round 33): the boot log contains ZERO
+   registerTags/bindTags/TagLoader activity — the tag-binding phase
+   never actually binds anything. lambda$load$3 runs registerElements
+   then TagLoader.loadTagsForRegistry (static) then registerTags(tags)
+   sequentially — so loadTagsForRegistry likely mis-executed and
+   returned an empty map (its body is a stream
+   map/groupingBy/collect pipeline — the known stream
+   mis-execution family). TARGET FOR ROUND 34: replace
+   net.minecraft.tags.TagLoader.loadTagsForRegistry with a native:
+   list the tag resources via the resource manager (resource_list
+   native idiom), StrictJsonParser.parse each, build the
+   Map<TagLocation, List<EntryWithSource>> directly (TagLoader.parse
+   + weighting helpers are small and can be inlined in Rust using
+   corpus calls for entry construction).
