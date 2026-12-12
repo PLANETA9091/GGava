@@ -24,10 +24,13 @@ progress. Each fix is committed to GitHub, and each run's log is saved.
 
 ## Where we are right now
 
-The server currently boots through several big stages and stops while it is
-building the list of all items and blocks ("registration"), deep inside code
-that uses Java's collections and streams. That is roughly **70% of the way
-through stage 3** of 6 below.
+As of ENGINEERING_LOG session 40, the dedicated server completes its boot
+sequence on GGava and keeps running for at least 60 seconds without crashing.
+What is **not** yet verified: that it opens port 25565 and accepts a client
+connection. The stage table below reflects that.
+
+(The log is the source of truth. Earlier versions of this page described the
+boot as stopped at a language-file bug; that bug was fixed in a later session.)
 
 ## Memory: our own system, not a copy of Java's
 
@@ -72,12 +75,12 @@ that order because each one builds on the one before.
 |---|-------|------------------------------|--------|
 | 1 | Engine basics | Can run simple Java programs (hello world, math, strings, classes) | ✅ Done |
 | 2 | Real libraries | Can run big real-world Java code: collections, files, threads, networking basics | ✅ Done |
-| 3 | Minecraft bootstrap | The server starts loading: registries, data coders, item/block tables | 🔶 **~70% — we are here** |
-| 4 | License check | The server asks for the `eula.txt` file — the engine survives the whole startup sequence | ⬜ Next |
+| 3 | Minecraft bootstrap | The server starts loading: registries, data coders, item/block tables | ✅ Boot completes (session 40) |
+| 4 | License check | The server reads `eula.txt` and continues — the engine survives the whole startup sequence | 🔶 **We are here** — `eula.txt` is accepted and boot passes it; port 25565 not yet verified |
 | 5 | World + tick loop | The server generates a world and runs the game loop | ⬜ Not started |
 | 6 | Playable | Players can connect; features filled in to full parity | ⬜ Not started |
 
-### Walls broken this week (stage 3)
+### Walls broken this week (stage 3) — historical
 
 Each of these was a real crash, now fixed and tested:
 
@@ -125,7 +128,7 @@ million objects (46% was garbage), and for the first time the boot got past
 the phase that used to die at 3 GB — it now reaches the game's language-file
 loading step, about four minutes deeper than ever before.
 
-### The current wall (exact, small, known)
+### A former wall (historical — passed in session 32)
 
 Reading the language file (a UTF-8 JSON) crashes inside the standard UTF-8
 decoder: it reads the byte buffer at position −1. The diagnosis is precise:
