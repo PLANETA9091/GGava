@@ -269,6 +269,11 @@ pub struct Vm {
     /// stack into temporaries before a native runs; without this rooting
     /// a GC at native entry could sweep an old arg object).
     pub dispatch_args: Vec<Value>,
+    /// Refs held only in Rust locals across allocation-performing calls
+    /// (e.g. the partially-built Gson element graph during a JSON parse).
+    /// The mark phase seeds from this; entries are popped when the object
+    /// is stored into its parent or the scope ends.
+    pub rust_roots: Vec<Ref>,
 }
 
 impl Vm {
@@ -329,6 +334,7 @@ impl Vm {
             unbox_cache: HashMap::new(),
             box_classes: HashMap::new(),
             dispatch_args: Vec::with_capacity(16),
+            rust_roots: Vec::with_capacity(32),
         };
         // Pre-intern the always-present names.
         vm.intern.intern("java/lang/Object");
@@ -496,7 +502,15 @@ impl Vm {
     /// Interned Java String (ldc + String.intern).
     pub fn intern_string(&mut self, utf16: Vec<u16>) -> Ref {
         if let Some(&r) = self.str_table.get(&utf16) {
-            return r;
+            // Defensive: the mark phase pins interned strings, so a live
+            // entry is always valid — but if a slot ever dies (a bug or a
+            // future change), re-create instead of handing out a stale ref
+            // (stale interning refs read as empty/garbage strings: the
+            // registry load's "axevanilla" keys).
+            if self.heap.slab.get(r as usize).map(|s| s.is_some()) == Some(true) {
+                return r;
+            }
+            self.str_table.remove(&utf16);
         }
         let r = self.jstring(utf16.clone());
         self.str_table.insert(utf16, r);

@@ -6949,6 +6949,10 @@ pub(crate) fn jna_fail_clinit(vm: &mut Vm, _args: &[Value]) -> Result<Value, Thr
     Err(throw_new(vm, "java/lang/UnsatisfiedLinkError", Some("JNA disabled: GGava stubs log4j without JNA")))
 }
 
+fn sjp_pop_root(vm: &mut Vm, r: Ref) {
+    vm.rust_roots.retain(|x| *x != r);
+}
+
 pub(crate) fn strict_json_parse(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
 
     use ggava_runtime::interp::{alloc_special, call_slot};
@@ -6957,6 +6961,7 @@ pub(crate) fn strict_json_parse(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
     // Read all chars from the Reader.
     let mut text: Vec<u16> = Vec::new();
     let cbuf = vm.alloc(Obj::CharArray(vec![0u16; 4096]));
+    vm.rust_roots.push(cbuf);
     loop {
         let n = interp::call_virtual_general(
             vm,
@@ -6995,6 +7000,7 @@ pub(crate) fn strict_json_parse(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
         let slot = ggava_runtime::helpers::lookup_special(vm, lpn_idx, "<init>", "(Ljava/lang/String;)V")
             .ok_or_else(|| throw_new(vm, "java/lang/BootstrapMethodError", Some("LPN ctor missing")))?;
         let inst = alloc_special(vm, lpn_idx);
+        vm.rust_roots.push(inst);
         call_slot(vm, slot, &[Value::Ref(inst), Value::Ref(st)])?;
         Ok(inst)
     }
@@ -7002,6 +7008,7 @@ pub(crate) fn strict_json_parse(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
         let slot = ggava_runtime::helpers::lookup_special(vm, jp_idx, "<init>", desc)
             .ok_or_else(|| throw_new(vm, "java/lang/BootstrapMethodError", Some("JsonPrimitive ctor missing")))?;
         let inst = alloc_special(vm, jp_idx);
+        vm.rust_roots.push(inst);
         call_slot(vm, slot, &[Value::Ref(inst), Value::Ref(v)])?;
         Ok(inst)
     }
@@ -7126,6 +7133,7 @@ pub(crate) fn strict_json_parse(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
         fn parse_array(&mut self, vm: &mut Vm) -> Result<Ref, Throw> {
             self.i += 1; // '['
             let arr = alloc_special(vm, self.ja_idx);
+            vm.rust_roots.push(arr);
             vm.ensure_init(self.ja_idx)?;
             if let Some(cslot) = ggava_runtime::helpers::lookup_special(vm, self.ja_idx, "<init>", "()V") {
                 call_slot(vm, cslot, &[Value::Ref(arr)])?;
@@ -7142,6 +7150,7 @@ pub(crate) fn strict_json_parse(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
             loop {
                 let v = self.parse_value(vm)?;
                 call_slot(vm, add_slot, &[Value::Ref(arr), Value::Ref(v)])?;
+                sjp_pop_root(vm, v);
                 self.ws();
                 match self.peek() {
                     0x2c => {
@@ -7159,6 +7168,7 @@ pub(crate) fn strict_json_parse(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
         fn parse_object(&mut self, vm: &mut Vm) -> Result<Ref, Throw> {
             self.i += 1; // '{'
             let obj = alloc_special(vm, self.jo_idx);
+            vm.rust_roots.push(obj);
             vm.ensure_init(self.jo_idx)?;
             if let Some(cslot) = ggava_runtime::helpers::lookup_special(vm, self.jo_idx, "<init>", "()V") {
                 call_slot(vm, cslot, &[Value::Ref(obj)])?;
@@ -7186,7 +7196,10 @@ pub(crate) fn strict_json_parse(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
                 }
                 let v = self.parse_value(vm)?;
                 let nref = vm.jstring_utf8(&String::from_utf16_lossy(&name));
+                vm.rust_roots.push(nref);
                 call_slot(vm, add_slot, &[Value::Ref(obj), Value::Ref(nref), Value::Ref(v)])?;
+                sjp_pop_root(vm, nref);
+                sjp_pop_root(vm, v);
                 self.ws();
                 match self.peek() {
                     0x2c => self.i += 1,
@@ -7203,6 +7216,8 @@ pub(crate) fn strict_json_parse(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
     let mut p = P { s: &text, i: 0, jp_idx, ja_idx, jo_idx, jnull_idx, lpn_idx };
     p.ws();
     let v = p.parse_value(vm)?;
+    sjp_pop_root(vm, cbuf);
+    sjp_pop_root(vm, v);
     Ok(Value::Ref(v))
 }
 

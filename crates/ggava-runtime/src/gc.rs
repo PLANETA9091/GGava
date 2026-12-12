@@ -240,6 +240,23 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
     for v in dispatch_snapshot.iter() {
         mark_value(vm, &mut wl, v);
     }
+    // Rust-local refs: objects the interpreter's Java stack cannot see
+    // (a JSON parse's half-built element graph lives only in Rust locals
+    // until the parse returns — without this seed the sweep at the
+    // second GC of a long parse reclaimed live JsonObjects, leaving
+    // empty-string primitives and corrupted registry keys).
+    let rust_roots_snapshot: Vec<u32> = vm.rust_roots.clone();
+    for r in rust_roots_snapshot.iter() {
+        mark(vm, &mut wl, *r);
+    }
+    // Interned strings: str_table hands the SAME ref out for identical
+    // content forever, so the table's values must stay alive — otherwise
+    // a later intern returns a swept slot and every reader of that
+    // "string" sees empty/garbage content.
+    let str_table_snapshot: Vec<u32> = vm.str_table.values().copied().collect();
+    for r in str_table_snapshot.iter() {
+        mark(vm, &mut wl, *r);
+    }
 
     for v in &roots {
         mark_value(vm, &mut wl, v);

@@ -899,3 +899,42 @@ RegistryDataLoader.loadFromResource):
   codec-side corruption.
 - The boot reached n=1.0B / RSS 1.58GB; the sandbox ceiling is not the
   binding constraint anymore — this is now a pure correctness rung.
+
+## Round 30: two heap-correctness fixes landed; registry rung narrowed to the corpus Gson orchestration
+
+Landed (suites 18/18 + 19/19 + 17/17 after every change):
+1. `vm.rust_roots` rooting (like dispatch_args): the mark phase now
+   seeds from Rust-local refs; strict_json_parse roots the scratch
+   buffer, every JsonPrimitive/JsonObject/JsonArray at creation, and
+   pops each when stored into its parent. (Correct in itself — the
+   parse graph was previously unmarked across GC-2.)
+2. Interned strings pinned as GC roots + defensive re-create on dead
+   str_table entries: intern_string handed out the same ref forever
+   without keeping the string alive.
+
+Bisect findings (boot with [sjp]/[jr-q] dumps, two boots):
+- The parse INPUTS of the files around the failure are valid JSON
+  (pottery patterns, block_state_providers — all healthy).
+- The failing files (chat_type, block_transformer) produce NO [sjp]
+  print at all: their parse bypasses strict_json_parse entirely.
+- "minecraft:axevanilla" is NOT a corrupted key: it is the element key
+  plus the pack id concatenated by the loader for the error message
+  ("minecraft:msg_command_incoming" + "vanilla" reads the same way).
+  The only real defect: boolean fields read as "" through JsonOps.
+
+NEXT (single rung left to identify):
+- The failing parse runs through the corpus Gson/JsonReader/TypeAdapter
+  Java orchestration (RegistryDataLoader has zero gson refs — the parse
+  is inside the load lambdas). Candidates, in order:
+  a) register com/google/gson/JsonParser.parse(String/Reader/JsonReader)
+     overloads (the old-API names) on top of strict_json_parse;
+  b) route com/google/gson/Gson.fromJson(Reader, Type) through the Rust
+     parser for the common element/list/map types;
+  c) if the entry is a corpus TypeAdapter.read boolean branch, add a
+     JsonReader.nextBoolean native (mirror the nextQuotedValue pattern).
+- Identify the entry with GGAVA_JR_DBG=1: grep +-100 lines around the
+  first "Not a boolean" for ANY [sjp]/[jr-q] activity — absence again
+  confirms (a)/(b)/(c); then javap -c the lambda classes under
+  net/minecraft/resources/ to see the exact parse call.
+- Both round-30 fixes are heap-correctness hardening regardless of the
+  final rung fix.
