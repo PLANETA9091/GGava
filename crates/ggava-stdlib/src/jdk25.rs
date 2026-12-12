@@ -1670,6 +1670,13 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     ]);
     // Gson JsonParser: same JsonReader mis-execution — route the common
     // tree-model entry points through the Rust parser.
+    add(&mut t, "net/minecraft/core/MappedRegistry", &[
+        ("getOrCreateTagForRegistration", "(Lnet/minecraft/tags/TagKey;)Lnet/minecraft/core/HolderSet$Named;", mr_get_or_create_tag),
+    ]);
+    add(&mut t, "net/minecraft/core/MappedRegistry$1", &[
+        ("getOrThrow", "(Lnet/minecraft/tags/TagKey;)Lnet/minecraft/core/HolderSet$Named;", mr1_get_or_throw_tag),
+        ("get", "(Lnet/minecraft/tags/TagKey;)Ljava/util/Optional;", mr1_get_tag),
+    ]);
     add(&mut t, "net/minecraft/core/registries/ConcurrentHolderGetter", &[
         ("get", "(Lnet/minecraft/tags/TagKey;)Ljava/util/Optional;", chg_get_tag),
         ("get", "(Lnet/minecraft/resources/ResourceKey;)Ljava/util/Optional;", chg_get_element),
@@ -7183,6 +7190,91 @@ pub(crate) fn chg_get_tag(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
 
 pub(crate) fn chg_get_element(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     chg_get_via_cache(vm, args, "elementCache", "(Lnet/minecraft/resources/ResourceKey;)Ljava/util/Optional;")
+}
+
+/// MappedRegistry.getOrCreateTagForRegistration:
+/// frozenTags.computeIfAbsent(key, this::createTag). The corpus
+/// computeIfAbsent+lambda pipeline mis-executes (tag lookups during
+/// element registration came back empty → "Missing tag: ..." in
+/// HolderSetCodec.lookupTag). Direct cache get + createTag equivalent:
+/// new HolderSet$Named(owner=this, key), put, return.
+pub(crate) fn mr_get_or_create_tag(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let key = args[1];
+    let frozen = get_field_value_local(vm, this, "frozenTags", "Ljava/util/Map;");
+    if std::env::var("GGAVA_MR_DBG").ok().as_deref() == Some("1") {
+        eprintln!("[mr] this={} frozen_null={} key={}", this, frozen.is_null(), key);
+    }
+    let cached = interp::call_virtual_general(
+        vm,
+        frozen.as_ref(),
+        "get",
+        "(Ljava/lang/Object;)Ljava/lang/Object;",
+        &[Value::Ref(frozen.as_ref()), key],
+    )?;
+    if !cached.is_null() {
+        return Ok(cached);
+    }
+    let named = mr_create_tag(vm, this, key.as_ref())?;
+    interp::call_virtual_general(
+        vm,
+        frozen.as_ref(),
+        "put",
+        "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+        &[Value::Ref(frozen.as_ref()), key, named],
+    )?;
+    Ok(named)
+}
+
+/// MappedRegistry.createTag: new HolderSet$Named(owner=this, key).
+fn mr_create_tag(vm: &mut Vm, owner: Ref, key: Ref) -> Result<Value, Throw> {
+    let idx = vm.resolve_class("net/minecraft/core/HolderSet$Named").map_err(|_| {
+        throw_new(vm, "java/lang/UnsupportedOperationException", Some("no HolderSet$Named classfile"))
+    })?;
+    vm.ensure_init(idx)?;
+    let inst = interp::alloc_special(vm, idx);
+    let ctor = lookup_special(vm, idx, "<init>", "(Lnet/minecraft/core/HolderOwner;Lnet/minecraft/tags/TagKey;)V")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("HolderSet$Named.<init>")))?;
+    interp::call_slot(
+        vm,
+        ctor,
+        &[Value::Ref(inst), Value::Ref(owner), Value::Ref(key)],
+    )?;
+    Ok(Value::Ref(inst))
+}
+
+/// MappedRegistry$1 (the registration lookup) getOrThrow(TagKey):
+/// outer.getOrCreateTagForRegistration(key) — never empty during
+/// registration; the corpus lambda path mis-executed.
+pub(crate) fn mr1_get_or_throw_tag(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let outer = get_field_value_local(vm, args[0].as_ref(), "this$0", "Lnet/minecraft/core/MappedRegistry;");
+    if std::env::var("GGAVA_MR_DBG").ok().as_deref() == Some("1") {
+        eprintln!("[mr1] this={} outer_null={}", args[0], outer.is_null());
+    }
+    interp::call_virtual_general(
+        vm,
+        outer.as_ref(),
+        "getOrCreateTagForRegistration",
+        "(Lnet/minecraft/tags/TagKey;)Lnet/minecraft/core/HolderSet$Named;",
+        &[Value::Ref(outer.as_ref()), args[1]],
+    )
+}
+
+/// MappedRegistry$1.get(TagKey): Optional.of(getOrThrow(key)).
+pub(crate) fn mr1_get_tag(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let named = mr1_get_or_throw_tag(vm, args)?;
+    let opt_idx = vm.resolve_class("java/util/Optional").map_err(|_| {
+        throw_new(vm, "java/lang/NoClassDefFoundError", Some("Optional"))
+    })?;
+    vm.ensure_init(opt_idx)?;
+    let of = lookup_special(vm, opt_idx, "of", "(Ljava/lang/Object;)Ljava/util/Optional;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("Optional.of")))?;
+    if std::env::var("GGAVA_MR_DBG").ok().as_deref() == Some("1") {
+        eprintln!("[mr1] get result_named_null={}", named.is_null());
+    }
+    // Optional.of is an interpreted static: no [null, ...] receiver
+    // placeholder — call_slot passes args straight into the frame.
+    interp::call_slot(vm, of, &[named])
 }
 
 macro_rules! gson_from_json_tt {

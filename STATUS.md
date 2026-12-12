@@ -1037,3 +1037,46 @@ Fix 3 (built, NOT yet booted) — ConcurrentHolderGetter.get:
 Remaining error registries at last boot: dimension_type (Missing tag
 infiniburn_overworld), enchantment (Missing tag enchantable/*), root,
 sulfur_cube_archetype — all expected to clear with Fix 3.
+
+## Round 33: tag-lookup natives + the Missing-tag root narrows to bootstrap-lookup tag binding
+
+Natives added (all difftest-green, 18/18):
+- chg_get_tag/chg_get_element: ConcurrentHolderGetter.get via direct
+  tagCache/elementCache get/put (replicates computeIfAbsent(k ->
+  original.get(k)); the corpus lambda pipeline mis-executed).
+- mr_get_or_create_tag: MappedRegistry.getOrCreateTagForRegistration —
+  frozenTags.get, miss → new HolderSet$Named(owner=this, key), put,
+  return (replaces the corpus computeIfAbsent+method-handle lambda).
+- mr1_get_or_throw_tag/mr1_get_tag: MappedRegistry$1 (registration
+  lookup) getOrThrow/get — the never-empty registration getter.
+- LESSON: interp::call_slot for an INTERPRETED static takes NO
+  [null, ...] receiver placeholder (that convention is for native
+  statics only). Optional.of(null-placeholder) caused a boot-wide NPE
+  regression — caught by micro-test, fixed.
+- Micro-test TgTest (repo scripts dir not saved — re-create from this
+  note): MappedRegistry(key, Lifecycle.stable()) →
+  createRegistrationLookup().get(TagKey) →
+  Optional[NamedSet(TagKey[...])[null]] ✓ correct.
+
+Boot result: probes show 834 [mr]/[mr1] calls, ZERO null results —
+yet dimension_type/enchantment/etc. STILL fail "Missing tag". Timeline
+analysis: ALL probe calls succeed BEFORE the error log (errors are
+recorded earlier by the parallel tasks). The failing lookup resolves
+the getter through the createContext map — for registries NOT in the
+loaded-task list (minecraft:block), the entry is the BOOTSTRAP
+HolderLookup$RegistryLookup (lambda$createContext$0 runs first, task
+CHGs overwrite second) — the frozen bootstrap block registry's tags
+are not yet bound when the parallel worldgen parse runs → Missing tag.
+Real MC binds datapack tags into the bootstrap lookups BEFORE the
+worldgen registry parse (ordered phases); our boot runs the phases
+concurrently.
+
+NEXT (head-start for round 34):
+1. Confirm via a probe on HolderLookup$RegistryLookup.get(TagKey) —
+   which implementation serves minecraft:block during the parse.
+2. Candidate fixes: (a) make the frozen-registry get(TagKey) create a
+   Named holder on demand (mirroring MappedRegistry$1 semantics), or
+   (b) order the phases — bind tags before the worldgen parse.
+3. Also check: does our bootstrap bind VANILLA tags at all
+   (infiniburn_* are vanilla tags — should be present in the vanilla
+   bootstrap!).
