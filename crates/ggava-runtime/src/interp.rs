@@ -363,11 +363,30 @@ pub fn push_java_frame(vm: &mut Vm, slot: MSlot, args: &[Value]) -> Result<(), T
         }
     };
     let cls = vm.classes.get(slot.class_idx);
-    let quick = cls.quick
-        .get(slot.method_idx as usize)
-        .cloned()
-        .flatten()
-        .expect("Java method without quickened IR");
+    let quick = match cls.quick.get(slot.method_idx as usize).cloned().flatten() {
+        Some(q) => q,
+        None => {
+            // Lazy quicken (GGAVA_NO_QUICK bisect mode): decode from the
+            // retained classfile on first call and cache the IR.
+            let cf = match &cls.body {
+                crate::class::ClassBody::Java(f) => f.clone(),
+                _ => panic!("Java method without quickened IR and no classfile"),
+            };
+            drop(cls);
+            let code = cf.methods[slot.method_idx as usize]
+                .code
+                .clone()
+                .expect("lazy quicken: method has no Code");
+            let q = match crate::quick::decode(slot, &code, &cf) {
+                crate::quick::DecodeOutcome::Ok(q) => q,
+                crate::quick::DecodeOutcome::Err(e) => panic!("lazy quicken decode: {}", e),
+            };
+            vm.classes
+                .get_mut(slot.class_idx)
+                .quick[slot.method_idx as usize] = Some(q.clone());
+            q
+        }
+    };
     // Cached arg widths: no descriptor string, no parse, no per-call alloc.
     let total = quick.total_args;
     let hint = quick.locals_hint.max(total);
@@ -4048,6 +4067,72 @@ fn exec_insn(vm: &mut Vm, q: &QuickMethod, insn: Insn, pc: &mut usize) -> Result
                                         fn2,
                                         offset
                                     );
+                                }
+                            }
+                        }
+                    }
+                    // Watchpoint: catches the writer that stores an EMPTY
+                    // string ref into any field (the registry load's rot:
+                    // JsonPrimitive.value ends up = an early empty Str).
+                    if std::env::var("GGAVA_PF_EMPTY").ok().as_deref() == Some("1") {
+                        if let Value::Ref(r2) = v {
+                            if r2 != NULL {
+                                let is_empty_str = matches!(
+                                    vm.heap.get(r2),
+                                    Some(Obj::Str(u)) if u.is_empty()
+                                );
+                                let recv_is_gson = match vm.heap.get(o) {
+                                    Some(Obj::Instance { class, .. }) => {
+                                        vm.classes.get(*class).name.as_ref().contains("gson")
+                                    }
+                                    _ => false,
+                                };
+                                if is_empty_str && recv_is_gson {
+                                    let cnt = vm.pf_empty_count;
+                                    if cnt < 60 {
+                                        let recv_cls = match vm.heap.get(o) {
+                                            Some(Obj::Instance { class, .. }) => {
+                                                vm.classes.get(*class).name.to_string()
+                                            }
+                                            _ => "<non-inst>".to_string(),
+                                        };
+                                        let f3 = vm.frames.last().unwrap();
+                                        let stack_names: Vec<String> = vm
+                                            .frames
+                                            .iter()
+                                            .rev()
+                                            .take(9)
+                                            .map(|fr| {
+                                                format!(
+                                                    "{}::{}",
+                                                    vm.classes.get(fr.slot.class_idx).name,
+                                                    vm.name_int(fr.slot.name_id)
+                                                )
+                                            })
+                                            .collect();
+                                        eprintln!(
+                                            "[pf-empty] n={} writer={}::{}{} recv={}#{} off={} valref={} recvcls_at_off={} stack={:?}",
+                                            cnt,
+                                            vm.classes.get(f3.slot.class_idx).name,
+                                            vm.name_int(f3.slot.name_id),
+                                            vm.name_int(f3.slot.desc_id),
+                                            recv_cls,
+                                            o,
+                                            offset,
+                                            r2,
+                                            vm.heap.get(o).map(|x| match x {
+                                                Obj::Instance { class, .. } => {
+                                                    let lay = vm.classes.get(*class).inst_layout.clone();
+                                                    lay.get(offset as usize)
+                                                        .map(|&(nid, _, _)| vm.name_int(nid).to_string())
+                                                        .unwrap_or_else(|| "?".to_string())
+                                                }
+                                                _ => "?".into(),
+                                            }).unwrap_or_else(|| "?".into()),
+                                            stack_names
+                                        );
+                                    }
+                                    vm.pf_empty_count += 1;
                                 }
                             }
                         }

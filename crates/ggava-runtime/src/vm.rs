@@ -269,6 +269,8 @@ pub struct Vm {
     /// stack into temporaries before a native runs; without this rooting
     /// a GC at native entry could sweep an old arg object).
     pub dispatch_args: Vec<Value>,
+    /// Watchpoint counter: putfield stores of empty strings.
+    pub pf_empty_count: u32,
     /// Refs held only in Rust locals across allocation-performing calls
     /// (e.g. the partially-built Gson element graph during a JSON parse).
     /// The mark phase seeds from this; entries are popped when the object
@@ -335,6 +337,7 @@ impl Vm {
             box_classes: HashMap::new(),
             dispatch_args: Vec::with_capacity(16),
             rust_roots: Vec::with_capacity(32),
+            pf_empty_count: 0,
         };
         // Pre-intern the always-present names.
         vm.intern.intern("java/lang/Object");
@@ -788,14 +791,21 @@ impl Vm {
                 desc_id: self.intern.intern(&m.desc),
                 kind,
             };
-            let q = match &m.code {
-                Some(code) => match crate::quick::decode(slot, code, &cf_ref) {
-                    crate::quick::DecodeOutcome::Ok(q) => Some(q),
-                    crate::quick::DecodeOutcome::Err(e) => {
-                        return Err(VmError::ClassFormat(format!("{}: {}", name, e)))
-                    }
-                },
-                None => None,
+            let q = if std::env::var("GGAVA_NO_QUICK").is_ok() {
+                // Kill switch: run everything interpreted. Used to bisect
+                // the registry-load corruption (quick-compiled codec
+                // pipeline code clobbers neighboring heap objects).
+                None
+            } else {
+                match &m.code {
+                    Some(code) => match crate::quick::decode(slot, code, &cf_ref) {
+                        crate::quick::DecodeOutcome::Ok(q) => Some(q),
+                        crate::quick::DecodeOutcome::Err(e) => {
+                            return Err(VmError::ClassFormat(format!("{}: {}", name, e)))
+                        }
+                    },
+                    None => None,
+                }
             };
             cls.quick.push(q);
             cls.methods.push(slot);

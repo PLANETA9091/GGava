@@ -1670,6 +1670,15 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     ]);
     // Gson JsonParser: same JsonReader mis-execution — route the common
     // tree-model entry points through the Rust parser.
+    add(&mut t, "com/google/gson/Gson", &[
+        ("fromJson", "(Lcom/google/gson/stream/JsonReader;Ljava/lang/reflect/Type;)Ljava/lang/Object;", gson_from_json_jsonreader_t),
+        ("fromJson", "(Ljava/io/Reader;Ljava/lang/reflect/Type;)Ljava/lang/Object;", gson_from_json_reader_t),
+        ("fromJson", "(Ljava/lang/String;Ljava/lang/reflect/Type;)Ljava/lang/Object;", gson_from_json_string_t),
+        ("fromJson", "(Lcom/google/gson/JsonElement;Ljava/lang/reflect/Type;)Ljava/lang/Object;", gson_from_json_element_t),
+    ]);
+    add(&mut t, "com/google/gson/JsonPrimitive", &[
+        ("getAsString", "()Ljava/lang/String;", gson_jprim_get_as_string),
+    ]);
     add(&mut t, "com/google/gson/JsonParser", &[
         ("parseReader", "(Ljava/io/Reader;)Lcom/google/gson/JsonElement;", gson_parse_reader),
         ("parseReader", "(Lcom/google/gson/stream/JsonReader;)Lcom/google/gson/JsonElement;", gson_parse_jsonreader),
@@ -6953,6 +6962,197 @@ pub(crate) fn jna_fail_clinit(vm: &mut Vm, _args: &[Value]) -> Result<Value, Thr
     Err(throw_new(vm, "java/lang/UnsatisfiedLinkError", Some("JNA disabled: GGava stubs log4j without JNA")))
 }
 
+/// JsonPrimitive.getAsString diagnostic native: reads the value field
+/// directly and formats it. Prints every EMPTY result (the registry load's
+/// "Not a boolean: \"\"" rot) with the value's shape for the bisect.
+pub(crate) fn gson_jprim_get_as_string(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let value_v: Value = {
+        let (name_id, desc_id) = (vm.sid("value"), vm.sid("Ljava/lang/Object;"));
+        let (cls, fld) = match vm.heap.get(this) {
+            Some(Obj::Instance { class, fields }) => (*class, fields.clone()),
+            _ => return Err(throw_npe(vm, None)),
+        };
+        let idx = match vm.classes.get(cls).inst_idx.get(&(name_id, desc_id)) {
+            Some(&i) => i as usize,
+            None => return Err(throw_new(vm, "java/lang/IllegalStateException", Some("JsonPrimitive.value field missing"))),
+        };
+        fld[idx]
+    };
+    let is_named = |r: Ref, name: &str| -> bool {
+        match vm.heap.get(r) {
+            Some(Obj::Instance { class, .. }) => vm.classes.get(*class).name.as_ref() == name,
+            _ => false,
+        }
+    };
+    let res: Result<Value, Throw> = match value_v {
+        Value::Ref(r) if vm.heap.get(r).map(|o| matches!(o, Obj::Str(_))) == Some(true) => {
+            Ok(Value::Ref(r))
+        }
+        Value::Ref(r) if is_named(r, "com/google/gson/internal/LazilyParsedNumber") => {
+            let (nid, did) = (vm.sid("value"), vm.sid("Ljava/lang/String;"));
+            let v = match vm.heap.get(r) {
+                Some(Obj::Instance { class, fields }) => {
+                    match vm.classes.get(*class).inst_idx.get(&(nid, did)) {
+                        Some(&i) => fields[i as usize],
+                        None => return Err(throw_new(vm, "java/lang/IllegalStateException", Some("LPN.value missing"))),
+                    }
+                }
+                _ => Value::null(),
+            };
+            match v {
+                Value::Ref(s) => Ok(Value::Ref(s)),
+                _ => Err(throw_new(vm, "java/lang/IllegalStateException", Some("LPN.value not a String"))),
+            }
+        }
+        Value::Ref(r) if is_named(r, "java/lang/Boolean") => {
+            let (nid, did) = (vm.sid("value"), vm.sid("Z"));
+            let v = match vm.heap.get(r) {
+                Some(Obj::Instance { class, fields }) => {
+                    match vm.classes.get(*class).inst_idx.get(&(nid, did)) {
+                        Some(&i) => fields[i as usize],
+                        None => return Err(throw_new(vm, "java/lang/IllegalStateException", Some("Boolean.value missing"))),
+                    }
+                }
+                _ => Value::Int(0),
+            };
+            let b = match v {
+                Value::Int(i) => i != 0,
+                _ => false,
+            };
+            Ok(Value::Ref(vm.intern_string(if b { vec![0x74] } else { vec![0x66] })))
+        }
+        Value::Int(i) if i == 0 || i == 1 => {
+            Ok(Value::Ref(vm.intern_string(if i == 1 { vec![0x74] } else { vec![0x66] })))
+        }
+        v => {
+            // Generic: value.toString() (numbers etc.).
+            let r = match v {
+                Value::Ref(r) => r,
+                _ => return Err(throw_new(vm, "java/lang/IllegalStateException", Some("JsonPrimitive.value raw prim"))),
+            };
+            interp::call_virtual_general(vm, r, "toString", "()Ljava/lang/String;", &[])
+        }
+    };
+    if let Ok(Value::Ref(sr)) = &res {
+        if vm.heap.get(*sr).map(|o| matches!(o, Obj::Str(u) if u.is_empty())) == Some(true) {
+            let vcls = match value_v {
+                Value::Ref(r) => match vm.heap.get(r) {
+                    Some(Obj::Instance { class, .. }) => vm.classes.get(*class).name.to_string(),
+                    Some(Obj::Str(_)) => "<str>".to_string(),
+                    _ => "<other>".to_string(),
+                },
+                Value::Int(i) => format!("<int {}>", i),
+                _ => "<prim>".to_string(),
+            };
+            let vref = match value_v { Value::Ref(r) => r.to_string(), _ => "-".to_string() };
+            eprintln!("[prim-str] this={} value_ref={} EMPTY value from cls={}", this, vref, vcls);
+        }
+    }
+    res
+}
+
+/// Type == JsonElement.class check: the Type arg is a corpus Class mirror.
+fn gson_type_is_json_element(vm: &mut Vm, typ: Ref) -> bool {
+    match vm.heap.get(typ) {
+        Some(Obj::Class(c)) => vm.classes.get(*c).name.as_ref() == "com/google/gson/JsonElement",
+        _ => false,
+    }
+}
+
+/// Corpus-body fallback for unhandled Gson.fromJson shapes.
+fn gson_from_json_fallback(vm: &mut Vm, args: &[Value], desc: &str) -> Result<Value, Throw> {
+    let g_idx = rcls(vm, "com/google/gson/Gson")?;
+    let key = (vm.sid("fromJson"), vm.sid(desc));
+    let mi = vm
+        .classes
+        .get(g_idx)
+        .method_index
+        .get(&key)
+        .copied()
+        .ok_or_else(|| throw_new(vm, "java/lang/BootstrapMethodError", Some("Gson.fromJson missing")))?;
+    let mut slot = vm.classes.get(g_idx).methods[mi as usize];
+    if matches!(slot.kind, ggava_runtime::class::MethodKind::Native(_)) {
+        // The merge replaced the kind on the same slot; the corpus default
+        // body is still reachable by flipping the kind back.
+        slot.kind = ggava_runtime::class::MethodKind::Java;
+    }
+    interp::call_slot(vm, slot, args)
+}
+
+/// Type-shape dump for the fromJson bisect.
+fn gson_type_dbg(vm: &mut Vm, typ: Ref) -> String {
+    match vm.heap.get(typ).cloned() {
+        Some(Obj::Class(c)) => format!("Class({})", vm.classes.get(c).name),
+        Some(Obj::Instance { class, fields }) => {
+            let cn = vm.classes.get(class).name.to_string();
+            if cn == "com/google/gson/reflect/TypeToken" {
+                let (nid, did) = (vm.sid("runtimeType"), vm.sid("Ljava/lang/reflect/Type;"));
+                let inner = match vm.classes.get(class).inst_idx.get(&(nid, did)) {
+                    Some(&i) => match fields.get(i as usize).copied() {
+                        Some(Value::Ref(r)) => gson_type_dbg(vm, r),
+                        _ => "<prim>".into(),
+                    },
+                    None => "<no-runtimeType>".into(),
+                };
+                format!("TypeToken({})", inner)
+            } else {
+                format!("Inst({})", cn)
+            }
+        }
+        _ => "<other>".into(),
+    }
+}
+
+/// Gson.fromJson(Reader, Type): for JsonElement.class route through the
+/// strict parser. The corpus JsonReader orchestration mis-executes (string
+/// content eaten: Language::loadFromJson and the registry codecs read ""
+/// strings — the watchpoint showed JsonElementTypeAdapter::readTerminal
+/// building JsonPrimitive("") from in.nextString()).
+pub(crate) fn gson_from_json_reader_t(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let typ = args[2].as_ref();
+    if std::env::var("GGAVA_FJ_DBG").ok().as_deref() == Some("1") {
+        eprintln!("[fj] fromJson(Reader,Type) typ={}", gson_type_dbg(vm, typ));
+    }
+    if gson_type_is_json_element(vm, typ) {
+        return strict_json_parse(vm, &[Value::null(), Value::Ref(args[1].as_ref())]);
+    }
+    gson_from_json_fallback(vm, args, "(Ljava/io/Reader;Ljava/lang/reflect/Type;)Ljava/lang/Object;")
+}
+
+/// Gson.fromJson(JsonReader, Type): for JsonElement.class with a FRESH
+/// reader, re-parse its underlying Reader with the strict parser.
+pub(crate) fn gson_from_json_jsonreader_t(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let typ = args[2].as_ref();
+    if std::env::var("GGAVA_FJ_DBG").ok().as_deref() == Some("1") {
+        eprintln!("[fj] fromJson(JsonReader,Type) typ={}", gson_type_dbg(vm, typ));
+    }
+    if gson_type_is_json_element(vm, typ) {
+        let jr = args[1].as_ref();
+        let in_r = get_field_value_local(vm, jr, "in", "Ljava/io/Reader;").as_ref();
+        return strict_json_parse(vm, &[Value::null(), Value::Ref(in_r)]);
+    }
+    gson_from_json_fallback(vm, args, "(Lcom/google/gson/stream/JsonReader;Ljava/lang/reflect/Type;)Ljava/lang/Object;")
+}
+
+/// Gson.fromJson(String, Type): same routing.
+pub(crate) fn gson_from_json_string_t(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let typ = args[2].as_ref();
+    if gson_type_is_json_element(vm, typ) {
+        return gson_parse_string(vm, &[Value::null(), Value::Ref(args[1].as_ref())]);
+    }
+    gson_from_json_fallback(vm, args, "(Ljava/lang/String;Ljava/lang/reflect/Type;)Ljava/lang/Object;")
+}
+
+/// Gson.fromJson(JsonElement, Type): identity for JsonElement.class.
+pub(crate) fn gson_from_json_element_t(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let typ = args[2].as_ref();
+    if gson_type_is_json_element(vm, typ) {
+        return Ok(args[1]);
+    }
+    gson_from_json_fallback(vm, args, "(Lcom/google/gson/JsonElement;Ljava/lang/reflect/Type;)Ljava/lang/Object;")
+}
+
 fn sjp_pop_root(vm: &mut Vm, r: Ref) {
     vm.rust_roots.retain(|x| *x != r);
 }
@@ -6985,7 +7185,8 @@ pub(crate) fn strict_json_parse(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
     if std::env::var("GGAVA_JR_DBG").ok().as_deref() == Some("1") {
         let s: String = text.iter().map(|c| char::from_u32(*c as u32).unwrap_or('?')).collect();
         let head: String = s.chars().take(120).map(|c| match c { '\n' => "\\n".into(), '\r' => "\\r".into(), '\t' => "\\t".into(), _ => c.to_string() }).collect();
-        eprintln!("[sjp] len={} head={}", text.len(), head);
+        let crc: u64 = text.iter().map(|&c| c as u64).sum();
+        eprintln!("[sjp] len={} crc={} head={}", text.len(), crc, head);
     }
     let mut gson = |name: &str| -> Result<u32, Throw> {
         let idx = rcls(vm, &format!("com/google/gson/{}", name))?;
@@ -7013,7 +7214,29 @@ pub(crate) fn strict_json_parse(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
             .ok_or_else(|| throw_new(vm, "java/lang/BootstrapMethodError", Some("JsonPrimitive ctor missing")))?;
         let inst = alloc_special(vm, jp_idx);
         vm.rust_roots.push(inst);
-        call_slot(vm, slot, &[Value::Ref(inst), Value::Ref(v)])?;
+        // The corpus ctor is a single checkNotNull + putfield value. Run it
+        // interpreted EXCEPT for the (String) ctor, whose frame was seen
+        // delivering a stale interned-"" ref (208) instead of the parse's
+        // own string (watchpoint: JsonPrimitive::<init>(String) stored
+        // value=208 while prim_new passed a live "true"/"false" str). Write
+        // the field directly for that shape; the other ctor shapes keep the
+        // corpus body.
+        if desc == "(Ljava/lang/String;)V" {
+            let (nid, did) = (vm.sid("value"), vm.sid("Ljava/lang/Object;"));
+            let off = vm
+                .classes
+                .get(jp_idx)
+                .inst_idx
+                .get(&(nid, did))
+                .copied()
+                .ok_or_else(|| throw_new(vm, "java/lang/BootstrapMethodError", Some("JsonPrimitive.value missing")))?;
+            match vm.heap.get_mut(inst) {
+                Some(Obj::Instance { fields, .. }) => fields[off as usize] = Value::Ref(v),
+                _ => return Err(throw_new(vm, "java/lang/BootstrapMethodError", Some("JsonPrimitive inst shape"))),
+            }
+        } else {
+            call_slot(vm, slot, &[Value::Ref(inst), Value::Ref(v)])?;
+        }
         Ok(inst)
     }
 
@@ -7104,6 +7327,9 @@ pub(crate) fn strict_json_parse(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
                     let b = self.peek() == 0x74;
                     self.expect_lit(if b { "true" } else { "false" }, vm)?;
                     let st = vm.jstring_utf8(if b { "true" } else { "false" });
+                    if std::env::var("GGAVA_PRIM_DBG").ok().as_deref() == Some("1") {
+                        eprintln!("[prim-new] str_ref={} content={}", st, if b { "true" } else { "false" });
+                    }
                     prim_new(vm, self.jp_idx, st, "(Ljava/lang/String;)V")
                 }
                 0x6e => {

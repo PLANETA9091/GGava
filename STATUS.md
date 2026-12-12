@@ -949,3 +949,53 @@ points. Next: javap -c the net/minecraft/resources lambda classes to
 find the exact parse call (likely corpus Gson.fromJson(Reader, Type)
 or a GsonHelper helper), then route it. rust_roots + intern pinning
 stay in as heap-correctness hardening.
+
+## Round 31: ROOT CAUSE FOUND — the corpus Gson.fromJson/JsonReader orchestration
+
+Debug ladder (all on the mc branch, suites green after every change):
+1. javap chain: PendingRegistration.loadFromResource →
+   StrictJsonParser.parse(Reader) — registered, parses VALID input
+   (crc-verified: both the String and Reader paths assemble axe.json
+   byte-perfect, 60159 units, crc 3826181).
+2. Parse+read of the real file passes byte-exact under GC pressure
+   (3 iterations, 837 primitives, zero empties) — GC exonerated.
+3. GGAVA_NO_QUICK=1 boot (new lazy-quicken fallback in push_java_frame):
+   same registry errors — the quick compiler exonerated.
+4. CodecRepro (Bootstrap.bootStrap + DIRECT_CODEC on axe.json): needs
+   SharedConstants.tryDetectVersion first; blocked by an unrelated
+   clinit edge in isolation.
+5. getAsString diagnostic native: the rot'd primitives' value field is
+   a LIVE Str with EMPTY units — a field OVERWRITE, not a GC sweep.
+6. pf-empty watchpoint (putfield stores of empty strings, gson
+   receivers): caught the writer —
+   JsonPrimitive::<init>(String) stores value=208 (the interned ""
+   from VM startup) with caller stack:
+   Language::loadFromJson → Gson::fromJson ×3 → TypeAdapters$33$1::read
+   → JsonElementTypeAdapter::read → readTerminal → in.nextString() = "".
+   THE CORPUS Gson/JsonReader orchestration mis-executes (the original
+   "string content eaten at buffer refills" bug) and the element the
+   codec sees is built from those "" strings. The earlier bisect was
+   misleading: the [sjp] print proved a VALID parse ran, but the codec
+   consumed a SECOND, corpus-built element.
+
+Fixes landed this round:
+- prim_new: direct field write for the (String) ctor (bypasses the
+  ctor frame; insufficient alone — the empty primitives come from the
+  corpus TypeAdapter path, not the Rust parse).
+- Gson.fromJson routing: fromJson(Reader|String|JsonElement, Type)
+  route through strict_json_parse when the Type is JsonElement.class,
+  corpus-body fallback otherwise; fromJson(JsonReader, Type) added
+  (fresh-reader re-parse); gson_type_dbg Type dump under GGAVA_FJ_DBG=1.
+- j25 difftest 18/18 after every change.
+
+NEXT (single rung left):
+- Boot with GGAVA_FJ_DBG=1 to see the Type shape the failing calls pass
+  (Class(JsonElement) vs TypeToken(...) vs something else) — the corpus
+  chain still ran in the last boot, so the routing missed its shape.
+- Extend gson_type_is_json_element to TypeToken-wrapped JsonElement if
+  that is what the calls pass.
+- The codec path likely reaches Gson.fromJson with a TypeToken — the
+  registry codecs' nested reads (block_state_provider etc.) go through
+  the same TypeAdapters$33.
+- After the routing catches, the "" primitives disappear and the boot
+  advances past registry load; then verify suites + boot to port-open.
