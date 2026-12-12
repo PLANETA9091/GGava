@@ -1670,6 +1670,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     ]);
     // Gson JsonParser: same JsonReader mis-execution — route the common
     // tree-model entry points through the Rust parser.
+    add(&mut t, "net/minecraft/tags/TagLoader", &[
+        ("loadTagsForRegistry", "(Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/tags/TagLoader$ElementLookup;)Ljava/util/Map;", tag_loader_load_3),
+    ]);
     add(&mut t, "net/minecraft/core/MappedRegistry", &[
         ("getOrCreateTagForRegistration", "(Lnet/minecraft/tags/TagKey;)Lnet/minecraft/core/HolderSet$Named;", mr_get_or_create_tag),
     ]);
@@ -7190,6 +7193,55 @@ pub(crate) fn chg_get_tag(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
 
 pub(crate) fn chg_get_element(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     chg_get_via_cache(vm, args, "elementCache", "(Lnet/minecraft/resources/ResourceKey;)Ljava/util/Optional;")
+}
+
+fn dbg_map_size(vm: &mut Vm, m: Ref, label: &str) {
+    if std::env::var("GGAVA_MR_DBG").ok().as_deref() == Some("1") {
+        let n = interp::call_virtual_general(vm, m, "size", "()I", &[Value::Ref(m)])
+            .map(|v| v.as_int())
+            .unwrap_or(-1);
+        eprintln!("[tags] {} size={}", label, n);
+    }
+}
+
+/// TagLoader.loadTagsForRegistry(rm, registryKey, elementLookup):
+/// new TagLoader(el, Registries.tagsDirPath(key)); raw = load(rm);
+/// built = build(raw); return wrapTags(key, built). Stage probes
+/// under GGAVA_MR_DBG=1 reveal which corpus stage mis-executes.
+pub(crate) fn tag_loader_load_3(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let rm = args[0];
+    let key = args[1];
+    let el = args[2];
+    let dbg = std::env::var("GGAVA_MR_DBG").ok().as_deref() == Some("1");
+
+    let reg_idx = vm.resolve_class("net/minecraft/core/registries/Registries").map_err(|_| {
+        throw_new(vm, "java/lang/NoClassDefFoundError", Some("Registries"))
+    })?;
+    vm.ensure_init(reg_idx)?;
+    let dir_slot = lookup_special(vm, reg_idx, "tagsDirPath", "(Lnet/minecraft/resources/ResourceKey;)Ljava/lang/String;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("tagsDirPath")))?;
+    let dir = interp::call_slot(vm, dir_slot, &[key])?;
+
+    let idx = vm.resolve_class("net/minecraft/tags/TagLoader").map_err(|_| {
+        throw_new(vm, "java/lang/NoClassDefFoundError", Some("TagLoader"))
+    })?;
+    vm.ensure_init(idx)?;
+    let loader = interp::alloc_special(vm, idx);
+    let ctor = lookup_special(vm, idx, "<init>", "(Lnet/minecraft/tags/TagLoader$ElementLookup;Ljava/lang/String;)V")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("TagLoader.<init>")))?;
+    interp::call_slot(vm, ctor, &[Value::Ref(loader), el, dir])?;
+
+    let raw = interp::call_virtual_general(vm, loader, "load", "(Lnet/minecraft/server/packs/resources/ResourceManager;)Ljava/util/Map;", &[Value::Ref(loader), rm])?;
+    if dbg { dbg_map_size(vm, raw.as_ref(), "raw(load)"); }
+
+    let built = interp::call_virtual_general(vm, loader, "build", "(Ljava/util/Map;)Ljava/util/Map;", &[Value::Ref(loader), raw])?;
+    if dbg { dbg_map_size(vm, built.as_ref(), "built(build)"); }
+
+    let wrap_slot = lookup_special(vm, idx, "wrapTags", "(Lnet/minecraft/resources/ResourceKey;Ljava/util/Map;)Ljava/util/Map;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("wrapTags")))?;
+    let wrapped = interp::call_slot(vm, wrap_slot, &[key, built])?;
+    if dbg { dbg_map_size(vm, wrapped.as_ref(), "wrapped(wrapTags)"); }
+    Ok(wrapped)
 }
 
 /// MappedRegistry.getOrCreateTagForRegistration:
