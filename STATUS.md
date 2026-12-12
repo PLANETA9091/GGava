@@ -846,10 +846,13 @@ calls, GGAVA_GC_INTERVAL=2M):
   produces a monster BitSet). This is the next rung.
 
 NEXT SESSION (the rung to port-open):
-1. GGAVA_HUGE_DBG=1 now prints backtraces for >=32MB allocs AND the
-   first crossing reallocs; extend the hook to alloc_zeroed crossings
-   and re-run: the burst's exact site prints in the window before the
-   kill.
+1. MEASURED: no >=32MB zeroed allocs exist ([huge-zeroed] printed 0) —
+   the monster is a realloc-CONTINUATION: a Vec that crossed 32MB early
+   (the 3 crossings printed = slab/seqs/marks) then grew to hundreds of
+   MB without further prints. Next instrumentation: print every realloc
+   with new_size >= 64MB (not just crossings) and dump [sid-sz] in the
+   burst window (n=1.5-1.6B sid calls) — the growing Vec's owner is the
+   burst site.
 2. Either nativize/bound that site (the join's words Vec) or free the
    burst's intermediates faster (GC at the join's chunk boundaries).
 3. HotSpot runs the same join in ~250MB of heap — the zeroed words are

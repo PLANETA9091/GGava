@@ -69,6 +69,12 @@ unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
         // invisible to RT_ALLOC_BYTES and the size buckets.
         mirror_alloc(layout.size() as i64);
         ggava_runtime::size_bucket_add(layout.size(), layout.size() as i64);
+        if layout.size() >= (1 << 25)
+            && std::env::var("GGAVA_HUGE_DBG").ok().as_deref() == Some("1")
+        {
+            eprintln!("[huge-zeroed] {}MB:\n{}", layout.size() >> 20,
+                std::backtrace::Backtrace::force_capture());
+        }
         if ALLOC_TRACE_ON.load(std::sync::atomic::Ordering::Relaxed) {
             ALLOC_BYTES.fetch_add(layout.size() as u64, std::sync::atomic::Ordering::Relaxed);
         }
