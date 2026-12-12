@@ -938,3 +938,14 @@ NEXT (single rung left to identify):
   net/minecraft/resources/ to see the exact parse call.
 - Both round-30 fixes are heap-correctness hardening regardless of the
   final rung fix.
+
+## Round 30 addendum: overload registration negative result
+
+Registered JsonParser.parse(String/Reader/JsonReader) and
+StrictJsonParser.parse(String) on top of the Rust parser (suites
+18/18 + 19/19). Boot still fails identically — the failing registry
+parse enters through NONE of the JsonParser/StrictJsonParser entry
+points. Next: javap -c the net/minecraft/resources lambda classes to
+find the exact parse call (likely corpus Gson.fromJson(Reader, Type)
+or a GsonHelper helper), then route it. rust_roots + intern pinning
+stay in as heap-correctness hardening.

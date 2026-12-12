@@ -1666,6 +1666,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     ]);
     add(&mut t, "net/minecraft/util/StrictJsonParser", &[
         ("parse", "(Ljava/io/Reader;)Lcom/google/gson/JsonElement;", strict_json_parse),
+        ("parse", "(Ljava/lang/String;)Lcom/google/gson/JsonElement;", gson_parse_string),
     ]);
     // Gson JsonParser: same JsonReader mis-execution — route the common
     // tree-model entry points through the Rust parser.
@@ -1673,6 +1674,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("parseReader", "(Ljava/io/Reader;)Lcom/google/gson/JsonElement;", gson_parse_reader),
         ("parseReader", "(Lcom/google/gson/stream/JsonReader;)Lcom/google/gson/JsonElement;", gson_parse_jsonreader),
         ("parseString", "(Ljava/lang/String;)Lcom/google/gson/JsonElement;", gson_parse_string),
+        ("parse", "(Ljava/lang/String;)Lcom/google/gson/JsonElement;", gson_parse_string),
+        ("parse", "(Ljava/io/Reader;)Lcom/google/gson/JsonElement;", gson_parse_reader),
+        ("parse", "(Lcom/google/gson/stream/JsonReader;)Lcom/google/gson/JsonElement;", gson_parse_jsonreader),
     ]);
     // JsonReader string scans: the interpreted nextQuotedValue et al. eat
     // string content at buffer refills; Rust re-implementations.
