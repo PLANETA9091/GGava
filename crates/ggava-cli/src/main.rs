@@ -52,9 +52,12 @@ unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
         mirror_alloc(new_size as i64 - layout.size() as i64);
         ggava_runtime::size_bucket_add(layout.size(), -(layout.size() as i64));
         ggava_runtime::size_bucket_add(new_size, new_size as i64);
-        if new_size >= (1 << 25) && layout.size() < (1 << 25)
+        if new_size >= (1 << 26) && layout.size() < new_size
             && std::env::var("GGAVA_HUGE_DBG").ok().as_deref() == Some("1")
         {
+            // Every realloc into >=64MB territory (not just the first
+            // crossing): the burst whale grows by continuation, so the
+            // crossing-only print missed its owner.
             eprintln!("[huge-realloc] {}B -> {}MB:\n{}", layout.size(), new_size >> 20,
                 std::backtrace::Backtrace::force_capture());
         }

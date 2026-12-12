@@ -1671,6 +1671,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     // tree-model entry points through the Rust parser.
     add(&mut t, "com/google/gson/JsonParser", &[
         ("parseReader", "(Ljava/io/Reader;)Lcom/google/gson/JsonElement;", gson_parse_reader),
+        ("parseReader", "(Lcom/google/gson/stream/JsonReader;)Lcom/google/gson/JsonElement;", gson_parse_jsonreader),
         ("parseString", "(Ljava/lang/String;)Lcom/google/gson/JsonElement;", gson_parse_string),
     ]);
     // JsonReader string scans: the interpreted nextQuotedValue et al. eat
@@ -6644,6 +6645,17 @@ pub(crate) fn gson_parse_reader(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
     strict_json_parse(vm, args)
 }
 
+/// Gson JsonParser.parseReader(JsonReader): the corpus JsonReader's Java
+/// orchestration mis-executes under the quick compiler (string content eaten
+/// — the registry load produced {"":{"":...}} element trees). For a FRESH
+/// JsonReader the underlying Reader (`in`) replays the whole document, so
+/// route through the Rust parser over it.
+pub(crate) fn gson_parse_jsonreader(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let jr = args[1].as_ref();
+    let in_r = get_field_value_local(vm, jr, "in", "Ljava/io/Reader;").as_ref();
+    strict_json_parse(vm, &[Value::null(), Value::Ref(in_r)])
+}
+
 /// Gson JsonParser.parseString(String) native: wrap the string in a corpus
 /// StringReader and reuse the Rust parse body.
 pub(crate) fn gson_parse_string(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
@@ -6793,7 +6805,7 @@ pub(crate) fn jreader_next_quoted(vm: &mut Vm, args: &[Value]) -> Result<Value, 
         if !jreader_read_more(vm, this)? {
             return Err(throw_new(vm, "java/io/EOFException", Some("nextQuotedValue: EOF")));
         }
-        let (buf_r, pos, limit, _in_r) = jreader_fields(vm, this);
+        let (buf_r, pos, mut limit, _in_r) = jreader_fields(vm, this);
         let mut i = pos;
         let mut done = false;
         while i < limit {
@@ -6810,7 +6822,16 @@ pub(crate) fn jreader_next_quoted(vm: &mut Vm, args: &[Value]) -> Result<Value, 
                 if !jreader_escape(vm, this, &mut out)? {
                     return Err(throw_new(vm, "java/io/EOFException", Some("nextQuotedValue: bad escape")));
                 }
-                i = pos;
+                // Resume at the reader's CURRENT position: the escape consumed
+                // 1-5 chars and may have refilled the buffer. Resuming at the
+                // stale pre-scan pos re-scanned the whole token per escape
+                // (quadratic accumulation — one grind token grew `out` to 1GB).
+                let (_, pos2, limit2, _) = jreader_fields(vm, this);
+                if std::env::var("GGAVA_JR_DBG").ok().as_deref() == Some("1") {
+                    eprintln!("[jr] esc i={} pos2={} limit2={} quote={}", i, pos2, limit2, quote);
+                }
+                i = pos2;
+                limit = limit2;
                 continue;
             }
             out.push(c);
@@ -6823,6 +6844,11 @@ pub(crate) fn jreader_next_quoted(vm: &mut Vm, args: &[Value]) -> Result<Value, 
         if !jreader_read_more(vm, this)? {
             return Err(throw_new(vm, "java/io/EOFException", Some("nextQuotedValue: unterminated string")));
         }
+    }
+    let tok_dbg = std::env::var("GGAVA_JR_DBG").ok().as_deref() == Some("1");
+    if tok_dbg {
+        let s: String = out.iter().map(|c| char::from_u32(*c as u32).unwrap_or('?')).collect();
+        eprintln!("[jr-q] len={} tok={}", out.len(), if s.chars().count() > 60 { format!("{}...", &s[..60]) } else { s });
     }
     Ok(Value::Ref(vm.intern_string(std::mem::take(&mut out))))
 }
@@ -6946,6 +6972,11 @@ pub(crate) fn strict_json_parse(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
         if let Some(Obj::CharArray(c)) = vm.heap.get(cbuf) {
             text.extend_from_slice(&c[0..n as usize]);
         }
+    }
+    if std::env::var("GGAVA_JR_DBG").ok().as_deref() == Some("1") {
+        let s: String = text.iter().map(|c| char::from_u32(*c as u32).unwrap_or('?')).collect();
+        let head: String = s.chars().take(120).map(|c| match c { '\n' => "\\n".into(), '\r' => "\\r".into(), '\t' => "\\t".into(), _ => c.to_string() }).collect();
+        eprintln!("[sjp] len={} head={}", text.len(), head);
     }
     let mut gson = |name: &str| -> Result<u32, Throw> {
         let idx = rcls(vm, &format!("com/google/gson/{}", name))?;

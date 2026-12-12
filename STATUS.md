@@ -858,3 +858,44 @@ NEXT SESSION (the rung to port-open):
 3. HotSpot runs the same join in ~250MB of heap — the zeroed words are
    transient there; make them transient here (sweep at join exit).
 4. Then port-open, then scripts/boot_jdk_ref.sh for the RSS comparison.
+
+## Round 29: the grind's 1GB whale fixed — boot reached registry load (deepest ever); next rung = registry JSON string corruption
+
+Landed (suites 18/18 + 17/17 + 19/19 after every change):
+1. The +1.1GB burst NAMED and FIXED: `jdk25.rs nextQuotedValue` — the
+   escape arm's `i = pos` is NOT overwritten (continue continues the
+   WHILE loop, not the outer loop), so every escape re-scanned the whole
+   token window: quadratic/unbounded token accumulation — one grind
+   token pushed `out` to 1GB (the realloc chain 33MB->1GB printed with
+   the >=64MB realloc hook). Fix: resume at the reader's CURRENT pos
+   after the escape.
+2. Result: boot survives the grind — RSS 1.58GB at n=1.0B sid calls
+   (previous best: dead at 2.55GB / n=1.5B). Registry loading reached.
+3. Instrumentation added this round: realloc >=64MB prints with
+   backtraces (GGAVA_HUGE_DBG), [huge-zeroed] (none found — the monster
+   was realloc growth), per-token dump [jr-q], parse-input dump [sjp]
+   (GGAVA_JR_DBG=1).
+4. JsonParser.parseReader(JsonReader) overload routed through the Rust
+   parser (fresh JsonReader's `in` replays the document).
+
+NEXT RUNG (reproduces deterministically, boot exits cleanly at
+RegistryDataLoader.loadFromResource):
+- Registry JSONs (chat_type, block_transformer et al) produce element
+  trees of EMPTY strings: codec errors "Not a boolean: """; element
+  keys corrupted by concatenation ("minecraft:vanilla" ->
+  "minecraft:axevanilla" — a stale-buffer string reuse pattern).
+- The parse inputs ARE valid ([sjp] dump: len=115-139, correct JSON);
+  the corruption is downstream: either (a) the corpus JsonReader's Java
+  orchestration under the quick compiler (the parseReader(JsonReader)
+  route may not be taken — add [sjp] print confirmation for the FAILING
+  file specifically), or (b) vm.jstring_utf8/interning reusing a stale
+  buffer, or (c) StrictJsonParser output -> Java String roundtrip.
+- Step 1 next session: run the boot with GGAVA_JR_DBG=1 and grep the
+  [sjp]/[jr-q] lines within +-30 lines of the first "Not a boolean" —
+  if the failing file never printed [sjp], it parses via the corpus
+  StrictJsonParser Java body: find the third entry point and route it.
+- Step 2: the "axevanilla" key corruption: dump the element tree right
+  after the parse (print JsonObject field names) to split parse-side vs
+  codec-side corruption.
+- The boot reached n=1.0B / RSS 1.58GB; the sandbox ceiling is not the
+  binding constraint anymore — this is now a pure correctness rung.
