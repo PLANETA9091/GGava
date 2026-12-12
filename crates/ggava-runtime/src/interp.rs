@@ -845,6 +845,22 @@ pub fn run_until(vm: &mut Vm, base: usize) -> Result<Value, Throw> {
                 Ok(Step::Return(v)) => {
                     let mut popped = vm.frames.pop().unwrap();
                     let is_void = popped.quick.is_void;
+                    if vm.frames.len() == 1
+                        && std::env::var("GGAVA_MAIN_EXIT_DBG").ok().as_deref() == Some("1")
+                    {
+                        // Last method of the main thread returning: report it.
+                        let cn = vm.classes.get(popped.slot.class_idx).name.to_string();
+                        let src = match &vm.classes.get(popped.slot.class_idx).body {
+                            crate::interp::ClassBody::Java(cf) => {
+                                let mi = popped.slot.method_idx as usize;
+                                let m = &cf.methods[mi];
+                                format!("{} line~{}", m.name,
+                                    m.code.as_ref().map(|c| c.line_numbers.iter().rev().find(|(pc, _)| (*pc as usize) <= popped.ex_bc_pc as usize).map(|(_, l)| *l).unwrap_or_default()).unwrap_or_default())
+                            }
+                            _ => "<native>".to_string(),
+                        };
+                        eprintln!("[main-exit] returning from {} ({})", cn.replace('/', "."), src);
+                    }
                     let mut v = v;
                     // SAM-adaptation boxing carried from a lambda dispatch:
                     // a primitive-returning method reference behind an
@@ -4480,6 +4496,25 @@ fn exec_insn(vm: &mut Vm, q: &QuickMethod, insn: Insn, pc: &mut usize) -> Result
             let r = pop(vm).as_ref();
             if r == NULL {
                 return Err(throw_npe(vm, None));
+            }
+            if std::env::var("GGAVA_THROW_DBG").ok().as_deref() == Some("1") {
+                let header = crate::helpers::throwable_to_string(vm, r);
+                let frames: Vec<String> = vm
+                    .frames
+                    .iter()
+                    .rev()
+                    .take(4)
+                    .map(|f| {
+                        let cls = vm.classes.get(f.slot.class_idx).name.to_string();
+                        let mi = f.slot.method_idx as usize;
+                        let mname = match &vm.classes.get(f.slot.class_idx).body {
+                            crate::interp::ClassBody::Java(cf) => cf.methods[mi].name.clone(),
+                            _ => "<native>".to_string(),
+                        };
+                        format!("  at {}.{}", cls.replace('/', "."), mname)
+                    })
+                    .collect();
+                eprintln!("[throw] {}\n{}", header, frames.join("\n"));
             }
             Err(Throw { exc: r })
         }

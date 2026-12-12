@@ -109,6 +109,12 @@ pub fn run_main(
             // non-daemon threads run. MC's Main.main starts the non-daemon
             // "Server thread" and returns — in this cooperative model we
             // drive those bodies here (runServer binds port 25565 inside).
+            if std::env::var("GGAVA_MAIN_EXIT_DBG").ok().as_deref() == Some("1") {
+                eprintln!("[main-exit] main() returned; top frames:");
+                for l in vm.java_stack_trace().iter().take(12) {
+                    eprintln!("[main-exit]{}", l);
+                }
+            }
             drain_non_daemon_threads(vm);
             vm.flush_out();
             vm.flush_err();

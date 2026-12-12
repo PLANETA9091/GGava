@@ -1670,6 +1670,24 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     ]);
     // Gson JsonParser: same JsonReader mis-execution — route the common
     // tree-model entry points through the Rust parser.
+    add(&mut t, "org/apache/logging/slf4j/Log4jLogger", &[
+        ("warn", "(Ljava/lang/String;)V", log4j_warn),
+        ("warn", "(Ljava/lang/String;Ljava/lang/Object;)V", log4j_warn),
+        ("warn", "(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)V", log4j_warn),
+        ("warn", "(Ljava/lang/String;[Ljava/lang/Object;)V", log4j_warn),
+        ("warn", "(Ljava/lang/String;Ljava/lang/Throwable;)V", log4j_warn),
+        ("warn", "(Lorg/slf4j/Marker;Ljava/lang/String;)V", log4j_warn),
+        ("warn", "(Lorg/slf4j/Marker;Ljava/lang/String;Ljava/lang/Object;)V", log4j_warn),
+        ("warn", "(Lorg/slf4j/Marker;Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)V", log4j_warn),
+        ("warn", "(Lorg/slf4j/Marker;Ljava/lang/String;[Ljava/lang/Object;)V", log4j_warn),
+        ("warn", "(Lorg/slf4j/Marker;Ljava/lang/String;Ljava/lang/Throwable;)V", log4j_warn),
+        ("info", "(Ljava/lang/String;)V", log4j_warn),
+        ("info", "(Ljava/lang/String;[Ljava/lang/Object;)V", log4j_warn),
+    ]);
+    add(&mut t, "com/mojang/authlib/services/MinecraftServicesDiscoveryService", &[
+        ("create", "(Ljava/net/Proxy;)Lcom/mojang/authlib/services/MinecraftServicesDiscoveryService;", msds_create_offline),
+        ("create", "(Ljava/net/Proxy;Z)Lcom/mojang/authlib/services/MinecraftServicesDiscoveryService;", msds_create_offline),
+    ]);
     add(&mut t, "net/minecraft/tags/TagLoader", &[
         ("loadTagsForRegistry", "(Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/tags/TagLoader$ElementLookup;)Ljava/util/Map;", tag_loader_load_3),
     ]);
@@ -7195,6 +7213,169 @@ pub(crate) fn chg_get_element(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
     chg_get_via_cache(vm, args, "elementCache", "(Lnet/minecraft/resources/ResourceKey;)Ljava/util/Optional;")
 }
 
+/// Native replica of TagLoader.load(rm): list tag JSONs via
+/// FileToIdConverter.listMatchingResourceStacks (corpus, proven), then
+/// per resource: StrictJsonParser.parse (proven), map.get/put + new
+/// ArrayList (replaces computeIfAbsent), TagFile.CODEC.parse via
+/// Dynamic (corpus codec path, proven in the element phase), and
+/// new EntryWithSource(entry, packId) per entry. No stream pipelines.
+pub(crate) fn tag_loader_load_raw(vm: &mut Vm, loader: Ref, rm: Ref) -> Result<Value, Throw> {
+    let dir = get_field_value_local(vm, loader, "directory", "Ljava/lang/String;");
+    let f2i_idx = vm.resolve_class("net/minecraft/resources/FileToIdConverter").map_err(|_| {
+        throw_new(vm, "java/lang/NoClassDefFoundError", Some("FileToIdConverter"))
+    })?;
+    vm.ensure_init(f2i_idx)?;
+    let json_slot = lookup_special(vm, f2i_idx, "json", "(Ljava/lang/String;)Lnet/minecraft/resources/FileToIdConverter;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("json")))?;
+    let conv = interp::call_slot(vm, json_slot, &[dir])?.as_ref();
+
+    let stacks = interp::call_virtual_general(
+        vm, conv, "listMatchingResourceStacks",
+        "(Lnet/minecraft/server/packs/resources/ResourceManager;)Ljava/util/Map;",
+        &[Value::Ref(conv), Value::Ref(rm)],
+    )?.as_ref();
+
+    let hm_idx = vm.resolve_class("java/util/HashMap").map_err(|_| {
+        throw_new(vm, "java/lang/NoClassDefFoundError", Some("HashMap"))
+    })?;
+    vm.ensure_init(hm_idx)?;
+    let map = interp::alloc_special(vm, hm_idx);
+    let map_ctor = lookup_special(vm, hm_idx, "<init>", "()V")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("HashMap.<init>")))?;
+    interp::call_slot(vm, map_ctor, &[Value::Ref(map)])?;
+
+    let entry_set = interp::call_virtual_general(vm, stacks, "entrySet", "()Ljava/util/Set;", &[Value::Ref(stacks)])?.as_ref();
+    let it = interp::call_virtual_general(vm, entry_set, "iterator", "()Ljava/util/Iterator;", &[Value::Ref(entry_set)])?.as_ref();
+    loop {
+        let has = interp::call_virtual_general(vm, it, "hasNext", "()Z", &[Value::Ref(it)])?.as_int();
+        if has == 0 { break; }
+        let entry = interp::call_virtual_general(vm, it, "next", "()Ljava/lang/Object;", &[Value::Ref(it)])?.as_ref();
+        let id = interp::call_virtual_general(vm, entry, "getKey", "()Ljava/lang/Object;", &[Value::Ref(entry)])?.as_ref();
+        let resources = interp::call_virtual_general(vm, entry, "getValue", "()Ljava/lang/Object;", &[Value::Ref(entry)])?.as_ref();
+        let tag_id = interp::call_virtual_general(
+            vm, conv, "fileToId",
+            "(Lnet/minecraft/resources/Identifier;)Lnet/minecraft/resources/Identifier;",
+            &[Value::Ref(conv), Value::Ref(id)],
+        )?.as_ref();
+
+        let res_it = interp::call_virtual_general(vm, resources, "iterator", "()Ljava/util/Iterator;", &[Value::Ref(resources)])?.as_ref();
+        loop {
+            let r_has = interp::call_virtual_general(vm, res_it, "hasNext", "()Z", &[Value::Ref(res_it)])?.as_int();
+            if r_has == 0 { break; }
+            let res = interp::call_virtual_general(vm, res_it, "next", "()Ljava/lang/Object;", &[Value::Ref(res_it)])?.as_ref();
+            let reader = interp::call_virtual_general(vm, res, "openAsReader", "()Ljava/io/BufferedReader;", &[Value::Ref(res)])?.as_ref();
+            let json = tag_parse_json(vm, reader)?;
+
+            let mut list: Value = interp::call_virtual_general(
+                vm, map, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[Value::Ref(map), Value::Ref(tag_id)],
+            )?;
+            if list.is_null() {
+                let al_idx = vm.resolve_class("java/util/ArrayList").map_err(|_| {
+                    throw_new(vm, "java/lang/NoClassDefFoundError", Some("ArrayList"))
+                })?;
+                vm.ensure_init(al_idx)?;
+                list = Value::Ref(interp::alloc_special(vm, al_idx));
+                let al_ctor = lookup_special(vm, al_idx, "<init>", "()V")
+                    .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("ArrayList.<init>")))?;
+                interp::call_slot(vm, al_ctor, &[list])?;
+                interp::call_virtual_general(
+                    vm, map, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+                    &[Value::Ref(map), Value::Ref(tag_id), list],
+                )?;
+            }
+            let list_ref = list.as_ref();
+
+            let tagfile = tag_parse_tagfile(vm, json.as_ref())?.as_ref();
+            let rep = interp::call_virtual_general(vm, tagfile, "replace", "()Z", &[Value::Ref(tagfile)])?.as_int();
+            if rep != 0 {
+                interp::call_virtual_general(vm, list_ref, "clear", "()V", &[Value::Ref(list_ref)])?;
+            }
+            let pack = interp::call_virtual_general(vm, res, "sourcePackId", "()Ljava/lang/String;", &[Value::Ref(res)])?.as_ref();
+            let entries = interp::call_virtual_general(vm, tagfile, "entries", "()Ljava/util/List;", &[Value::Ref(tagfile)])?.as_ref();
+            let e_it = interp::call_virtual_general(vm, entries, "iterator", "()Ljava/util/Iterator;", &[Value::Ref(entries)])?.as_ref();
+            loop {
+                let e_has = interp::call_virtual_general(vm, e_it, "hasNext", "()Z", &[Value::Ref(e_it)])?.as_int();
+                if e_has == 0 { break; }
+                let te = interp::call_virtual_general(vm, e_it, "next", "()Ljava/lang/Object;", &[Value::Ref(e_it)])?.as_ref();
+                let ews_idx = vm.resolve_class("net/minecraft/tags/TagLoader$EntryWithSource").map_err(|_| {
+                    throw_new(vm, "java/lang/NoClassDefFoundError", Some("EntryWithSource"))
+                })?;
+                vm.ensure_init(ews_idx)?;
+                let ews = interp::alloc_special(vm, ews_idx);
+                let ews_ctor = lookup_special(vm, ews_idx, "<init>", "(Lnet/minecraft/tags/TagEntry;Ljava/lang/String;)V")
+                    .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("EntryWithSource.<init>")))?;
+                interp::call_slot(vm, ews_ctor, &[Value::Ref(ews), Value::Ref(te), Value::Ref(pack)])?;
+                interp::call_virtual_general(vm, list_ref, "add", "(Ljava/lang/Object;)Z", &[Value::Ref(list_ref), Value::Ref(ews)])?;
+            }
+            let _ = interp::call_virtual_general(vm, reader, "close", "()V", &[Value::Ref(reader)]);
+        }
+    }
+    Ok(Value::Ref(map))
+}
+
+/// StrictJsonParser.parse(reader) via lookup_special + call_slot.
+fn tag_parse_json(vm: &mut Vm, reader: Ref) -> Result<Value, Throw> {
+    let idx = vm.resolve_class("net/minecraft/util/StrictJsonParser").map_err(|_| {
+        throw_new(vm, "java/lang/NoClassDefFoundError", Some("StrictJsonParser"))
+    })?;
+    vm.ensure_init(idx)?;
+    let slot = lookup_special(vm, idx, "parse", "(Ljava/io/Reader;)Lcom/google/gson/JsonElement;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("parse")))?;
+    interp::call_slot(vm, slot, &[Value::Ref(reader)])
+}
+
+/// TagFile.CODEC.parse(new Dynamic(JsonOps.INSTANCE, json)).getOrThrow().
+fn tag_parse_tagfile(vm: &mut Vm, json: Ref) -> Result<Value, Throw> {
+    let codec = static_get_named(vm, "net/minecraft/tags/TagFile", "CODEC", "Lcom/mojang/serialization/Codec;")?;
+    let ops = static_get_named(vm, "com/mojang/serialization/JsonOps", "INSTANCE", "Lcom/mojang/serialization/DynamicOps;")?;
+    let dyn_idx = vm.resolve_class("com/mojang/serialization/Dynamic").map_err(|_| {
+        throw_new(vm, "java/lang/NoClassDefFoundError", Some("Dynamic"))
+    })?;
+    vm.ensure_init(dyn_idx)?;
+    let dyn_inst = interp::alloc_special(vm, dyn_idx);
+    let dyn_ctor = lookup_special(vm, dyn_idx, "<init>", "(Lcom/mojang/serialization/DynamicOps;Ljava/lang/Object;)V")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("Dynamic.<init>")))?;
+    interp::call_slot(vm, dyn_ctor, &[Value::Ref(dyn_inst), ops, Value::Ref(json)])?;
+    let dr = interp::call_virtual_general(
+        vm, codec.as_ref(), "parse",
+        "(Lcom/mojang/serialization/Dynamic;)Lcom/mojang/serialization/DataResult;",
+        &[codec, Value::Ref(dyn_inst)],
+    )?.as_ref();
+    interp::call_virtual_general(vm, dr, "getOrThrow", "()Ljava/lang/Object;", &[Value::Ref(dr)])
+}
+
+/// Log4jLogger.warn(...): print the message straight to stderr.
+/// The engine's log4j core drops WARN; the boot's failure reason is
+/// logged as a warn right before Main returns.
+pub(crate) fn log4j_warn(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // Shapes vary (Marker first, Throwable last) — print every String arg.
+    let mut parts = Vec::new();
+    for a in args.iter().skip(1) {
+        if let Value::Ref(r) = a {
+            if *r != NULL && matches!(vm.heap.get(*r), Some(ggava_runtime::Obj::Str(_))) {
+                parts.push(vm.str_to_string(*r));
+            }
+        }
+    }
+    eprintln!("[warn] {}", parts.join(" "));
+    Ok(Value::null())
+}
+
+/// MinecraftServicesDiscoveryService.create(proxy[, flag]):
+/// the corpus default path does an HTTP GET to the environment's
+/// discovery URL (no network in the sandbox) — delegate to the
+/// corpus's own createOffline(proxy) instead.
+pub(crate) fn msds_create_offline(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let proxy = args[1];
+    let idx = vm.resolve_class("com/mojang/authlib/services/MinecraftServicesDiscoveryService").map_err(|_| {
+        throw_new(vm, "java/lang/NoClassDefFoundError", Some("MinecraftServicesDiscoveryService"))
+    })?;
+    vm.ensure_init(idx)?;
+    let slot = lookup_special(vm, idx, "createOffline", "(Ljava/net/Proxy;)Lcom/mojang/authlib/services/MinecraftServicesDiscoveryService;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("createOffline")))?;
+    interp::call_slot(vm, slot, &[proxy])
+}
+
 fn dbg_map_size(vm: &mut Vm, m: Ref, label: &str) {
     if std::env::var("GGAVA_MR_DBG").ok().as_deref() == Some("1") {
         let n = interp::call_virtual_general(vm, m, "size", "()I", &[Value::Ref(m)])
@@ -7209,18 +7390,38 @@ fn dbg_map_size(vm: &mut Vm, m: Ref, label: &str) {
 /// built = build(raw); return wrapTags(key, built). Stage probes
 /// under GGAVA_MR_DBG=1 reveal which corpus stage mis-executes.
 pub(crate) fn tag_loader_load_3(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
-    let rm = args[0];
-    let key = args[1];
-    let el = args[2];
+    // Static natives receive [null_placeholder, a0, a1, ...] (see rk_create).
+    let rm = args[1];
+    let key = args[2];
+    let el = args[3];
     let dbg = std::env::var("GGAVA_MR_DBG").ok().as_deref() == Some("1");
 
-    let reg_idx = vm.resolve_class("net/minecraft/core/registries/Registries").map_err(|_| {
-        throw_new(vm, "java/lang/NoClassDefFoundError", Some("Registries"))
-    })?;
-    vm.ensure_init(reg_idx)?;
-    let dir_slot = lookup_special(vm, reg_idx, "tagsDirPath", "(Lnet/minecraft/resources/ResourceKey;)Ljava/lang/String;")
-        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("tagsDirPath")))?;
-    let dir = interp::call_slot(vm, dir_slot, &[key])?;
+    // tagsDirPath(key) = "tags/" + key.identifier().getPath(). The corpus
+    // call chain (tagsDirPath -> registryDirPath -> identifier()) threw
+    // NoSuchMethodError in the parallel task thread while the same call
+    // works from Rust and in the main thread — compute the path here.
+    let dir = {
+        let id = interp::call_virtual_general(
+            vm,
+            key.as_ref(),
+            "identifier",
+            "()Lnet/minecraft/resources/Identifier;",
+            &[key],
+        )?;
+        let path = interp::call_virtual_general(
+            vm,
+            id.as_ref(),
+            "getPath",
+            "()Ljava/lang/String;",
+            &[id],
+        )?;
+        let ps = match path.as_ref() {
+            r if r != NULL => vm.str_to_string(r),
+            _ => String::new(),
+        };
+        let dir_s = format!("tags/{}", ps);
+        Value::Ref(vm.jstring_utf8(&dir_s))
+    };
 
     let idx = vm.resolve_class("net/minecraft/tags/TagLoader").map_err(|_| {
         throw_new(vm, "java/lang/NoClassDefFoundError", Some("TagLoader"))
@@ -7231,7 +7432,7 @@ pub(crate) fn tag_loader_load_3(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
         .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("TagLoader.<init>")))?;
     interp::call_slot(vm, ctor, &[Value::Ref(loader), el, dir])?;
 
-    let raw = interp::call_virtual_general(vm, loader, "load", "(Lnet/minecraft/server/packs/resources/ResourceManager;)Ljava/util/Map;", &[Value::Ref(loader), rm])?;
+    let raw = tag_loader_load_raw(vm, loader, rm.as_ref())?;
     if dbg { dbg_map_size(vm, raw.as_ref(), "raw(load)"); }
 
     let built = interp::call_virtual_general(vm, loader, "build", "(Ljava/util/Map;)Ljava/util/Map;", &[Value::Ref(loader), raw])?;

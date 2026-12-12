@@ -1094,3 +1094,51 @@ NEXT (head-start for round 34):
    Map<TagLocation, List<EntryWithSource>> directly (TagLoader.parse
    + weighting helpers are small and can be inlined in Rust using
    corpus calls for entry construction).
+
+## Round 34/35: the boot failure chain solved — three real bugs fixed, tag phase reached (raw=0 next)
+
+THE EARLY-EXIT MYSTERY SOLVED (a chain, each fix revealing the next):
+1. MinecraftServicesDiscoveryService.create did an HTTP GET to Mojang
+   discovery URL (no network) → silent System.exit. FIXED: native
+   routes create(Proxy[,flag]) to the corpus's own createOffline().
+2. The datapack-load failure was INVISIBLE: Main catches the exception,
+   logs a WARN — and the engine dropped WARN. FIXED: native Log4jLogger
+   warn/info shims printing the message (+ all overload shapes; static
+   natives get [null, ...] args). Message revealed:
+   "Failed to load datapacks, can't proceed with server load".
+3. THE TRUE ROOT CAUSE: NoSuchMethodError
+   "identifier/()Lnet/minecraft/resources/Identifier;" at
+   Registries.registryDirPath ← tagsDirPath ← MY tag wrapper. NOT a
+   dispatch bug: MY STATIC NATIVE misread its args — static natives
+   receive [null_placeholder, a0, a1, ...] (rk_create's own comment!)
+   and I read args[0..2] instead of args[1..3] → identifier() was
+   called on the ResourceManager. FIXED in tag_loader_load_3.
+
+ENGINE PROBES ADDED (all env-gated):
+- GGAVA_MAIN_EXIT_DBG=1: dumps the main thread's last-frame returns +
+  the drain point (run_main Ok path + interp.rs return probe).
+- GGAVA_THROW_DBG=1: prints every Java athrow (message + 4 frames).
+- [warn]/[info] shims under any boot.
+- GGAVA_MR_DBG=1 now also drives the [tags] stage probes.
+
+TAG WRAPPER (net/minecraft/tags/TagLoader.loadTagsForRegistry 3-arg):
+- Native replica of TagLoader.load: FileToIdConverter.listMatching-
+  ResourceStacks → per-resource StrictJsonParser.parse → TagFile.CODEC
+  parse → EntryWithSource list (NO stream pipelines, NO computeIfAbsent).
+- Probes: [tags] raw(load) size=0, built(build) size=0,
+  wrapped(wrapTags) size=0 — THE WHOLE CHAIN RUNS but the load returns
+  ZERO tags: the native load's resource listing yields nothing
+  (listMatchingResourceStacks corpus call, the directory field read,
+  or the rm passed after the args fix — VERIFY FIRST: add a [tags] dir=
+  print of the computed "tags/<path>" + the stacks map size).
+
+NEXT (round 36, exact):
+1. In tag_loader_load_3 print dir_s + stacks.size() under GGAVA_MR_DBG.
+   If stacks=0: call listMatchingResources instead (the non-stack
+   variant) or walk rm.listResources(dir, predicate) natively.
+2. Then built/wrapTags: build() is a corpus stream pipeline — if it
+   stays 0 with raw>0, native-replicate it too (resolve deps, then
+   wrapTags pairs TagKey.create + holders via the round-33 MR1 natives).
+3. Registry phase: zero "Errors in registry" lines now — the Missing-tag
+   family may already be gone once tags actually bind.
+4. Difftest stayed 18/18 through every change.
