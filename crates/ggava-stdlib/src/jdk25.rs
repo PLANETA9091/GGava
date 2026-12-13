@@ -7219,21 +7219,14 @@ pub(crate) fn chg_get_element(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
 /// ArrayList (replaces computeIfAbsent), TagFile.CODEC.parse via
 /// Dynamic (corpus codec path, proven in the element phase), and
 /// new EntryWithSource(entry, packId) per entry. No stream pipelines.
-pub(crate) fn tag_loader_load_raw(vm: &mut Vm, loader: Ref, rm: Ref) -> Result<Value, Throw> {
-    let dir = get_field_value_local(vm, loader, "directory", "Ljava/lang/String;");
-    let f2i_idx = vm.resolve_class("net/minecraft/resources/FileToIdConverter").map_err(|_| {
-        throw_new(vm, "java/lang/NoClassDefFoundError", Some("FileToIdConverter"))
-    })?;
-    vm.ensure_init(f2i_idx)?;
-    let json_slot = lookup_special(vm, f2i_idx, "json", "(Ljava/lang/String;)Lnet/minecraft/resources/FileToIdConverter;")
-        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("json")))?;
-    let conv = interp::call_slot(vm, json_slot, &[dir])?.as_ref();
-
-    let stacks = interp::call_virtual_general(
-        vm, conv, "listMatchingResourceStacks",
-        "(Lnet/minecraft/server/packs/resources/ResourceManager;)Ljava/util/Map;",
-        &[Value::Ref(conv), Value::Ref(rm)],
-    )?.as_ref();
+pub(crate) fn tag_loader_load_raw(vm: &mut Vm, loader: Ref, _rm: Ref) -> Result<Value, Throw> {
+    let dbg = std::env::var("GGAVA_MR_DBG").ok().as_deref() == Some("1");
+    // Directory for this registry's tags, e.g. "tags/worldgen/biome".
+    let dir_v = get_field_value_local(vm, loader, "directory", "Ljava/lang/String;");
+    let dir_s = match dir_v.as_ref() {
+        r if r != ggava_runtime::NULL => vm.str_to_string(r),
+        _ => String::new(),
+    };
 
     let hm_idx = vm.resolve_class("java/util/HashMap").map_err(|_| {
         throw_new(vm, "java/lang/NoClassDefFoundError", Some("HashMap"))
@@ -7244,73 +7237,137 @@ pub(crate) fn tag_loader_load_raw(vm: &mut Vm, loader: Ref, rm: Ref) -> Result<V
         .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("HashMap.<init>")))?;
     interp::call_slot(vm, map_ctor, &[Value::Ref(map)])?;
 
-    let entry_set = interp::call_virtual_general(vm, stacks, "entrySet", "()Ljava/util/Set;", &[Value::Ref(stacks)])?.as_ref();
-    let it = interp::call_virtual_general(vm, entry_set, "iterator", "()Ljava/util/Iterator;", &[Value::Ref(entry_set)])?.as_ref();
-    loop {
-        let has = interp::call_virtual_general(vm, it, "hasNext", "()Z", &[Value::Ref(it)])?.as_int();
-        if has == 0 { break; }
-        let entry = interp::call_virtual_general(vm, it, "next", "()Ljava/lang/Object;", &[Value::Ref(it)])?.as_ref();
-        let id = interp::call_virtual_general(vm, entry, "getKey", "()Ljava/lang/Object;", &[Value::Ref(entry)])?.as_ref();
-        let resources = interp::call_virtual_general(vm, entry, "getValue", "()Ljava/lang/Object;", &[Value::Ref(entry)])?.as_ref();
-        let tag_id = interp::call_virtual_general(
-            vm, conv, "fileToId",
-            "(Lnet/minecraft/resources/Identifier;)Lnet/minecraft/resources/Identifier;",
-            &[Value::Ref(conv), Value::Ref(id)],
-        )?.as_ref();
-
-        let res_it = interp::call_virtual_general(vm, resources, "iterator", "()Ljava/util/Iterator;", &[Value::Ref(resources)])?.as_ref();
-        loop {
-            let r_has = interp::call_virtual_general(vm, res_it, "hasNext", "()Z", &[Value::Ref(res_it)])?.as_int();
-            if r_has == 0 { break; }
-            let res = interp::call_virtual_general(vm, res_it, "next", "()Ljava/lang/Object;", &[Value::Ref(res_it)])?.as_ref();
-            let reader = interp::call_virtual_general(vm, res, "openAsReader", "()Ljava/io/BufferedReader;", &[Value::Ref(res)])?.as_ref();
-            let json = tag_parse_json(vm, reader)?;
-
-            let mut list: Value = interp::call_virtual_general(
-                vm, map, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[Value::Ref(map), Value::Ref(tag_id)],
-            )?;
-            if list.is_null() {
-                let al_idx = vm.resolve_class("java/util/ArrayList").map_err(|_| {
-                    throw_new(vm, "java/lang/NoClassDefFoundError", Some("ArrayList"))
-                })?;
-                vm.ensure_init(al_idx)?;
-                list = Value::Ref(interp::alloc_special(vm, al_idx));
-                let al_ctor = lookup_special(vm, al_idx, "<init>", "()V")
-                    .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("ArrayList.<init>")))?;
-                interp::call_slot(vm, al_ctor, &[list])?;
-                interp::call_virtual_general(
-                    vm, map, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
-                    &[Value::Ref(map), Value::Ref(tag_id), list],
-                )?;
+    // Scan the classpath dirs: <root>/data/<ns>/<dir_s>/*.json. The corpus
+    // pack-open chain (listMatchingResourceStacks / openAsReader) hits a
+    // corpus-filesystem walk that throws in the parallel task threads; the
+    // classpath read is the same lookup the class loader uses and works.
+    let mut count_files = 0usize;
+    let mut parse_fail = 0usize;
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    {
+        use ggava_runtime::classpath::CpEntry;
+        for e in vm.classpath.entries() {
+            if let CpEntry::Dir(root) = e {
+                roots.push(root.clone());
             }
-            let list_ref = list.as_ref();
-
-            let tagfile = tag_parse_tagfile(vm, json.as_ref())?.as_ref();
-            let rep = interp::call_virtual_general(vm, tagfile, "replace", "()Z", &[Value::Ref(tagfile)])?.as_int();
-            if rep != 0 {
-                interp::call_virtual_general(vm, list_ref, "clear", "()V", &[Value::Ref(list_ref)])?;
-            }
-            let pack = interp::call_virtual_general(vm, res, "sourcePackId", "()Ljava/lang/String;", &[Value::Ref(res)])?.as_ref();
-            let entries = interp::call_virtual_general(vm, tagfile, "entries", "()Ljava/util/List;", &[Value::Ref(tagfile)])?.as_ref();
-            let e_it = interp::call_virtual_general(vm, entries, "iterator", "()Ljava/util/Iterator;", &[Value::Ref(entries)])?.as_ref();
-            loop {
-                let e_has = interp::call_virtual_general(vm, e_it, "hasNext", "()Z", &[Value::Ref(e_it)])?.as_int();
-                if e_has == 0 { break; }
-                let te = interp::call_virtual_general(vm, e_it, "next", "()Ljava/lang/Object;", &[Value::Ref(e_it)])?.as_ref();
-                let ews_idx = vm.resolve_class("net/minecraft/tags/TagLoader$EntryWithSource").map_err(|_| {
-                    throw_new(vm, "java/lang/NoClassDefFoundError", Some("EntryWithSource"))
-                })?;
-                vm.ensure_init(ews_idx)?;
-                let ews = interp::alloc_special(vm, ews_idx);
-                let ews_ctor = lookup_special(vm, ews_idx, "<init>", "(Lnet/minecraft/tags/TagEntry;Ljava/lang/String;)V")
-                    .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("EntryWithSource.<init>")))?;
-                interp::call_slot(vm, ews_ctor, &[Value::Ref(ews), Value::Ref(te), Value::Ref(pack)])?;
-                interp::call_virtual_general(vm, list_ref, "add", "(Ljava/lang/Object;)Z", &[Value::Ref(list_ref), Value::Ref(ews)])?;
-            }
-            let _ = interp::call_virtual_general(vm, reader, "close", "()V", &[Value::Ref(reader)]);
         }
     }
+    for root in roots {
+        // data/<ns>/
+        let data_dir = root.join("data");
+        let ns_rd = match std::fs::read_dir(&data_dir) {
+            Ok(rd) => rd,
+            Err(_) => continue,
+        };
+        let mut ns_dirs: Vec<_> = ns_rd.flatten().map(|x| x.path()).collect();
+        ns_dirs.sort();
+        for ns_path in ns_dirs {
+            if !ns_path.is_dir() { continue; }
+            let ns = ns_path.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+            let tag_dir = ns_path.join(&dir_s);
+            let tag_rd = match std::fs::read_dir(&tag_dir) {
+                Ok(rd) => rd,
+                Err(_) => continue,
+            };
+            let mut files: Vec<_> = tag_rd.flatten().map(|x| x.path()).collect();
+            files.sort();
+            for fpath in files {
+                let fname = fpath.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+                if !fname.ends_with(".json") { continue; }
+                count_files += 1;
+                let tag_key = format!("{}:{}/{}", ns, dir_s, fname.trim_end_matches(".json"));
+                // Read + parse the tag file via the corpus JSON chain.
+                let bytes = match std::fs::read(&fpath) {
+                    Ok(b) => b,
+                    Err(_) => { parse_fail += 1; continue; }
+                };
+                let text = String::from_utf8_lossy(&bytes).to_string();
+                let json = match tag_parse_json_text(vm, &text) {
+                    Ok(v) => v,
+                    Err(_) => { parse_fail += 1; continue; }
+                };
+                // list = map.get(tagKey) or new ArrayList
+                let tk_ref = vm.jstring_utf8(&tag_key);
+                let mut list: Value = interp::call_virtual_general(
+                    vm, map, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[Value::Ref(map), Value::Ref(tk_ref)],
+                )?;
+                if list.is_null() {
+                    let al_idx = vm.resolve_class("java/util/ArrayList").map_err(|_| {
+                        throw_new(vm, "java/lang/NoClassDefFoundError", Some("ArrayList"))
+                    })?;
+                    vm.ensure_init(al_idx)?;
+                    list = Value::Ref(interp::alloc_special(vm, al_idx));
+                    let al_ctor = lookup_special(vm, al_idx, "<init>", "()V")
+                        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("ArrayList.<init>")))?;
+                    interp::call_slot(vm, al_ctor, &[list])?;
+                    interp::call_virtual_general(
+                        vm, map, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+                        &[Value::Ref(map), Value::Ref(tk_ref), list],
+                    )?;
+                }
+                let list_ref = list.as_ref();
+                // TagFile.CODEC.parse(new Dynamic(JsonOps, json)).getOrThrow()
+                let tagfile = match tag_parse_tagfile(vm, json.as_ref()) {
+                    Ok(v) => v.as_ref(),
+                    Err(_) => { parse_fail += 1; continue; }
+                };
+                let rep = interp::call_virtual_general(vm, tagfile, "replace", "()Z", &[Value::Ref(tagfile)])?.as_int();
+                if rep != 0 {
+                    interp::call_virtual_general(vm, list_ref, "clear", "()V", &[Value::Ref(list_ref)])?;
+                }
+                // pack id: fixed "vanilla" (the classpath data is the vanilla pack)
+                let pack = vm.jstring_utf8("vanilla");
+                let entries = interp::call_virtual_general(vm, tagfile, "entries", "()Ljava/util/List;", &[Value::Ref(tagfile)])?.as_ref();
+                let e_it = interp::call_virtual_general(vm, entries, "iterator", "()Ljava/util/Iterator;", &[Value::Ref(entries)])?.as_ref();
+                loop {
+                    let e_has = interp::call_virtual_general(vm, e_it, "hasNext", "()Z", &[Value::Ref(e_it)])?.as_int();
+                    if e_has == 0 { break; }
+                    let te = interp::call_virtual_general(vm, e_it, "next", "()Ljava/lang/Object;", &[Value::Ref(e_it)])?.as_ref();
+                    let ews_idx = vm.resolve_class("net/minecraft/tags/TagLoader$EntryWithSource").map_err(|_| {
+                        throw_new(vm, "java/lang/NoClassDefFoundError", Some("EntryWithSource"))
+                    })?;
+                    vm.ensure_init(ews_idx)?;
+                    let ews = interp::alloc_special(vm, ews_idx);
+                    let ews_ctor = lookup_special(vm, ews_idx, "<init>", "(Lnet/minecraft/tags/TagEntry;Ljava/lang/String;)V")
+                        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("EntryWithSource.<init>")))?;
+                    interp::call_slot(vm, ews_ctor, &[Value::Ref(ews), Value::Ref(te), Value::Ref(pack)])?;
+                    interp::call_virtual_general(vm, list_ref, "add", "(Ljava/lang/Object;)Z", &[Value::Ref(list_ref), Value::Ref(ews)])?;
+                }
+            }
+        }
+    }
+    if dbg {
+        let n = interp::call_virtual_general(vm, map, "size", "()I", &[Value::Ref(map)])
+            .map(|v| v.as_int())
+            .unwrap_or(-1);
+        eprintln!("[tags] raw(load) scanned_files={} parse_fail={} size={}", count_files, parse_fail, n);
+    }
     Ok(Value::Ref(map))
+}
+
+/// StrictJsonParser.parse over an in-memory string (StringReader).
+fn tag_parse_json_text(vm: &mut Vm, text: &str) -> Result<Value, Throw> {
+    let sr_idx = vm.resolve_class("java/io/StringReader").map_err(|_| {
+        throw_new(vm, "java/lang/NoClassDefFoundError", Some("StringReader"))
+    })?;
+    vm.ensure_init(sr_idx)?;
+    let sr = interp::alloc_special(vm, sr_idx);
+    let sr_ctor = lookup_special(vm, sr_idx, "<init>", "(Ljava/lang/String;)V")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("StringReader.<init>")))?;
+    let s_ref = vm.jstring_utf8(text);
+    interp::call_slot(vm, sr_ctor, &[Value::Ref(sr), Value::Ref(s_ref)])?;
+    tag_parse_json(vm, sr)
+}
+
+/// "namespace:path" of an Identifier via its toString.
+fn id_str(vm: &mut Vm, id: Ref) -> String {
+    if id == ggava_runtime::NULL {
+        return String::from("<null>");
+    }
+    match interp::call_virtual_general(vm, id, "toString", "()Ljava/lang/String;", &[Value::Ref(id)]) {
+        Ok(Value::Ref(sr)) if sr != ggava_runtime::NULL => vm.str_to_string(sr),
+        _ => String::from("<err>"),
+    }
 }
 
 /// StrictJsonParser.parse(reader) via lookup_special + call_slot.
@@ -7321,7 +7378,8 @@ fn tag_parse_json(vm: &mut Vm, reader: Ref) -> Result<Value, Throw> {
     vm.ensure_init(idx)?;
     let slot = lookup_special(vm, idx, "parse", "(Ljava/io/Reader;)Lcom/google/gson/JsonElement;")
         .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("parse")))?;
-    interp::call_slot(vm, slot, &[Value::Ref(reader)])
+    // Native slots receive [null_placeholder, a0, ...] even from Rust callers.
+    interp::call_slot(vm, slot, &[Value::null(), Value::Ref(reader)])
 }
 
 /// TagFile.CODEC.parse(new Dynamic(JsonOps.INSTANCE, json)).getOrThrow().
@@ -7420,6 +7478,9 @@ pub(crate) fn tag_loader_load_3(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
             _ => String::new(),
         };
         let dir_s = format!("tags/{}", ps);
+        if std::env::var("GGAVA_MR_DBG").ok().as_deref() == Some("1") {
+            eprintln!("[tags] dir={}", dir_s);
+        }
         Value::Ref(vm.jstring_utf8(&dir_s))
     };
 
@@ -10042,8 +10103,14 @@ fn make_bais(vm: &mut Vm, bytes: Vec<u8>) -> Result<Value, Throw> {
 }
 
 fn stream_resource(vm: &mut Vm, name: String) -> Result<Value, Throw> {
-    match resource_bytes(vm, &name) {
-        Some(bytes) => make_bais(vm, bytes),
+    let bytes = match resource_bytes(vm, &name) {
+        Some(b) => Some(b),
+        // The name may be a full filesystem path (a directory-URL stream:
+        // the pack builder's URL.file is <classpath-root>/<resource>).
+        None => std::fs::read(&name).ok(),
+    };
+    match bytes {
+        Some(b) => make_bais(vm, b),
         None => Err(throw_new(
             vm,
             "java/io/FileNotFoundException",
@@ -10064,7 +10131,43 @@ pub(crate) fn bcl_find_misc_resource(vm: &mut Vm, args: &[Value]) -> Result<Valu
         throw_new(vm, "java/lang/UnsupportedOperationException", Some("no ArrayList classfile"))
     })?;
     let list = ggava_runtime::interp::alloc_special(vm, al_idx);
-    if resource_bytes(vm, &name).is_some() {
+    let mut added = false;
+    // Directory entries (the vanilla pack builder walks these): one file:
+    // URL per classpath dir whose <root>/<name> exists, with the FULL path
+    // so the corpus URL.toURI() -> Paths.get(URI) chain yields a resolvable
+    // filesystem path.
+    let dir_roots: Vec<std::path::PathBuf> = {
+        use ggava_runtime::classpath::CpEntry;
+        vm.classpath
+            .entries()
+            .iter()
+            .filter_map(|e| match e {
+                CpEntry::Dir(root) => Some(root.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    {
+        for root in dir_roots {
+            let full = root.join(&name);
+            if full.exists() {
+                let full_s = full.to_string_lossy().to_string();
+                let url = make_url(vm, &full_s)?;
+                let add_key = (vm.sid("add"), vm.sid("(Ljava/lang/Object;)Z"));
+                let slot = vm
+                    .classes
+                    .get(al_idx)
+                    .method_index
+                    .get(&add_key)
+                    .map(|&mi| vm.classes.get(al_idx).methods[mi as usize]);
+                if let Some(slot) = slot {
+                    ggava_runtime::interp::call_slot(vm, slot, &[Value::Ref(list), url])?;
+                    added = true;
+                }
+            }
+        }
+    }
+    if !added && resource_bytes(vm, &name).is_some() {
         let url = make_url(vm, &name)?;
         let add_key = (vm.sid("add"), vm.sid("(Ljava/lang/Object;)Z"));
         let slot = vm

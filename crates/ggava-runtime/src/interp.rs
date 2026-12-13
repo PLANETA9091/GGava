@@ -4503,7 +4503,7 @@ fn exec_insn(vm: &mut Vm, q: &QuickMethod, insn: Insn, pc: &mut usize) -> Result
                     .frames
                     .iter()
                     .rev()
-                    .take(4)
+                    .take(10)
                     .map(|f| {
                         let cls = vm.classes.get(f.slot.class_idx).name.to_string();
                         let mi = f.slot.method_idx as usize;
