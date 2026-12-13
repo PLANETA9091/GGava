@@ -1691,6 +1691,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     add(&mut t, "net/minecraft/tags/TagLoader", &[
         ("loadTagsForRegistry", "(Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/tags/TagLoader$ElementLookup;)Ljava/util/Map;", tag_loader_load_3),
     ]);
+    add(&mut t, "com/google/common/collect/Interner", &[
+        ("intern", "(Ljava/lang/Object;)Ljava/lang/Object;", guava_intern),
+    ]);
     add(&mut t, "net/minecraft/core/MappedRegistry", &[
         ("getOrCreateTagForRegistration", "(Lnet/minecraft/tags/TagKey;)Lnet/minecraft/core/HolderSet$Named;", mr_get_or_create_tag),
     ]);
@@ -7878,6 +7881,57 @@ fn static_get_by_name(vm: &mut Vm, cls: &str, name: &str) -> Result<Value, Throw
 /// the registry itself). rdl3_lookup serves data registries (predicate,
 /// timeline, ...) from here so cross-registry/self references resolve
 /// through the REAL registry instance and bind correctly.
+/// Content-key interning for the Guava Interner. The corpus
+/// TagKey.create interns through this; the engine's Guava path
+/// mis-executed in parallel tasks, so element-phase TagKeys and
+/// tag-phase TagKeys were distinct instances and the identity-keyed
+/// frozenTags maps missed every lookup ("Unbound tags in registry").
+fn guava_intern_key(vm: &Vm, r: Ref, depth: u32) -> String {
+    if depth > 4 {
+        return format!("@{}", r);
+    }
+    match vm.heap.get(r) {
+        Some(ggava_runtime::Obj::Str(s)) => format!("s:{:?}", s),
+        Some(ggava_runtime::Obj::Instance { class, fields }) => {
+            let cname = vm.classes.get(*class).name.to_string();
+            let mut parts = vec![cname];
+            for f in fields.iter().take(8) {
+                match f {
+                    Value::Ref(fr) if fr != &NULL => {
+                        parts.push(guava_intern_key(vm, *fr, depth + 1));
+                    }
+                    Value::Int(i) => parts.push(format!("i:{}", i)),
+                    Value::Long(l) => parts.push(format!("l:{}", l)),
+                    _ => parts.push("n".to_string()),
+                }
+            }
+            parts.join("|")
+        }
+        _ => format!("@{}", r),
+    }
+}
+
+fn obj_intern_pool() -> &'static std::sync::Mutex<std::collections::HashMap<String, u32>> {
+    static POOL: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u32>>> =
+        std::sync::OnceLock::new();
+    POOL.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+pub(crate) fn guava_intern(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let obj = args[1]; // instance native: [this, obj]
+    if let Value::Ref(r) = obj {
+        if r != NULL {
+            let key = guava_intern_key(vm, r, 0);
+            let mut pool = obj_intern_pool().lock().unwrap();
+            if let Some(&canonical) = pool.get(&key) {
+                return Ok(Value::Ref(canonical));
+            }
+            pool.insert(key, r);
+        }
+    }
+    Ok(obj)
+}
+
 fn reg_stash() -> &'static std::sync::Mutex<std::collections::HashMap<String, u32>> {
     static STASH: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u32>>> =
         std::sync::OnceLock::new();
