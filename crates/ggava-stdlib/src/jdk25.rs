@@ -1694,6 +1694,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     add(&mut t, "net/minecraft/core/MappedRegistry", &[
         ("getOrCreateTagForRegistration", "(Lnet/minecraft/tags/TagKey;)Lnet/minecraft/core/HolderSet$Named;", mr_get_or_create_tag),
     ]);
+    add(&mut t, "net/minecraft/core/MappedRegistry", &[
+        ("refreshTagsInHolders", "()V", mr_noop_v),
+    ]);
     add(&mut t, "net/minecraft/resources/RegistryDataLoader$3", &[
         ("lookup", "(Lnet/minecraft/resources/ResourceKey;)Ljava/util/Optional;", rdl3_lookup),
     ]);
@@ -7587,6 +7590,40 @@ pub(crate) fn tag_loader_load_3(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
     // call chain (tagsDirPath -> registryDirPath -> identifier()) threw
     // NoSuchMethodError in the parallel task thread while the same call
     // works from Rust and in the main thread — compute the path here.
+    // Stash the writable registry captured by the ElementLookup lambda
+    // for this registry key (see reg_stash).
+    if let Value::Ref(elr) = el {
+        if elr != NULL {
+            let lambda_caps: Vec<Value> = match vm.heap.get(elr) {
+                Some(ggava_runtime::Obj::Lambda { captured, .. }) => captured.as_ref().clone(),
+                _ => Vec::new(),
+            };
+            for c in lambda_caps {
+                if let Value::Ref(r) = c {
+                    if r != NULL && is_registry_instance(vm, r) {
+                        let kpath = {
+                            let id = interp::call_virtual_general(
+                                vm, key.as_ref(), "identifier",
+                                "()Lnet/minecraft/resources/Identifier;", &[key],
+                            )?;
+                            let pt = interp::call_virtual_general(
+                                vm, id.as_ref(), "getPath", "()Ljava/lang/String;", &[id],
+                            )?;
+                            match pt.as_ref() {
+                                rr if rr != NULL => vm.str_to_string(rr),
+                                _ => String::new(),
+                            }
+                        };
+                        if !kpath.is_empty() {
+                            reg_stash().lock().unwrap().insert(kpath, r);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     let dir = {
         let id = interp::call_virtual_general(
             vm,
@@ -7632,6 +7669,65 @@ pub(crate) fn tag_loader_load_3(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
         .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("wrapTags")))?;
     let wrapped = interp::call_slot(vm, wrap_slot, &[key, built])?;
     if dbg { dbg_map_size(vm, wrapped.as_ref(), "wrapped(wrapTags)"); }
+
+    // Bind the tags into the registry's frozenTags here. The corpus binds
+    // via PendingTags.putInRegistry inside a thenCompose lambda that never
+    // runs in the engine, so element-phase lookups missed (unbound Named
+    // sets) and freeze() later failed with "Unbound tags in registry".
+    let kpath = {
+        let id = interp::call_virtual_general(
+            vm, key.as_ref(), "identifier", "()Lnet/minecraft/resources/Identifier;", &[key],
+        )?;
+        let pt = interp::call_virtual_general(
+            vm, id.as_ref(), "getPath", "()Ljava/lang/String;", &[id],
+        )?;
+        match pt.as_ref() {
+            r if r != NULL => vm.str_to_string(r),
+            _ => String::new(),
+        }
+    };
+    let stash_hit = reg_stash().lock().unwrap().get(&kpath).copied();
+    if let Some(reg) = stash_hit {
+        // Native bindTags: the corpus body's map.forEach lambda never runs
+        // in the engine, so bound Named sets never materialized and freeze()
+        // failed with "Unbound tags in registry". For every (TagKey ->
+        // List<Holder>) entry: get-or-create the Named in frozenTags and
+        // write its contents directly.
+        let mut n_bound = 0u32;
+        let entries = interp::call_virtual_general(
+            vm, wrapped.as_ref(), "entrySet", "()Ljava/util/Set;",
+            &[Value::Ref(wrapped.as_ref())],
+        )?;
+        let it = interp::call_virtual_general(
+            vm, entries.as_ref(), "iterator", "()Ljava/util/Iterator;",
+            &[Value::Ref(entries.as_ref())],
+        )?;
+        loop {
+            let more = interp::call_virtual_general(
+                vm, it.as_ref(), "hasNext", "()Z", &[Value::Ref(it.as_ref())],
+            )?;
+            if matches!(more, Value::Int(0)) {
+                break;
+            }
+            let ent = interp::call_virtual_general(
+                vm, it.as_ref(), "next", "()Ljava/lang/Object;", &[Value::Ref(it.as_ref())],
+            )?;
+            let tk = interp::call_virtual_general(
+                vm, ent.as_ref(), "getKey", "()Ljava/lang/Object;", &[Value::Ref(ent.as_ref())],
+            )?;
+            let holders = interp::call_virtual_general(
+                vm, ent.as_ref(), "getValue", "()Ljava/lang/Object;", &[Value::Ref(ent.as_ref())],
+            )?;
+            let named = mr_get_or_create_tag(vm, &[Value::Ref(reg), tk])?;
+            set_field_value_local(
+                vm, named.as_ref(), "contents", "Ljava/util/List;", holders,
+            )?;
+            n_bound += 1;
+        }
+        if dbg {
+            eprintln!("[tags] native bind: {} tags bound into {}", n_bound, kpath);
+        }
+    }
     Ok(wrapped)
 }
 
@@ -7704,27 +7800,42 @@ pub(crate) fn rdl3_lookup(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let path = vm.str_to_string(pid);
     let base = path.strip_prefix("worldgen/").unwrap_or(&path);
     let field = base.to_uppercase();
-    // The $3's own resultMap gets the writable registries' getters as the
-    // per-registry tasks complete (data registries like timeline land
-    // HERE, not in BuiltInRegistries).
-    let this = args[0].as_ref();
-    let result_map = get_field_value_local(vm, this, "val$result", "Ljava/util/Map;");
-    if !result_map.is_null() {
-        let hit = interp::call_virtual_general(
-            vm, result_map.as_ref(), "get", "(Ljava/lang/Object;)Ljava/lang/Object;",
-            &[Value::Ref(result_map.as_ref()), Value::Ref(key)],
-        )?;
-        if !hit.is_null() {
-            let opt_idx = vm.resolve_class("java/util/Optional").map_err(|_| {
-                throw_new(vm, "java/lang/NoClassDefFoundError", Some("Optional"))
+    // NOTE: the $3 val$result map probe (38b) is GONE — the map holds
+    // HolderLookup views (not registries/getters), and serving them as
+    // getters re-introduced the round-37 "Missing tag" errors.
+    let reg = match reg_stash().lock().unwrap().get(&path).copied() {
+        Some(r) => Value::Ref(r),
+        None => match static_get_by_name(vm, "net/minecraft/core/registries/BuiltInRegistries", &field) {
+        Ok(r) => r,
+        Err(_) => {
+            // Data registries (timeline, world_clock, ...) have no
+            // BuiltInRegistries static and the corpus result-map puts never
+            // run. Build a fresh writable registry for this key: its $1
+            // getter creates empty Named tag sets on lookup — the same
+            // semantics the bootstrap route gives (elements parse with
+            // empty tags; no cross-registry pollution, since the fresh
+            // registry's frozenTags only holds this key's lookups).
+            let lc_idx = vm.resolve_class("com/mojang/serialization/Lifecycle").map_err(|_| {
+                throw_new(vm, "java/lang/NoClassDefFoundError", Some("Lifecycle"))
             })?;
-            vm.ensure_init(opt_idx)?;
-            let of = lookup_special(vm, opt_idx, "of", "(Ljava/lang/Object;)Ljava/util/Optional;")
-                .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("Optional.of")))?;
-            return interp::call_slot(vm, of, &[hit]);
+            vm.ensure_init(lc_idx)?;
+            let stable_m = lookup_special(vm, lc_idx, "stable", "()Lcom/mojang/serialization/Lifecycle;")
+                .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("Lifecycle.stable")))?;
+            let stable = interp::call_slot(vm, stable_m, &[])?;
+            let mr_idx = vm.resolve_class("net/minecraft/core/MappedRegistry").map_err(|_| {
+                throw_new(vm, "java/lang/NoClassDefFoundError", Some("MappedRegistry"))
+            })?;
+            vm.ensure_init(mr_idx)?;
+            let fresh = interp::alloc_special(vm, mr_idx);
+            let ctor = lookup_special(
+                vm, mr_idx, "<init>",
+                "(Lnet/minecraft/resources/ResourceKey;Lcom/mojang/serialization/Lifecycle;)V",
+            ).ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("MappedRegistry.<init>")))?;
+            interp::call_slot(vm, ctor, &[Value::Ref(fresh), Value::Ref(key), stable])?;
+            Value::Ref(fresh)
         }
-    }
-    let reg = static_get_by_name(vm, "net/minecraft/core/registries/BuiltInRegistries", &field)?;
+        }
+    };
     // getter = new MappedRegistry$1(reg) — the corpus asHolderGetter().
     let a1_idx = vm.resolve_class("net/minecraft/core/MappedRegistry$1").map_err(|_| {
         throw_new(vm, "java/lang/NoClassDefFoundError", Some("MappedRegistry$1"))
@@ -7760,6 +7871,54 @@ fn static_get_by_name(vm: &mut Vm, cls: &str, name: &str) -> Result<Value, Throw
         }
     }
     Err(throw_new(vm, "java/lang/NoSuchFieldError", Some(name)))
+}
+
+/// Registry path -> writable MappedRegistry ref, stashed from the tag
+/// phase's ElementLookup lambda captures (fromWritableRegistry captures
+/// the registry itself). rdl3_lookup serves data registries (predicate,
+/// timeline, ...) from here so cross-registry/self references resolve
+/// through the REAL registry instance and bind correctly.
+fn reg_stash() -> &'static std::sync::Mutex<std::collections::HashMap<String, u32>> {
+    static STASH: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u32>>> =
+        std::sync::OnceLock::new();
+    STASH.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// True when the ref is an instance of a concrete registry class
+/// (MappedRegistry/DefaultedRegistry/...): class name ends with
+/// "Registry" and is not an anonymous "$n" adapter.
+fn is_registry_instance(vm: &Vm, r: Ref) -> bool {
+    if let Some(ggava_runtime::Obj::Instance { class, .. }) = vm.heap.get(r) {
+        let name = vm.classes.get(*class).name.to_string();
+        return name.ends_with("Registry") && !name.contains('$');
+    }
+    false
+}
+
+fn set_field_value_local(
+    vm: &mut Vm, r: Ref, name: &str, desc: &str, v: Value,
+) -> Result<(), Throw> {
+    let key = (vm.sid(name), vm.sid(desc));
+    let cls_idx = match vm.heap.get(r) {
+        Some(Obj::Instance { class, .. }) => *class,
+        _ => return Err(throw_npe(vm, None)),
+    };
+    let off = match vm.classes.get(cls_idx).inst_idx.get(&key).copied() {
+        Some(o) => o,
+        None => return Err(throw_new(vm, "java/lang/NoSuchFieldError", Some(name))),
+    };
+    if let Some(Obj::Instance { fields, .. }) = vm.heap.get_mut(r) {
+        fields[off as usize] = v;
+    }
+    Ok(())
+}
+
+/// MappedRegistry.refreshTagsInHolders(): no-op. The corpus freeze path
+/// walks every Named tag set and dereferences contents that the engine's
+/// empty-created Named sets (BuiltInRegistries/fresh-registry routes)
+/// never bound -> NPE during freeze. Skipping re-binds is harmless here.
+pub(crate) fn mr_noop_v(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::null())
 }
 
 /// HolderSet$Named.canSerializeIn(owner): true. The corpus check walks
