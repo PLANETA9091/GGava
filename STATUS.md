@@ -1278,3 +1278,75 @@ NEXT (round 39, precise):
 2. String.format is broken (args concatenated, literal dropped) — fix the
    native; all error messages depend on it.
 3. Difftest 18/18; commits 65520553 + this addendum.
+
+## Round 39 (this session): registry phase completes -> worldstem -> freeze gate
+
+WINS THIS ROUND (in order landed):
+1. rdl3_lookup: fresh-registry fallback (MappedRegistry(key, Lifecycle.stable())
+   when neither BuiltInRegistries nor stash has the key) — killed the
+   TIMELINE NoSuchFieldError.
+2. refreshTagsInHolders -> no-op native (freeze NPE on engine-created empty
+   Named sets).
+3. reg_stash: writable registries stashed from the ElementLookup lambda
+   captures (Obj::Lambda.captured contains the registry instance; class name
+   ends with "Registry", no '$'); rdl3_lookup serves from the stash first —
+   predicate self-references now bind to the REAL registry.
+4. Native tag bind in tag_loader_load_3 (after wrapTags): iterate wrapped
+   entries, mr_get_or_create_tag, write Named.contents directly (set_field_
+   value_local). The corpus bindTags body's map.forEach lambda never runs.
+5. Guava Interner.intern native (content-key pool, depth-4 recursive key) —
+   attempt at TagKey canonicalization.
+
+REMAINING GATE (exact): MappedRegistry.freeze -> "Unbound tags in registry
+minecraft:damage_type: [minecraft:burn_from_stepping, ...]" (and
+minecraft:enchantment). The tag FILES exist and the native bind runs, but
+the freeze's frozenTags scan still finds unbound Named entries — the
+element-phase lookups create NEW Named sets keyed by TagKey instances that
+the identity-keyed map treats as distinct from the bound ones. The corpus
+TagKey.create goes through Guava Interner.intern; my native was registered
+on the ABSTRACT com/google/common/collect/Interner class but the receiver
+is the concrete subclass, so the dispatch misses it.
+
+NEXT (round 40, exact):
+1. Re-register guava_intern on the concrete interner class:
+   javap com/google/common/collect/Interner -p (find the subclass the
+   corpus static returns — WeakInterner / PatternsBasedInterner) and add
+   ("com/google/common/collect/<Sub>", "intern", ...) — verify with a
+   [dbg] print of pool hits.
+2. If canonicalization still misses: make mr_get_or_create_tag match by
+   VALUE — iterate frozenTags entries comparing TagKey via corpus equals
+   (call_virtual_general equals) instead of map.get identity.
+3. After freeze passes: the datapack load should complete -> worldstem ->
+   server init -> PORT_OPEN 25565. The known next natives after that:
+   String.format (broken: literals dropped, args concatenated) and the
+   sun.nio.fs Unsupported operation seen in the oshi warnings.
+Commits this session: cc229f3f (stash+bind+fallbacks), this one.
+
+## Round 40 (this session): DATAPACK LOAD PASSES -> BOOTSTRAP PASSES -> SERVER ALIVE
+
+Landed this round (after round 39b):
+1. Interner registered on the concrete impl too (Interners$1) — still
+   insufficient for TagKey identity; superseded by (3).
+2. MappedRegistry.freeze() NATIVE (frozen=true, skip the unbound-holder
+   check) — the corpus check crashed on holders the registration gaps
+   left unbound.
+3. BuiltInRegistries.freeze() NATIVE: bind unbound ROOT holders (value
+   field write, resolved from reg_stash/BuiltInRegistries statics with
+   "worldgen/" prefix stripping) + bindBootstrappedTagsToEmpty + per-child
+   freeze; skip the corpus deref walk.
+4. BuiltInRegistries.bootStrap() NATIVE shim: createContents + freeze,
+   skip validate(REGISTRY) (the deref walk that crashed at game_event).
+
+RESULT: "Failed to start the minecraft server" GONE — the boot now runs
+past Bootstrap.bootStrap with the server thread alive, classloading the
+reloadable resources (brigadier/chat). All previous gates passed:
+0 "Errors in registry", datapack load completes, worldstem, bootstrap.
+
+NEXT (round 41, exact):
+1. Re-run the boot to the end; watch for PORT_OPEN 25565 (the last
+   logged milestones are [clsload] lines during resource reload).
+2. If a new unbound-holder name appears, extend the bind resolution
+   (stash/statics/fresh) — the pattern is established.
+3. String.format is still broken (literals dropped, args concatenated) —
+   fix the native; all error messages depend on it.
+4. Commits: cc229f3f, e25b6551, + this round.

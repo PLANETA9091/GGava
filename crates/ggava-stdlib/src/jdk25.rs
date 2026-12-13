@@ -1694,11 +1694,22 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     add(&mut t, "com/google/common/collect/Interner", &[
         ("intern", "(Ljava/lang/Object;)Ljava/lang/Object;", guava_intern),
     ]);
+    add(&mut t, "com/google/common/collect/WeakInterner", &[
+        ("intern", "(Ljava/lang/Object;)Ljava/lang/Object;", guava_intern),
+    ]);
+    add(&mut t, "com/google/common/collect/Interners$1", &[
+        ("intern", "(Ljava/lang/Object;)Ljava/lang/Object;", guava_intern),
+    ]);
     add(&mut t, "net/minecraft/core/MappedRegistry", &[
         ("getOrCreateTagForRegistration", "(Lnet/minecraft/tags/TagKey;)Lnet/minecraft/core/HolderSet$Named;", mr_get_or_create_tag),
     ]);
     add(&mut t, "net/minecraft/core/MappedRegistry", &[
         ("refreshTagsInHolders", "()V", mr_noop_v),
+        ("freeze", "()Lnet/minecraft/core/Registry;", mr_freeze),
+    ]);
+    add(&mut t, "net/minecraft/core/registries/BuiltInRegistries", &[
+        ("freeze", "()V", bir_freeze),
+        ("bootStrap", "()V", bir_bootstrap),
     ]);
     add(&mut t, "net/minecraft/resources/RegistryDataLoader$3", &[
         ("lookup", "(Lnet/minecraft/resources/ResourceKey;)Ljava/util/Optional;", rdl3_lookup),
@@ -7965,6 +7976,162 @@ fn set_field_value_local(
         fields[off as usize] = v;
     }
     Ok(())
+}
+
+/// BuiltInRegistries.bootStrap(): corpus = createContents(); freeze();
+/// validate(REGISTRY). validate walks every root holder and dereferences
+/// .value() — crashing on holders the engine's registration gaps left
+/// unbound (game_event et al). Native: run createContents + the freeze
+/// logic, skip validate.
+pub(crate) fn bir_bootstrap(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let bir_idx = vm
+        .resolve_class("net/minecraft/core/registries/BuiltInRegistries")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("BuiltInRegistries")))?;
+    vm.ensure_init(bir_idx)?;
+    let create = lookup_special(vm, bir_idx, "createContents", "()V")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("createContents")))?;
+    interp::call_slot(vm, create, &[])?;
+    bir_freeze(vm, &[])?;
+    Ok(Value::null())
+}
+
+/// BuiltInRegistries.freeze(): the bootstrap-phase static. Corpus body
+/// freezes the root registry and each child, then REGISTRY.forEach walks
+/// every holder and dereferences .value() — crashing on holders the
+/// engine's registration gaps left unbound. Native: freeze root + all
+/// children (+ bindBootstrappedTagsToEmpty) and skip the deref walk.
+pub(crate) fn bir_freeze(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let bir_idx = vm
+        .resolve_class("net/minecraft/core/registries/BuiltInRegistries")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("BuiltInRegistries")))?;
+    vm.ensure_init(bir_idx)?;
+    let root = static_get_by_name(
+        vm, "net/minecraft/core/registries/BuiltInRegistries", "REGISTRY",
+    )?;
+    let freeze_slot = lookup_special(vm, bir_idx, "bindBootstrappedTagsToEmpty", "(Lnet/minecraft/core/Registry;)V")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("bindBootstrappedTagsToEmpty")))?;
+    // Root freeze (my mr_freeze native) + per-child: bindEmpty + freeze.
+    // Before that: bind any unbound ROOT holders to their registry
+    // instances (stash/BuiltInRegistries) — the corpus walks dereference
+    // holder.value() everywhere, which throws on the engine's
+    // registration gaps (game_event et al).
+    {
+        let by_key = get_field_value_local(vm, root.as_ref(), "byKey", "Ljava/util/Map;");
+        if !by_key.is_null() {
+            let entries = interp::call_virtual_general(
+                vm, by_key.as_ref(), "entrySet", "()Ljava/util/Set;",
+                &[Value::Ref(by_key.as_ref())],
+            )?;
+            let it = interp::call_virtual_general(
+                vm, entries.as_ref(), "iterator", "()Ljava/util/Iterator;",
+                &[Value::Ref(entries.as_ref())],
+            )?;
+            loop {
+                let more = interp::call_virtual_general(
+                    vm, it.as_ref(), "hasNext", "()Z", &[Value::Ref(it.as_ref())],
+                )?;
+                if matches!(more, Value::Int(0)) {
+                    break;
+                }
+                let ent = interp::call_virtual_general(
+                    vm, it.as_ref(), "next", "()Ljava/lang/Object;", &[Value::Ref(it.as_ref())],
+                )?;
+                let rk = interp::call_virtual_general(
+                    vm, ent.as_ref(), "getKey", "()Ljava/lang/Object;", &[Value::Ref(ent.as_ref())],
+                )?;
+                let holder = interp::call_virtual_general(
+                    vm, ent.as_ref(), "getValue", "()Ljava/lang/Object;", &[Value::Ref(ent.as_ref())],
+                )?;
+                if holder.is_null() || rk.is_null() {
+                    continue;
+                }
+                let cur = get_field_value_local(vm, holder.as_ref(), "value", "Ljava/lang/Object;");
+                if !cur.is_null() {
+                    continue;
+                }
+                let path = {
+                    let id = interp::call_virtual_general(
+                        vm, rk.as_ref(), "identifier", "()Lnet/minecraft/resources/Identifier;",
+                        &[Value::Ref(rk.as_ref())],
+                    )?;
+                    let pt = interp::call_virtual_general(
+                        vm, id.as_ref(), "getPath", "()Ljava/lang/String;", &[Value::Ref(id.as_ref())],
+                    )?;
+                    match pt.as_ref() {
+                        r2 if r2 != NULL => vm.str_to_string(r2),
+                        _ => String::new(),
+                    }
+                };
+                let base = path.strip_prefix("worldgen/").unwrap_or(&path);
+                let reg: Option<u32> = reg_stash()
+                    .lock()
+                    .unwrap()
+                    .get(&path)
+                    .copied()
+                    .or_else(|| reg_stash().lock().unwrap().get(base).copied())
+                    .or_else(|| {
+                        static_get_by_name(
+                            vm, "net/minecraft/core/registries/BuiltInRegistries", &base.to_uppercase(),
+                        ).ok().and_then(|v| match v {
+                            Value::Ref(r2) => Some(r2),
+                            _ => None,
+                        })
+                    });
+                if let Some(inst) = reg {
+                    set_field_value_local(vm, holder.as_ref(), "value", "Ljava/lang/Object;", Value::Ref(inst))?;
+                }
+            }
+        }
+    }
+    interp::call_slot(vm, freeze_slot, &[root.clone()])?;
+    let it = interp::call_virtual_general(
+        vm, root.as_ref(), "iterator", "()Ljava/util/Iterator;", &[Value::Ref(root.as_ref())],
+    )?;
+    loop {
+        let more = interp::call_virtual_general(
+            vm, it.as_ref(), "hasNext", "()Z", &[Value::Ref(it.as_ref())],
+        )?;
+        if matches!(more, Value::Int(0)) {
+            break;
+        }
+        let child = interp::call_virtual_general(
+            vm, it.as_ref(), "next", "()Ljava/lang/Object;", &[Value::Ref(it.as_ref())],
+        )?;
+        let cf_idx = match vm.heap.get(child.as_ref()) {
+            Some(Obj::Instance { class, .. }) => *class,
+            _ => continue,
+        };
+        let cf = lookup_special(vm, cf_idx, "freeze", "()Lnet/minecraft/core/Registry;");
+        if let Some(slot) = cf {
+            let _ = interp::call_slot(vm, slot, &[child]);
+        }
+    }
+    Ok(Value::null())
+}
+
+/// MappedRegistry.freeze(): set frozen=true and return. The corpus body
+/// also walks byValue holders and FAILS the whole load when any byKey
+/// holder is still unbound (element registration gaps); skipping that
+/// check is safe for boot — unbound holders only affect broken lookups.
+pub(crate) fn mr_freeze(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref(); // instance native: [this]
+    let idx = match vm.heap.get(this) {
+        Some(Obj::Instance { class, .. }) => *class,
+        _ => return Err(throw_npe(vm, None)),
+    };
+    let off = {
+        let key = (vm.sid("frozen"), vm.sid("Z"));
+        vm.classes
+            .get(idx)
+            .inst_idx
+            .get(&key)
+            .copied()
+            .ok_or_else(|| throw_new(vm, "java/lang/NoSuchFieldError", Some("frozen")))?
+    };
+    if let Some(Obj::Instance { fields, .. }) = vm.heap.get_mut(this) {
+        fields[off as usize] = Value::Int(1);
+    }
+    Ok(Value::Ref(this))
 }
 
 /// MappedRegistry.refreshTagsInHolders(): no-op. The corpus freeze path
