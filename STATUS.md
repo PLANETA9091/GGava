@@ -1249,3 +1249,32 @@ NEXT (round 39, exact):
    Find the String.format engine native and fix the %s substitution —
    error messages everywhere depend on it.
 4. Difftest stayed 18/18 through all changes; commits 8bbaff77 + this round.
+
+## Round 38 addendum: data-registry getters still unsolved
+
+- Tried GAME_EVENT fallback for keys missing from BuiltInRegistries: made it
+  WORSE (20 registry errors — codecs resolved tags against the wrong registry
+  and required-entry validation failed). REVERTED.
+- Tried the $3 val$result map first (the corpus puts land there after each
+  per-registry task completes): the map is EMPTY in practice (the
+  thenAccept/task-completion callbacks never put), so data registries
+  (timeline, world_clock, villager_trade, ...) still have NO getter ->
+  back to 7 "Missing tag" registry errors. KEPT (harmless, preferred
+  once the puts run).
+
+NEXT (round 39, precise):
+1. The data registries' writable registries DO exist (their element tasks
+   ran, 0 errors for them before the getter lookup). Find where the corpus
+   holds them: the loadContentsFromManager frame creates the writable
+   registries; the $3 val$result puts are `lambda$load$N` bodies that never
+   run. Two viable hooks: (a) override
+   ParallelMapTransform/CompletableFuture completion natives so the
+   thenAccept(r -> result.put(r.key(), r.asHolderGetter())) lambdas execute;
+   or (b) at MY tag/element natives, remember each registry's writable
+   instance in a global map (key -> Ref) and serve rdl3_lookup from it.
+   (b) is engine-local and deterministic: tag_loader_load_3 receives
+   (rm, key, lookup) — no registry; but the ELEMENT phase natives (round 33)
+   receive the registry — check which and stash it.
+2. String.format is broken (args concatenated, literal dropped) — fix the
+   native; all error messages depend on it.
+3. Difftest 18/18; commits 65520553 + this addendum.

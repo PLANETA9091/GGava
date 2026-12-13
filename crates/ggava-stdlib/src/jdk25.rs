@@ -7704,6 +7704,26 @@ pub(crate) fn rdl3_lookup(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let path = vm.str_to_string(pid);
     let base = path.strip_prefix("worldgen/").unwrap_or(&path);
     let field = base.to_uppercase();
+    // The $3's own resultMap gets the writable registries' getters as the
+    // per-registry tasks complete (data registries like timeline land
+    // HERE, not in BuiltInRegistries).
+    let this = args[0].as_ref();
+    let result_map = get_field_value_local(vm, this, "val$result", "Ljava/util/Map;");
+    if !result_map.is_null() {
+        let hit = interp::call_virtual_general(
+            vm, result_map.as_ref(), "get", "(Ljava/lang/Object;)Ljava/lang/Object;",
+            &[Value::Ref(result_map.as_ref()), Value::Ref(key)],
+        )?;
+        if !hit.is_null() {
+            let opt_idx = vm.resolve_class("java/util/Optional").map_err(|_| {
+                throw_new(vm, "java/lang/NoClassDefFoundError", Some("Optional"))
+            })?;
+            vm.ensure_init(opt_idx)?;
+            let of = lookup_special(vm, opt_idx, "of", "(Ljava/lang/Object;)Ljava/util/Optional;")
+                .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("Optional.of")))?;
+            return interp::call_slot(vm, of, &[hit]);
+        }
+    }
     let reg = static_get_by_name(vm, "net/minecraft/core/registries/BuiltInRegistries", &field)?;
     // getter = new MappedRegistry$1(reg) — the corpus asHolderGetter().
     let a1_idx = vm.resolve_class("net/minecraft/core/MappedRegistry$1").map_err(|_| {
