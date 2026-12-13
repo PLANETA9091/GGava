@@ -7275,7 +7275,8 @@ pub(crate) fn tag_loader_load_raw(vm: &mut Vm, loader: Ref, _rm: Ref) -> Result<
                 let fname = fpath.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
                 if !fname.ends_with(".json") { continue; }
                 count_files += 1;
-                let tag_key = format!("{}:{}/{}", ns, dir_s, fname.trim_end_matches(".json"));
+                let tag_sub = dir_s.strip_prefix("tags/").unwrap_or(&dir_s);
+                let tag_key = format!("{}:{}/{}", ns, tag_sub, fname.trim_end_matches(".json"));
                 // Read + parse the tag file via the corpus JSON chain.
                 let bytes = match std::fs::read(&fpath) {
                     Ok(b) => b,
@@ -7284,10 +7285,20 @@ pub(crate) fn tag_loader_load_raw(vm: &mut Vm, loader: Ref, _rm: Ref) -> Result<
                 let text = String::from_utf8_lossy(&bytes).to_string();
                 let json = match tag_parse_json_text(vm, &text) {
                     Ok(v) => v,
-                    Err(_) => { parse_fail += 1; continue; }
+                    Err(t) => {
+                        if dbg {
+                            let hdr = ggava_runtime::helpers::throwable_to_string(vm, t.exc);
+                            eprintln!("[tags] json fail {}: {}", tag_key, hdr);
+                        }
+                        parse_fail += 1;
+                        continue;
+                    }
                 };
                 // list = map.get(tagKey) or new ArrayList
-                let tk_ref = vm.jstring_utf8(&tag_key);
+                let tk_ref = match tag_identifier(vm, &tag_key) {
+                    Ok(v) => v.as_ref(),
+                    Err(_) => { parse_fail += 1; continue; }
+                };
                 let mut list: Value = interp::call_virtual_general(
                     vm, map, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[Value::Ref(map), Value::Ref(tk_ref)],
                 )?;
@@ -7309,7 +7320,14 @@ pub(crate) fn tag_loader_load_raw(vm: &mut Vm, loader: Ref, _rm: Ref) -> Result<
                 // TagFile.CODEC.parse(new Dynamic(JsonOps, json)).getOrThrow()
                 let tagfile = match tag_parse_tagfile(vm, json.as_ref()) {
                     Ok(v) => v.as_ref(),
-                    Err(_) => { parse_fail += 1; continue; }
+                    Err(t) => {
+                        if dbg {
+                            let hdr = ggava_runtime::helpers::throwable_to_string(vm, t.exc);
+                            eprintln!("[tags] codec fail {}: {}", tag_key, hdr);
+                        }
+                        parse_fail += 1;
+                        continue;
+                    }
                 };
                 let rep = interp::call_virtual_general(vm, tagfile, "replace", "()Z", &[Value::Ref(tagfile)])?.as_int();
                 if rep != 0 {
@@ -7343,6 +7361,83 @@ pub(crate) fn tag_loader_load_raw(vm: &mut Vm, loader: Ref, _rm: Ref) -> Result<
         eprintln!("[tags] raw(load) scanned_files={} parse_fail={} size={}", count_files, parse_fail, n);
     }
     Ok(Value::Ref(map))
+}
+
+/// Native TagLoader.build(raw): per tag id, call the corpus
+/// tryBuildTag(elementLookup, entries) -> Either; take right() as the
+/// built list. The corpus build() runs a DependencySorter + stream
+/// pipeline that returns empty in the parallel task threads; element
+/// references dominate in practice, and tryBuildTag is corpus-safe.
+pub(crate) fn tag_loader_build_native(vm: &mut Vm, loader: Ref, raw: Ref) -> Result<Value, Throw> {
+    let hm_idx = vm.resolve_class("java/util/HashMap").map_err(|_| {
+        throw_new(vm, "java/lang/NoClassDefFoundError", Some("HashMap"))
+    })?;
+    vm.ensure_init(hm_idx)?;
+    let out = interp::alloc_special(vm, hm_idx);
+    let out_ctor = lookup_special(vm, hm_idx, "<init>", "()V")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("HashMap.<init>")))?;
+    interp::call_slot(vm, out_ctor, &[Value::Ref(out)])?;
+
+    // tryBuildTag wants a TagEntry$Lookup — the corpus build() builds the
+    // anonymous TagLoader$1(loader, out) whose tag() reads back the out map.
+    let a1_idx = vm.resolve_class("net/minecraft/tags/TagLoader$1").map_err(|_| {
+        throw_new(vm, "java/lang/NoClassDefFoundError", Some("TagLoader$1"))
+    })?;
+    vm.ensure_init(a1_idx)?;
+    let visitor = interp::alloc_special(vm, a1_idx);
+    let v_ctor = lookup_special(vm, a1_idx, "<init>", "(Lnet/minecraft/tags/TagLoader;Ljava/util/Map;)V")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("TagLoader$1.<init>")))?;
+    interp::call_slot(vm, v_ctor, &[Value::Ref(visitor), Value::Ref(loader), Value::Ref(out)])?;
+
+    let tl_idx = vm.resolve_class("net/minecraft/tags/TagLoader").map_err(|_| {
+        throw_new(vm, "java/lang/NoClassDefFoundError", Some("TagLoader"))
+    })?;
+    let tbt_key = (vm.sid("tryBuildTag"), vm.sid("(Lnet/minecraft/tags/TagEntry$Lookup;Ljava/util/List;)Lcom/mojang/datafixers/util/Either;"));
+    let tbt = vm
+        .classes
+        .get(tl_idx)
+        .method_index
+        .get(&tbt_key)
+        .map(|&mi| vm.classes.get(tl_idx).methods[mi as usize])
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("tryBuildTag")))?;
+
+    let entry_set = interp::call_virtual_general(vm, raw, "entrySet", "()Ljava/util/Set;", &[Value::Ref(raw)])?.as_ref();
+    // Two passes: the visitor's tag() reads back the out map, so building
+    // element-only tags first lets tag-in-tag references resolve.
+    let mut pass = 0;
+    while pass < 2 {
+        pass += 1;
+        let it = interp::call_virtual_general(vm, entry_set, "iterator", "()Ljava/util/Iterator;", &[Value::Ref(entry_set)])?.as_ref();
+        loop {
+            let has = interp::call_virtual_general(vm, it, "hasNext", "()Z", &[Value::Ref(it)])?.as_int();
+            if has == 0 { break; }
+            let entry = interp::call_virtual_general(vm, it, "next", "()Ljava/lang/Object;", &[Value::Ref(it)])?.as_ref();
+            let id = interp::call_virtual_general(vm, entry, "getKey", "()Ljava/lang/Object;", &[Value::Ref(entry)])?.as_ref();
+            let entries = interp::call_virtual_general(vm, entry, "getValue", "()Ljava/lang/Object;", &[Value::Ref(entry)])?.as_ref();
+        let either = interp::call_slot(vm, tbt, &[Value::Ref(loader), Value::Ref(visitor), Value::Ref(entries)])?.as_ref();
+        let opt = interp::call_virtual_general(vm, either, "right", "()Ljava/util/Optional;", &[Value::Ref(either)])?.as_ref();
+        let right = interp::call_virtual_general(vm, opt, "orElse", "(Ljava/lang/Object;)Ljava/lang/Object;", &[Value::Ref(opt), Value::null()])?;
+        if !right.is_null() {
+            interp::call_virtual_general(
+                vm, out, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+                &[Value::Ref(out), Value::Ref(id), right],
+            )?;
+        }
+        }
+    }
+    Ok(Value::Ref(out))
+}
+
+/// net.minecraft.resources.Identifier.parse(String) via the corpus static.
+fn tag_identifier(vm: &mut Vm, s: &str) -> Result<Value, Throw> {
+    let idx = vm.resolve_class("net/minecraft/resources/Identifier").map_err(|_| {
+        throw_new(vm, "java/lang/NoClassDefFoundError", Some("Identifier"))
+    })?;
+    vm.ensure_init(idx)?;
+    let slot = lookup_special(vm, idx, "parse", "(Ljava/lang/String;)Lnet/minecraft/resources/Identifier;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("Identifier.parse")))?;
+    let s_ref = vm.jstring_utf8(s);
+    interp::call_slot(vm, slot, &[Value::Ref(s_ref)])
 }
 
 /// StrictJsonParser.parse over an in-memory string (StringReader).
@@ -7385,7 +7480,7 @@ fn tag_parse_json(vm: &mut Vm, reader: Ref) -> Result<Value, Throw> {
 /// TagFile.CODEC.parse(new Dynamic(JsonOps.INSTANCE, json)).getOrThrow().
 fn tag_parse_tagfile(vm: &mut Vm, json: Ref) -> Result<Value, Throw> {
     let codec = static_get_named(vm, "net/minecraft/tags/TagFile", "CODEC", "Lcom/mojang/serialization/Codec;")?;
-    let ops = static_get_named(vm, "com/mojang/serialization/JsonOps", "INSTANCE", "Lcom/mojang/serialization/DynamicOps;")?;
+    let ops = static_get_named(vm, "com/mojang/serialization/JsonOps", "INSTANCE", "Lcom/mojang/serialization/JsonOps;")?;
     let dyn_idx = vm.resolve_class("com/mojang/serialization/Dynamic").map_err(|_| {
         throw_new(vm, "java/lang/NoClassDefFoundError", Some("Dynamic"))
     })?;
@@ -7496,7 +7591,7 @@ pub(crate) fn tag_loader_load_3(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
     let raw = tag_loader_load_raw(vm, loader, rm.as_ref())?;
     if dbg { dbg_map_size(vm, raw.as_ref(), "raw(load)"); }
 
-    let built = interp::call_virtual_general(vm, loader, "build", "(Ljava/util/Map;)Ljava/util/Map;", &[Value::Ref(loader), raw])?;
+    let built = tag_loader_build_native(vm, loader, raw.as_ref())?;
     if dbg { dbg_map_size(vm, built.as_ref(), "built(build)"); }
 
     let wrap_slot = lookup_special(vm, idx, "wrapTags", "(Lnet/minecraft/resources/ResourceKey;Ljava/util/Map;)Ljava/util/Map;")
@@ -10151,7 +10246,11 @@ pub(crate) fn bcl_find_misc_resource(vm: &mut Vm, args: &[Value]) -> Result<Valu
         for root in dir_roots {
             let full = root.join(&name);
             if full.exists() {
-                let full_s = full.to_string_lossy().to_string();
+                // ABSOLUTE: the corpus Paths.get(URI) turns a relative
+                // file: URI into a leading-slash path that does not exist.
+                let full_s = std::fs::canonicalize(&full)
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_else(|_| full.to_string_lossy().to_string());
                 let url = make_url(vm, &full_s)?;
                 let add_key = (vm.sid("add"), vm.sid("(Ljava/lang/Object;)Z"));
                 let slot = vm

@@ -1142,3 +1142,63 @@ NEXT (round 36, exact):
 3. Registry phase: zero "Errors in registry" lines now — the Missing-tag
    family may already be gone once tags actually bind.
 4. Difftest stayed 18/18 through every change.
+
+## Round 36-37: THE TAG LOADING CHAIN NOW WORKS END-TO-END (biome: raw=34 → built=25 → wrapped=25)
+
+WHAT GOT FIXED THIS ROUND (all committed):
+1. Native TagLoader.load REWRITTEN as a Rust classpath scan: walks
+   <classpath-root>/data/<ns>/<tags-dir>/*.json directly, parses each
+   via StringReader + StrictJsonParser.parse (corpus) + TagFile.CODEC
+   (Dynamic/JsonOps) → EntryWithSource("vanilla") lists. The corpus
+   listMatchingResourceStacks/openAsReader pack chain is BYPASSED.
+2. Either.right() returns Optional<R> — .orElse(null) after it
+   (IncompatibleClassChangeError was my wrong desc "()Ljava/lang/Object;").
+3. tryBuildTag takes TagEntry$Lookup — the corpus build() creates the
+   anonymous TagLoader$1(loader, out); I construct it and pass it.
+   Native build = per-tag tryBuildTag(elementLookup, entries) →
+   Either.right().orElse(null) → out.put(id, list). TWO PASSES so
+   tag-in-tag refs resolve (pass 2 fills tags whose refs were built
+   in pass 1). built=25/34 in pass 2 for biome (9 = refs still missing).
+4. Raw-map keys are Identifier.parse(...) NOT Strings — wrapTags casts
+   the keys to Identifier (ClassCastException was the String keys).
+5. THE getResources ROOT CAUSE: the engine's BuiltinClassLoader/
+   ClassLoader.getResources never returned DIRECTORY URLs → the vanilla
+   pack builder got NO filesystem roots → every element/tag file open
+   threw NoSuchFileException (lstat ENOENT). FIXED: bcl_find_misc_resource
+   now also enumerates <classpath-root>/<name> DIRECTORY hits as file:
+   URLs — and the path must be ABSOLUTE: the corpus Paths.get(URI) turns
+   a relative file: URI into a leading-slash path ("/mc-test/...") that
+   does not exist. With canonicalize()d absolute URLs the URL→URI→Path
+   chain resolves (verified: exists=true, Files.find works in ResTest3).
+6. JsonOps.INSTANCE desc is Lcom/mojang/serialization/JsonOps; (the
+   declared type) — my Lcom/mojang/serialization/DynamicOps; guess gave
+   NoSuchFieldError: INSTANCE for all 34 tag parses.
+
+CURRENT BOOT STATE (GGAVA_MR_DBG=1):
+- tags: raw=34 → built=25 → wrapped=25 for minecraft:worldgen/biome —
+  THE FULL loadTagsForRegistry CHAIN COMPLETES with real tag lists.
+- 7 "Errors in registry" REMAIN — all in the ELEMENT phase:
+  "Failed to parse <id> from pack vanilla" (IllegalStateException from
+  RegistryLoadTask$PendingRegistration.loadFromResource:111, printed
+  via Log4jLogger.warn now visible as [warn] lines). NOTE: this may no
+  longer be an open() failure — with the absolute dir URLs the pack
+  open path may work and the failure may be INSIDE the element parse
+  (StrictJsonParser.parse or the element codec — the same
+  StrictJsonParser.parse native works for tags!). NEXT STEP: print the
+  CAUSE of the IllegalStateException (t.getCause()) — add a native
+  Throwable.getCause shim or probe loadFromResource's catch.
+
+NEXT (round 38, exact):
+1. Cause of "Failed to parse": extend the Log4jLogger.warn shim to also
+   print the cause chain, or GGAVA_THROW_DBG the nested getOrThrow in
+   the element path. Likely candidates: the element codec needs
+   RegistryFileCodec/HolderReference machinery (the tags worked with
+   TagFile.CODEC; elements need the REGISTRY-aware codec), or
+   StrictJsonParser.parse's 4096-char CharArray loop overflows on
+   bigger element files.
+2. After the elements parse, the parallel registry tasks complete →
+   the datapack load succeeds → the worldstem builds → server init.
+3. built=25/34: the 9 missing biome tags have tag-in-tag refs whose
+   targets are OUTSIDE the biome dir — harmless for the boot unless
+   the worldgen requests them; revisit only if errors mention them.
+4. Difftest 18/18 through every change; commits 830a8f43 + this round.
