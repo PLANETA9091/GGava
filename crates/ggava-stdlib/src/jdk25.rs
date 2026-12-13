@@ -1717,6 +1717,12 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         // deref walk crashes. Skipping is safe for boot.
         ("validate", "()V", mr_noop_v),
     ]);
+    add(&mut t, "net/minecraft/world/level/storage/loot/parameters/LootContextParamSets", &[
+        // Same validator family: walks the loot-context registry holders
+        // and derefs them; skip for boot (the last validator in
+        // Bootstrap.bootStrap, after CreativeModeTabs.validate).
+        ("validate", "()V", mr_noop_v),
+    ]);
     add(&mut t, "net/minecraft/resources/RegistryDataLoader$3", &[
         ("lookup", "(Lnet/minecraft/resources/ResourceKey;)Ljava/util/Optional;", rdl3_lookup),
     ]);
