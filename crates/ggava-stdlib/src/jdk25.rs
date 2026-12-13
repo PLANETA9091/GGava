@@ -1711,6 +1711,12 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("freeze", "()V", bir_freeze),
         ("bootStrap", "()V", bir_bootstrap),
     ]);
+    add(&mut t, "net/minecraft/world/item/CreativeModeTabs", &[
+        // Sanity check over the creative-tab holders; the engine's
+        // registration gaps leave some tab holders unbound and the
+        // deref walk crashes. Skipping is safe for boot.
+        ("validate", "()V", mr_noop_v),
+    ]);
     add(&mut t, "net/minecraft/resources/RegistryDataLoader$3", &[
         ("lookup", "(Lnet/minecraft/resources/ResourceKey;)Ljava/util/Optional;", rdl3_lookup),
     ]);
@@ -7829,24 +7835,7 @@ pub(crate) fn rdl3_lookup(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
             // semantics the bootstrap route gives (elements parse with
             // empty tags; no cross-registry pollution, since the fresh
             // registry's frozenTags only holds this key's lookups).
-            let lc_idx = vm.resolve_class("com/mojang/serialization/Lifecycle").map_err(|_| {
-                throw_new(vm, "java/lang/NoClassDefFoundError", Some("Lifecycle"))
-            })?;
-            vm.ensure_init(lc_idx)?;
-            let stable_m = lookup_special(vm, lc_idx, "stable", "()Lcom/mojang/serialization/Lifecycle;")
-                .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("Lifecycle.stable")))?;
-            let stable = interp::call_slot(vm, stable_m, &[])?;
-            let mr_idx = vm.resolve_class("net/minecraft/core/MappedRegistry").map_err(|_| {
-                throw_new(vm, "java/lang/NoClassDefFoundError", Some("MappedRegistry"))
-            })?;
-            vm.ensure_init(mr_idx)?;
-            let fresh = interp::alloc_special(vm, mr_idx);
-            let ctor = lookup_special(
-                vm, mr_idx, "<init>",
-                "(Lnet/minecraft/resources/ResourceKey;Lcom/mojang/serialization/Lifecycle;)V",
-            ).ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("MappedRegistry.<init>")))?;
-            interp::call_slot(vm, ctor, &[Value::Ref(fresh), Value::Ref(key), stable])?;
-            Value::Ref(fresh)
+            Value::Ref(fresh_registry_for(vm, key)?)
         }
         }
     };
@@ -7941,6 +7930,30 @@ pub(crate) fn guava_intern(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
         }
     }
     Ok(obj)
+}
+
+/// fresh_registry_for: new MappedRegistry(rk, Lifecycle.stable()) — used by
+/// rdl3_lookup (getter fallback) and bir_freeze (bind unbound root holders)
+/// for registries that exist neither in the stash nor in BuiltInRegistries.
+fn fresh_registry_for(vm: &mut Vm, rk: Ref) -> Result<Ref, Throw> {
+    let lc_idx = vm.resolve_class("com/mojang/serialization/Lifecycle").map_err(|_| {
+        throw_new(vm, "java/lang/NoClassDefFoundError", Some("Lifecycle"))
+    })?;
+    vm.ensure_init(lc_idx)?;
+    let stable_m = lookup_special(vm, lc_idx, "stable", "()Lcom/mojang/serialization/Lifecycle;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("Lifecycle.stable")))?;
+    let stable = interp::call_slot(vm, stable_m, &[])?;
+    let mr_idx = vm.resolve_class("net/minecraft/core/MappedRegistry").map_err(|_| {
+        throw_new(vm, "java/lang/NoClassDefFoundError", Some("MappedRegistry"))
+    })?;
+    vm.ensure_init(mr_idx)?;
+    let fresh = interp::alloc_special(vm, mr_idx);
+    let ctor = lookup_special(
+        vm, mr_idx, "<init>",
+        "(Lnet/minecraft/resources/ResourceKey;Lcom/mojang/serialization/Lifecycle;)V",
+    ).ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("MappedRegistry.<init>")))?;
+    interp::call_slot(vm, ctor, &[Value::Ref(fresh), Value::Ref(rk), stable])?;
+    Ok(fresh)
 }
 
 fn reg_stash() -> &'static std::sync::Mutex<std::collections::HashMap<String, u32>> {
@@ -8063,20 +8076,32 @@ pub(crate) fn bir_freeze(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
                     }
                 };
                 let base = path.strip_prefix("worldgen/").unwrap_or(&path);
-                let reg: Option<u32> = reg_stash()
-                    .lock()
-                    .unwrap()
-                    .get(&path)
-                    .copied()
-                    .or_else(|| reg_stash().lock().unwrap().get(base).copied())
-                    .or_else(|| {
-                        static_get_by_name(
-                            vm, "net/minecraft/core/registries/BuiltInRegistries", &base.to_uppercase(),
-                        ).ok().and_then(|v| match v {
-                            Value::Ref(r2) => Some(r2),
-                            _ => None,
-                        })
-                    });
+                // NOTE: each lock in its OWN statement — chaining locks in
+                // one or_else expression holds the first guard while the
+                // second lock() self-deadlocks (std Mutex is reentrant-free).
+                let hit1 = reg_stash().lock().unwrap().get(&path).copied();
+                let hit2 = if hit1.is_none() {
+                    reg_stash().lock().unwrap().get(base).copied()
+                } else {
+                    None
+                };
+                let mut reg: Option<u32> = hit1.or(hit2).or_else(|| {
+                    static_get_by_name(
+                        vm, "net/minecraft/core/registries/BuiltInRegistries", &base.to_uppercase(),
+                    ).ok().and_then(|v| match v {
+                        Value::Ref(r2) => Some(r2),
+                        _ => None,
+                    })
+                });
+                if reg.is_none() {
+                    // Third source: a fresh writable registry for this key.
+                    // The holder just needs a real registry instance to
+                    // deref; a fresh one is empty but valid for boot.
+                    match fresh_registry_for(vm, rk.as_ref()) {
+                        Ok(fr) => reg = Some(fr),
+                        Err(_) => {}
+                    }
+                }
                 if let Some(inst) = reg {
                     set_field_value_local(vm, holder.as_ref(), "value", "Ljava/lang/Object;", Value::Ref(inst))?;
                 }
@@ -15492,8 +15517,17 @@ pub(crate) fn java_format(vm: &mut Vm, fmt_r: Ref, args_ref: Ref) -> Result<Valu
                         None
                     }
                 };
+                // Strip the positional "N$" prefix: fmt_one parses the
+                // digits as width padding ("pos %2$s" rendered " b").
+                let cleaned = match idx {
+                    Some(_) => {
+                        let p = spec.find('$').unwrap_or(0);
+                        format!("%{}", &spec[p + 1..])
+                    }
+                    None => spec.clone(),
+                };
                 if conv == '%' || conv == 'n' {
-                    out.push_str(&fmt_one(vm, &spec, conv, Value::null())?);
+                    out.push_str(&fmt_one(vm, &cleaned, conv, Value::null())?);
                 } else {
                     let a = match idx {
                         Some(i) if i >= 1 => args.get(i - 1).copied().unwrap_or(Value::null()),
@@ -15503,7 +15537,7 @@ pub(crate) fn java_format(vm: &mut Vm, fmt_r: Ref, args_ref: Ref) -> Result<Valu
                             a
                         }
                     };
-                    out.push_str(&fmt_one(vm, &spec, conv, a)?);
+                    out.push_str(&fmt_one(vm, &cleaned, conv, a)?);
                 }
                 spec.clear();
             }

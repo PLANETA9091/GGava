@@ -560,8 +560,14 @@ pub fn run_until(vm: &mut Vm, base: usize) -> Result<Value, Throw> {
                 let now = std::time::Instant::now();
                 if now.duration_since(last_spin_print).as_millis() > 2000 {
                     last_spin_print = now;
-                    if let Some(f) = vm.frames.last() {
-                        eprintln!("[spin] depth={} at {}::{} bc_pc={}", vm.frames.len(), vm.classes.get(f.slot.class_idx).name, vm.name_int(f.slot.name_id), f.pc);
+                    for (fi, fr) in vm.frames.iter().rev().take(14).enumerate() {
+                        let cls = vm.classes.get(fr.slot.class_idx);
+                        let mname = cls
+                            .methods
+                            .get(fr.slot.method_idx as usize)
+                            .map(|m| vm.name_int(m.name_id))
+                            .unwrap_or_default();
+                        eprintln!("[spin{}] {}::{} pc={}", fi, cls.name, mname, fr.pc);
                     }
                 }
             }

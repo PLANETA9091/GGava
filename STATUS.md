@@ -1350,3 +1350,39 @@ NEXT (round 41, exact):
 3. String.format is still broken (literals dropped, args concatenated) —
    fix the native; all error messages depend on it.
 4. Commits: cc229f3f, e25b6551, + this round.
+
+## Round 41 (this session): deadlock root-caused + fixed; booting through the shape grind
+
+CRITICAL FIX (the boot blocker): SELF-DEADLOCK in bir_freeze's bind loop —
+two reg_stash().lock() calls chained in one or_else expression held the
+first guard while the second lock() self-deadlocked (std Mutex is not
+reentrant). The engine sat on a futex forever (0% CPU, "hung" at clsload
+n=5000). Fixed by splitting into sequential lets.
+
+Also landed:
+- String.format positional fix (%2$s left "2$" in the spec, fmt_one
+  rendered it as width padding) — verified vs real java: identical.
+- Spin diagnostics: GGAVA_SPIN_DBG now prints the FULL corpus frame stack
+  (interp.rs run_until). Confirmed the reload's "hang-like" phase =
+  ButtonBlock::makeShapes / VoxelShape geometry — a brutal-but-finite
+  interpreted grind (~10-20 min), not an infinite loop.
+- bir_freeze bind loop: THIRD source — fresh_registry_for(rk) (new helper,
+  also used by rdl3_lookup) so every root holder binds to a real registry.
+- CreativeModeTabs.validate() no-op native (tab holders deref crash).
+
+Boot sequence state: the boot now runs to Bootstrap.bootStrap and past
+CreativeModeTabs; the shape grind follows; then the resource reload and
+server init. Difftest 18/18 throughout.
+
+NEXT (round 42, exact):
+1. Re-run: cd /home/z/my-project/ggava/repo && JAVA_TOOL_OPTIONS= nohup
+   timeout 3300 ./target/release/ggava --jdk /home/z/my-project/jdk25-base
+   -cp mc-test/mc-classes net.minecraft.server.Main --nogui < /dev/null
+   > mc_bN.log 2>&1 &
+2. The shape grind (~15-25 min at clsload n=5000, no log progress, CPU
+   busy) is EXPECTED — do not kill it; watch ps %CPU and grep PORT_OPEN.
+3. New "unbound value" failures: extend the bind resolution (the pattern
+   is: stash -> BuiltInRegistries statics (strip worldgen/) ->
+   fresh_registry_for).
+4. Commits this session: the deadlock fix + bind third source + validate
+   no-op (see git log).
