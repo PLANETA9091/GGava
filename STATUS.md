@@ -1202,3 +1202,50 @@ NEXT (round 38, exact):
    targets are OUTSIDE the biome dir — harmless for the boot unless
    the worldgen requests them; revisit only if errors mention them.
 4. Difftest 18/18 through every change; commits 830a8f43 + this round.
+
+## Round 38: ELEMENT PHASE PASSES (0 "Errors in registry") — datapack load moves to TIMELINE
+
+WHAT GOT FIXED THIS ROUND:
+1. Warn shim now prints cause chains (the [warn] ... | cause | cause format).
+   The element failure message was revealed as "Caused by: Missing tag: X in Y".
+2. RegistryDataLoader$3.lookup(ResourceKey) -> Optional<HolderGetter> NATIVE.
+   The corpus $3 wraps a resultMap filled by per-registry task lambdas that
+   never run in the engine, so EVERY cross-registry tag getter (block/item
+   tags resolved inside dimension/enchantment codecs) returned empty ->
+   "Missing tag" -> IllegalStateException in loadFromResource -> 7 registry
+   errors -> "Failed to load datapacks". The native routes the key through
+   the BOOTSTRAP: key path -> BuiltInRegistries static field (static_get_by_name,
+   name-only lookup, "worldgen/" prefix stripped, uppercase) -> new
+   MappedRegistry$1(reg) getter -> Optional.of(getter). NOTE: instance
+   natives receive [this, arg] (NO null placeholder — only static natives
+   get the placeholder).
+3. HolderSet$Named.canSerializeIn(owner) -> true (the corpus owner-identity
+   check cross-codec boundaries; all registries are in-process here).
+4. log4j_warn: non-String refs get toString + getCause() chain (5 deep).
+
+CURRENT BOOT STATE: registry phase completes with ZERO errors; the boot now
+fails at: "NoSuchFieldError: TIMELINE" — thrown by MY OWN rdl3_lookup for
+registry keys that have NO BuiltInRegistries static (the timeline registry
+is a DATA registry not present in BuiltInRegistries — the class has 100
+static finals, none TIMELINE; javap confirms).
+
+NEXT (round 39, exact):
+1. rdl3_lookup fallback chain: (a) BuiltInRegistries static (works), then
+   (b) the $3 instance's own val$result map get(key) (some puts may have
+   run), then (c) Optional.empty() — which reproduces "Missing tag" for
+   the data registries unless their getters are wired elsewhere. Better:
+   (d) find the WRITABLE registry instance for data registries: the load()
+   List<HolderLookup$RegistryLookup> forEach that fills val$result is the
+   corpus lambda gap — check whether List.forEach with a lambda consumer
+   runs at all in the engine (the puts are `result.put(r.key(), r)`-shaped);
+   if forEach itself works, the lambda's accept is failing silently — probe
+   with GGAVA_THROW_DBG around the load() frame (breakpoint-ish [throw]
+   filtering by frame).
+2. After getters are total, expect the datapack load to complete -> worldstem
+   build -> server init (Main proceeds past createWorldLoader -> bind server
+   thread -> PORT_OPEN 25565).
+3. String.format is BROKEN: "Failed to parse %s from pack %s" produced
+   "minecraft:overworldvanilla" (args concatenated, literal dropped).
+   Find the String.format engine native and fix the %s substitution —
+   error messages everywhere depend on it.
+4. Difftest stayed 18/18 through all changes; commits 8bbaff77 + this round.

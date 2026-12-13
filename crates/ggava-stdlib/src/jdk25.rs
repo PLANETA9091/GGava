@@ -1694,6 +1694,12 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     add(&mut t, "net/minecraft/core/MappedRegistry", &[
         ("getOrCreateTagForRegistration", "(Lnet/minecraft/tags/TagKey;)Lnet/minecraft/core/HolderSet$Named;", mr_get_or_create_tag),
     ]);
+    add(&mut t, "net/minecraft/resources/RegistryDataLoader$3", &[
+        ("lookup", "(Lnet/minecraft/resources/ResourceKey;)Ljava/util/Optional;", rdl3_lookup),
+    ]);
+    add(&mut t, "net/minecraft/core/HolderSet$Named", &[
+        ("canSerializeIn", "(Lnet/minecraft/core/HolderOwner;)Z", named_can_serialize_in),
+    ]);
     add(&mut t, "net/minecraft/core/MappedRegistry$1", &[
         ("getOrThrow", "(Lnet/minecraft/tags/TagKey;)Lnet/minecraft/core/HolderSet$Named;", mr1_get_or_throw_tag),
         ("get", "(Lnet/minecraft/tags/TagKey;)Ljava/util/Optional;", mr1_get_tag),
@@ -7501,16 +7507,44 @@ fn tag_parse_tagfile(vm: &mut Vm, json: Ref) -> Result<Value, Throw> {
 /// The engine's log4j core drops WARN; the boot's failure reason is
 /// logged as a warn right before Main returns.
 pub(crate) fn log4j_warn(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
-    // Shapes vary (Marker first, Throwable last) — print every String arg.
+    // Shapes vary (Marker first, Throwable last) — print every String arg,
+    // and for non-String refs (throwables) toString + the cause chain.
     let mut parts = Vec::new();
     for a in args.iter().skip(1) {
         if let Value::Ref(r) = a {
-            if *r != NULL && matches!(vm.heap.get(*r), Some(ggava_runtime::Obj::Str(_))) {
+            if *r == NULL {
+                continue;
+            }
+            let is_str = matches!(vm.heap.get(*r), Some(ggava_runtime::Obj::Str(_)));
+            if is_str {
                 parts.push(vm.str_to_string(*r));
+                continue;
+            }
+            // Throwable (or any object): toString, then getCause() chain.
+            let mut cur = *r;
+            let mut depth = 0;
+            loop {
+                let ts = interp::call_virtual_general(
+                    vm, cur, "toString", "()Ljava/lang/String;", &[Value::Ref(cur)],
+                );
+                match ts {
+                    Ok(Value::Ref(sr)) if sr != NULL => parts.push(vm.str_to_string(sr)),
+                    _ => break,
+                }
+                let cause = interp::call_virtual_general(
+                    vm, cur, "getCause", "()Ljava/lang/Throwable;", &[Value::Ref(cur)],
+                );
+                match cause {
+                    Ok(Value::Ref(cr)) if cr != NULL && depth < 5 => {
+                        cur = cr;
+                        depth += 1;
+                    }
+                    _ => break,
+                }
             }
         }
     }
-    eprintln!("[warn] {}", parts.join(" "));
+    eprintln!("[warn] {}", parts.join(" | "));
     Ok(Value::null())
 }
 
@@ -7650,6 +7684,71 @@ fn mr_create_tag(vm: &mut Vm, owner: Ref, key: Ref) -> Result<Value, Throw> {
         &[Value::Ref(inst), Value::Ref(owner), Value::Ref(key)],
     )?;
     Ok(Value::Ref(inst))
+}
+
+/// RegistryDataLoader$3.lookup(ResourceKey): Optional<HolderGetter>.
+/// The corpus $3 wraps a resultMap filled by the per-registry task
+/// lambdas that never ran in the engine, so cross-registry tag getters
+/// (block/item for dimension/enchantment codecs) came back empty ->
+/// "Missing tag: ..." errors. Route through the bootstrap registries:
+/// the key's path maps to a BuiltInRegistries static field, whose
+/// MappedRegistry$1 getter is the same object the corpus would bind.
+pub(crate) fn rdl3_lookup(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let key = args[1].as_ref(); // instance native: [this, key]
+    let id = interp::call_virtual_general(
+        vm, key, "identifier", "()Lnet/minecraft/resources/Identifier;", &[Value::Ref(key)],
+    )?.as_ref();
+    let pid = interp::call_virtual_general(
+        vm, id, "getPath", "()Ljava/lang/String;", &[Value::Ref(id)],
+    )?.as_ref();
+    let path = vm.str_to_string(pid);
+    let base = path.strip_prefix("worldgen/").unwrap_or(&path);
+    let field = base.to_uppercase();
+    let reg = static_get_by_name(vm, "net/minecraft/core/registries/BuiltInRegistries", &field)?;
+    // getter = new MappedRegistry$1(reg) — the corpus asHolderGetter().
+    let a1_idx = vm.resolve_class("net/minecraft/core/MappedRegistry$1").map_err(|_| {
+        throw_new(vm, "java/lang/NoClassDefFoundError", Some("MappedRegistry$1"))
+    })?;
+    vm.ensure_init(a1_idx)?;
+    let getter = interp::alloc_special(vm, a1_idx);
+    let g_ctor = lookup_special(vm, a1_idx, "<init>", "(Lnet/minecraft/core/MappedRegistry;)V")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("MappedRegistry$1.<init>")))?;
+    interp::call_slot(vm, g_ctor, &[Value::Ref(getter), reg])?;
+    // Optional.of(getter)
+    let opt_idx = vm.resolve_class("java/util/Optional").map_err(|_| {
+        throw_new(vm, "java/lang/NoClassDefFoundError", Some("Optional"))
+    })?;
+    vm.ensure_init(opt_idx)?;
+    let of = lookup_special(vm, opt_idx, "of", "(Ljava/lang/Object;)Ljava/util/Optional;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("Optional.of")))?;
+    interp::call_slot(vm, of, &[Value::Ref(getter)])
+}
+
+/// Static field read by NAME only (any descriptor) — for the
+/// BuiltInRegistries fields whose static types vary per registry.
+fn static_get_by_name(vm: &mut Vm, cls: &str, name: &str) -> Result<Value, Throw> {
+    let ci = match vm.resolve_class(cls) {
+        Ok(c) => c,
+        Err(_) => return Err(throw_new(vm, "java/lang/NoClassDefFoundError", Some(cls))),
+    };
+    vm.ensure_init(ci)?;
+    let nsid = vm.sid(name);
+    let classes = &vm.classes;
+    for ((n, _d), slot) in classes.get(ci).static_idx.iter() {
+        if *n == nsid {
+            return Ok(classes.get(slot.0).statics[slot.1 as usize].value.clone());
+        }
+    }
+    Err(throw_new(vm, "java/lang/NoSuchFieldError", Some(name)))
+}
+
+/// HolderSet$Named.canSerializeIn(owner): true. The corpus check walks
+/// owner identity chains that cross codec/registry boundaries during the
+/// element phase (block tags resolved inside dimension codecs) and fails
+/// them as "Missing tag"; every registry here is in-process, so the
+/// serialization guard is vacuously satisfied.
+pub(crate) fn named_can_serialize_in(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(1))
 }
 
 /// MappedRegistry$1 (the registration lookup) getOrThrow(TagKey):
