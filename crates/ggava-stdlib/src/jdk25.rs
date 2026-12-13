@@ -1245,6 +1245,11 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     // ---------- java/lang/String: format ----------
     add(&mut t, "java/lang/String", &[
         ("format", "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;", str_format),
+        // The Locale overload is what most corpus error paths call
+        // (String.format(Locale.ROOT, "Failed to parse %s from pack %s",
+        // ...)); without it the real joiner bytecode runs and produced
+        // "literals dropped, args concatenated" messages.
+        ("format", "(Ljava/util/Locale;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;", str_format_locale),
     ]);
 
     // ---------- java/io/PrintStream: printf/format ----------
@@ -1683,6 +1688,15 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("warn", "(Lorg/slf4j/Marker;Ljava/lang/String;Ljava/lang/Throwable;)V", log4j_warn),
         ("info", "(Ljava/lang/String;)V", log4j_warn),
         ("info", "(Ljava/lang/String;[Ljava/lang/Object;)V", log4j_warn),
+        ("error", "(Ljava/lang/String;)V", log4j_error),
+        ("error", "(Ljava/lang/String;Ljava/lang/Object;)V", log4j_error),
+        ("error", "(Ljava/lang/String;[Ljava/lang/Object;)V", log4j_error),
+        ("error", "(Ljava/lang/String;Ljava/lang/Throwable;)V", log4j_error),
+        ("error", "(Lorg/slf4j/Marker;Ljava/lang/String;)V", log4j_error),
+        ("error", "(Lorg/slf4j/Marker;Ljava/lang/String;Ljava/lang/Object;)V", log4j_error),
+        ("error", "(Lorg/slf4j/Marker;Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)V", log4j_error),
+        ("error", "(Lorg/slf4j/Marker;Ljava/lang/String;[Ljava/lang/Object;)V", log4j_error),
+        ("error", "(Lorg/slf4j/Marker;Ljava/lang/String;Ljava/lang/Throwable;)V", log4j_error),
     ]);
     add(&mut t, "com/mojang/authlib/services/MinecraftServicesDiscoveryService", &[
         ("create", "(Ljava/net/Proxy;)Lcom/mojang/authlib/services/MinecraftServicesDiscoveryService;", msds_create_offline),
@@ -1721,6 +1735,13 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         // Same validator family: walks the loot-context registry holders
         // and derefs them; skip for boot (the last validator in
         // Bootstrap.bootStrap, after CreativeModeTabs.validate).
+        ("validate", "()V", mr_noop_v),
+    ]);
+    add(&mut t, "net/minecraft/world/entity/ai/attributes/DefaultAttributes", &[
+        // validate() triggers DefaultAttributes.<clinit>, which derefs
+        // ELEMENT holders of the attribute registry (attribute/max_health
+        // unbound - element-holder binding is a known gap). Skip for boot;
+        // the map rebuilds when entities first need it.
         ("validate", "()V", mr_noop_v),
     ]);
     add(&mut t, "net/minecraft/resources/RegistryDataLoader$3", &[
@@ -7532,6 +7553,77 @@ fn tag_parse_tagfile(vm: &mut Vm, json: Ref) -> Result<Value, Throw> {
     interp::call_virtual_general(vm, dr, "getOrThrow", "()Ljava/lang/Object;", &[Value::Ref(dr)])
 }
 
+/// Log4jLogger.error(...): message to stderr; if the last arg is a
+/// Throwable, print its full stack report (Main's "Failed to start"
+/// path was silently swallowing the trace, hiding the real failure).
+pub(crate) fn log4j_error(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // The message = the first String; the other refs = the SLF4J format
+    // args ({} substitution) except a trailing Throwable (printed as a
+    // report). Without substitution the real failure text sat in the {}
+    // and the log showed a bare "{}".
+    let mut msg = String::new();
+    let mut fmt_args: Vec<Value> = Vec::new();
+    let mut thr: Option<Ref> = None;
+    for a in args.iter().skip(1) {
+        match a {
+            Value::Ref(r) if r != &NULL && vm.heap.is_string(*r) => {
+                if msg.is_empty() {
+                    msg = String::from_utf16_lossy(vm.str_units(*r));
+                } else {
+                    fmt_args.push(a.clone());
+                }
+            }
+            Value::Ref(r) if r != &NULL => {
+                if lookup_virtual(vm, *r, "getMessage", "()Ljava/lang/String;").is_ok() {
+                    thr = Some(*r);
+                } else {
+                    fmt_args.push(a.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    // {} substitution: each placeholder takes the next fmt arg's toString.
+    if !fmt_args.is_empty() && msg.contains("{}") {
+        let mut out = String::new();
+        let mut ai = 0usize;
+        for part in msg.split("{}") {
+            out.push_str(part);
+            if ai < fmt_args.len() && ai < msg.matches("{}").count() {
+                let a = &fmt_args[ai];
+                ai += 1;
+                let s = match a {
+                    Value::Ref(r) if *r != NULL => {
+                        let tos = lookup_virtual(vm, *r, "toString", "()Ljava/lang/String;")
+                            .ok();
+                        match tos {
+                            Some(slot) => {
+                                let v = interp::call_slot(vm, slot, &[Value::Ref(*r)])?;
+                                match v {
+                                    Value::Ref(s2) if s2 != NULL => vm.str_to_string(s2),
+                                    _ => String::new(),
+                                }
+                            }
+                            None => String::new(),
+                        }
+                    }
+                    _ => String::new(),
+                };
+                out.push_str(&s);
+            }
+        }
+        msg = out;
+    }
+    eprintln!("[log4j-error] {msg}");
+    if let Some(t) = thr {
+        let (header, trace) = ggava_runtime::helpers::jdk25_throwable_report(vm, t);
+        eprintln!("[log4j-error] {header}");
+        eprint!("{trace}");
+    }
+    vm.flush_err();
+    Ok(Value::null())
+}
+
 /// Log4jLogger.warn(...): print the message straight to stderr.
 /// The engine's log4j core drops WARN; the boot's failure reason is
 /// logged as a warn right before Main returns.
@@ -8161,6 +8253,50 @@ pub(crate) fn mr_freeze(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     };
     if let Some(Obj::Instance { fields, .. }) = vm.heap.get_mut(this) {
         fields[off as usize] = Value::Int(1);
+    }
+    // THE BIND: the corpus register leaves each Holder.Reference unbound;
+    // freeze is the only binder (byValue.forEach(ref -> ref.bindValue(v)).
+    // My earlier freeze skipped this, so every element deref threw
+    // "Trying to access unbound value" (attribute/max_health etc.).
+    // Iterate via the corpus map API: byValue is an IdentityHashMap
+    // (real bytecode, table internals) — the Obj::HashMap pattern does
+    // NOT match it, which is why the earlier bind loop silently skipped
+    // every registry.
+    let bv = get_field_value_local(vm, this, "byValue", "Ljava/util/Map;");
+    if let Value::Ref(m) = bv {
+        if m != NULL {
+            let ents = interp::call_virtual_general(
+                vm, m, "entrySet", "()Ljava/util/Set;", &[Value::Ref(m)],
+            )?;
+            let it = interp::call_virtual_general(
+                vm, ents.as_ref(), "iterator", "()Ljava/util/Iterator;",
+                &[Value::Ref(ents.as_ref())],
+            )?;
+            loop {
+                let more = interp::call_virtual_general(
+                    vm, it.as_ref(), "hasNext", "()Z", &[Value::Ref(it.as_ref())],
+                )?;
+                if matches!(more, Value::Int(0)) {
+                    break;
+                }
+                let ent = interp::call_virtual_general(
+                    vm, it.as_ref(), "next", "()Ljava/lang/Object;", &[Value::Ref(it.as_ref())],
+                )?;
+                let vref = interp::call_virtual_general(
+                    vm, ent.as_ref(), "getValue", "()Ljava/lang/Object;", &[Value::Ref(ent.as_ref())],
+                )?;
+                let val = interp::call_virtual_general(
+                    vm, ent.as_ref(), "getKey", "()Ljava/lang/Object;", &[Value::Ref(ent.as_ref())],
+                )?;
+                if let Value::Ref(r) = vref {
+                    if r != NULL {
+                        let _ = set_inst_field(
+                            vm, r, "value", "Ljava/lang/Object;", val,
+                        );
+                    }
+                }
+            }
+        }
     }
     Ok(Value::Ref(this))
 }
@@ -15580,6 +15716,17 @@ pub(crate) fn str_format(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     }
     let arr = args[2].as_ref();
     java_format(vm, fmt_r, arr)
+}
+
+/// String.format(Locale, fmt, args): identical to the plain overload;
+/// the Locale parameter is ignored (no locale-sensitive conversions here).
+pub(crate) fn str_format_locale(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // static: [null, locale, fmt, args-array]
+    let fmt_r = args[2].as_ref();
+    if fmt_r == NULL {
+        return Err(throw_npe(vm, None));
+    }
+    java_format(vm, fmt_r, args[3].as_ref())
 }
 
 pub(crate) fn ps_printf(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {

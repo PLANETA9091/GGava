@@ -594,6 +594,23 @@ pub fn jdk25_throwable_report(vm: &mut Vm, exc: Ref) -> (String, String) {
             }
         }
     }
+    // Cause chain: EIIaE/NoClassDefFoundError hide the real failure; print
+    // "Caused by:" sections (up to 5 levels) using the real cause field.
+    let mut cur = exc;
+    for _depth in 0..5 {
+        let c = field_walk(vm, cur, "cause", "Ljava/lang/Throwable;");
+        let cr = match c {
+            Value::Ref(r) if r != NULL => r,
+            _ => break,
+        };
+        if cr == cur {
+            break;
+        }
+        let (ch, ct) = jdk25_throwable_report(vm, cr);
+        trace.push_str(&format!("Caused by: {ch}\n"));
+        trace.push_str(&ct);
+        cur = cr;
+    }
     (header, trace)
 }
 
