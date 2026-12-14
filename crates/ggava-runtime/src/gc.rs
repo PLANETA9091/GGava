@@ -59,7 +59,7 @@ fn children(vm: &Vm, r: u32, out: &mut Vec<u32>) {
     let Some(Some(obj)) = vm.heap.slab.get(r as usize) else {
         return;
     };
-    match obj {
+    match &**obj {
         Obj::Instance { fields, .. } => {
             for v in fields {
                 if let Value::Ref(x) = v {
@@ -293,8 +293,16 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
         vm.heap.free_pending.push(i as u32);
         // Region-arena fast path: dead objects hand their inner buffers
         // back to the pools before the shell is dropped.
-        if let Some(obj) = obj {
-            vm.heap.pool_obj(obj);
+        if let Some(boxed) = obj {
+            // The synthesized String.value cache intentionally kept its key
+            // string alive (rooted) so the ref could never be reused with a
+            // stale cached array. Now that the sweep evicts the entry, the
+            // cache no longer immortalizes decode-phase strings (4.5M live
+            // strings + arrays during datapack loading = the phase-2 OOM).
+            if matches!(*boxed, Obj::Str(_)) {
+                vm.str_value_cache.remove(&(i as u32));
+            }
+            vm.heap.pool_obj(*boxed);
         }
         vm.heap.live -= 1;
         freed += 1;
@@ -352,7 +360,7 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
         let seq_sz = std::mem::size_of::<u64>();
         let mut inner: usize = 0;
         let mut by_kind: [usize; 8] = [0; 8]; // 0=bool 1=byte 2=short 3=char 4=int 5=long 6=f/d 7=ref
-        for s in vm.heap.slab.iter().flatten() {
+        for s in vm.heap.slab.iter().flatten().map(|b| &**b) {
             inner += match s {
                 Obj::BoolArray(v) => { by_kind[0] += v.capacity(); v.capacity() }
                 Obj::ByteArray(v) => { by_kind[1] += v.capacity(); v.capacity() }
@@ -392,7 +400,7 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
         {
             use std::collections::HashMap as IHM;
             let mut h: IHM<u32, usize> = IHM::new();
-            for s in vm.heap.slab.iter().flatten() {
+            for s in vm.heap.slab.iter().flatten().map(|b| &**b) {
                 if let Obj::Instance { class, .. } = s {
                     *h.entry(*class).or_insert(0) += 1;
                 }

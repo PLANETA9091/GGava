@@ -219,7 +219,10 @@ fn put_buf<T>(pool: &mut Vec<Vec<Vec<T>>>, v: Vec<T>) {
 }
 
 pub struct Heap {
-    pub(crate) slab: Vec<Option<Obj>>,
+    /// Boxed shells: Option<Box<Obj>> is 8B/slot vs ~71B for Option<Obj>
+    /// (large enum variants — HashMap/Lambda); the 16M-slot grind slab
+    /// held >1GB of enum capacity alone.
+    pub(crate) slab: Vec<Option<Box<Obj>>>,
     pub(crate) free: Vec<u32>,
     /// Slots swept in the most recent GC — reusable only from the NEXT GC
     /// (deferred reuse: a stale Ref in an in-flight native's Rust locals
@@ -346,7 +349,7 @@ impl Heap {
         }
         let r = match self.free.pop() {
             Some(i) => {
-                self.slab[i as usize] = Some(obj);
+                self.slab[i as usize] = Some(Box::new(obj));
                 self.marks[i as usize] = 0;
                 self.seqs[i as usize] = self.alloc_total;
                 i
@@ -361,7 +364,7 @@ impl Heap {
                     self.marks.reserve((self.marks.len() / 16).max(65536));
                     self.seqs.reserve((self.seqs.len() / 16).max(65536));
                 }
-                self.slab.push(Some(obj));
+                self.slab.push(Some(Box::new(obj)));
                 self.marks.push(0);
                 self.seqs.push(self.alloc_total);
                 (self.slab.len() - 1) as Ref
@@ -384,11 +387,11 @@ impl Heap {
     }
 
     pub fn get(&self, r: Ref) -> Option<&Obj> {
-        self.slab.get(r as usize).and_then(|s| s.as_ref())
+        self.slab.get(r as usize).and_then(|s| s.as_deref())
     }
 
     pub fn get_mut(&mut self, r: Ref) -> Option<&mut Obj> {
-        self.slab.get_mut(r as usize).and_then(|s| s.as_mut())
+        self.slab.get_mut(r as usize).and_then(|s| s.as_deref_mut())
     }
 
     pub fn live_count(&self) -> usize {
@@ -417,7 +420,7 @@ impl Heap {
     pub fn stats(&self) -> (usize, usize) {
         let mut bytes = 0usize;
         let mut live = 0usize;
-        for slot in self.slab.iter().flatten() {
+        for slot in self.slab.iter().flatten().map(|b| &**b) {
             live += 1;
             bytes += match slot {
                 Obj::Str(u) => 24 + u.len() * 2,

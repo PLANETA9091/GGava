@@ -363,7 +363,7 @@ impl Vm {
                 let (mut inst_buf, mut arr_buf, mut ir_sum, mut body_sum, mut caches_sum) =
                     (0u64, 0u64, 0u64, 0u64, 0u64);
                 let mut variant_counts = [0u64; 11];
-                for slot in self.heap.slab.iter().flatten() {
+                for slot in self.heap.slab.iter().flatten().map(|b| &**b) {
                     match slot {
                         Obj::Instance { fields, .. } => inst_buf += fields.capacity() as u64 * std::mem::size_of::<Value>() as u64,
                         Obj::RefArray { elems, comp } => arr_buf += (elems.capacity() * 4 + comp.capacity()) as u64,
@@ -1103,6 +1103,20 @@ impl Vm {
         let slot = self.classes.get(class_idx).method_index.get(&clinit_key).map(|&mi| {
             self.classes.get(class_idx).methods[mi as usize]
         });
+        // Slow-clinit watchdog: a clinit stuck >8s prints its class name —
+        // identifies the shape-grind clinit (OOM root cause hunt, r46).
+        let t0 = std::time::Instant::now();
+        let dbg_cls: std::rc::Rc<str> = self.classes.get(class_idx).name.clone();
+        struct ClinitWatch(std::time::Instant, std::rc::Rc<str>);
+        impl Drop for ClinitWatch {
+            fn drop(&mut self) {
+                let el = self.0.elapsed().as_secs_f64();
+                if el > 8.0 {
+                    eprintln!("[slow-clinit] {} took {:.1}s", self.1, el);
+                }
+            }
+        }
+        let _watch = ClinitWatch(t0, dbg_cls);
         match slot {
             Some(slot) => {
                 let r = interp::call_slot(self, slot, &[]);

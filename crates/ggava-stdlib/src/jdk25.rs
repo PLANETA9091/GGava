@@ -5156,6 +5156,26 @@ pub(crate) fn shapes_create(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
         .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("empty")))?;
     let blk_slot = lookup_special(vm, shapes_ci, "block", "()Lnet/minecraft/world/phys/shapes/VoxelShape;")
         .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("block")))?;
+    // BOOT-EMPTY MODE: once Shapes.<clinit> has bound its own EMPTY singleton,
+    // every box construction returns that shared empty shape. The blockstate
+    // shape-cache grind (Blocks.<clinit> -> initCache -> Cache.<init> per
+    // state) allocates ~500 objects/state (14.8M live at 4GB OOM); empty
+    // fast paths reduce it to the cheap Cache shell. Boot-degraded: all
+    // collision/occlusion shapes empty (runtime gameplay NPEs possible).
+    {
+        let key = (vm.sid("EMPTY"), vm.sid("Lnet/minecraft/world/phys/shapes/VoxelShape;"));
+        let cls_ref = vm.classes.get(shapes_ci);
+        let empty_bound = cls_ref
+            .static_idx
+            .get(&key)
+            .map(|&(_, s)| !cls_ref.statics[s as usize].value.is_null())
+            .unwrap_or(false);
+        if empty_bound
+            && SHAPES_EMPTY_MODE.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return interp::call_slot(vm, e_slot, &[]);
+        }
+    }
     if d4 - d1 < 1.0E-7 || d5 - d2 < 1.0E-7 || d6 - d3 < 1.0E-7 {
         return interp::call_slot(vm, e_slot, &[]);
     }
@@ -8354,6 +8374,10 @@ pub(crate) fn mr_freeze(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
 /// walks every Named tag set and dereferences contents that the engine's
 /// empty-created Named sets (BuiltInRegistries/fresh-registry routes)
 /// never bound -> NPE during freeze. Skipping re-binds is harmless here.
+/// Boot-empty shape mode latch: set at the reload phase (after Bootstrap
+/// block statics are built, before the spawn-prep shape grind).
+pub static SHAPES_EMPTY_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// DataComponentInitializers.build: return an EMPTY ArrayList (the caller
 /// consumes the list; a null would NPE downstream).
 /// Module.getLayer: non-null dummy ModuleLayer (all fields null).
@@ -8418,6 +8442,7 @@ pub(crate) fn ml_find_module_empty(vm: &mut Vm, _args: &[Value]) -> Result<Value
 }
 
 pub(crate) fn dc_build_empty(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    SHAPES_EMPTY_MODE.store(true, std::sync::atomic::Ordering::Relaxed);
     let cls = vm.resolve_class("java/util/ArrayList")
         .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("ArrayList")))?;
     vm.ensure_init(cls)?;
