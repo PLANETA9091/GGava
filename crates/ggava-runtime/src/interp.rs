@@ -4245,6 +4245,16 @@ fn exec_insn(vm: &mut Vm, q: &QuickMethod, insn: Insn, pc: &mut usize) -> Result
                     s[s.len() - n].as_ref()
                 };
                 if recv == NULL {
+                    if std::env::var("GGAVA_GHOST_DBG").ok().as_deref() == Some("1") {
+                        let cls_name = vm.classes.get(slot.class_idx).name.clone();
+                        let mname = vm.name_int(slot.name_id).to_string();
+                        let dname = vm.name_int(slot.desc_id).to_string();
+                        eprintln!(
+                            "[ghost] null receiver at {}.{}{} stack_depth={}",
+                            cls_name, mname, dname,
+                            frame(vm).stack.len()
+                        );
+                    }
                     return Err(throw_npe(vm, None));
                 }
             }
