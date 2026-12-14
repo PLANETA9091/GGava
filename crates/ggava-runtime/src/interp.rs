@@ -3899,9 +3899,8 @@ fn exec_insn(vm: &mut Vm, q: &QuickMethod, insn: Insn, pc: &mut usize) -> Result
                 // frame dump produced a 6.4 GB log on a single boot).
                 if let Some(f3) = vm.frames.last() {
                     let cls = vm.classes.get(f3.slot.class_idx).name.clone();
-                    if cls.starts_with("net/minecraft/resources")
-                        || cls.starts_with("net/minecraft/server/packs")
-                        || cls.starts_with("net/minecraft/util/thread")
+                    if cls.starts_with("net/minecraft/commands")
+                        || cls.starts_with("net/minecraft/util/profiling")
                     {
                         eprintln!(
                             "[npe-site] {}::{} bcpc={}",

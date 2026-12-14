@@ -1702,12 +1702,42 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("create", "(Ljava/net/Proxy;)Lcom/mojang/authlib/services/MinecraftServicesDiscoveryService;", msds_create_offline),
         ("create", "(Ljava/net/Proxy;Z)Lcom/mojang/authlib/services/MinecraftServicesDiscoveryService;", msds_create_offline),
     ]);
+    add(&mut t, "net/minecraft/core/HolderSet$Named", &[
+        // contents(): on unbound tag return/bind an EMPTY list. The engine
+        // loads datapack tag JSONs but the Named tag-set binding phase has
+        // gaps; vanilla recipes hit acacia_logs etc. during
+        // RecipeManager.finalizeRecipeLoading at MinecraftServer init.
+        ("contents", "()Ljava/util/List;", hs_named_contents),
+    ]);
+    add(&mut t, "net/minecraft/util/profiling/jfr/JvmProfiler", &[
+        // <clinit>: the corpus body runs Runtime.class.getModule() chain,
+        // whose ConstClass op NPEs on this engine. Install the NoOpProfiler
+        // directly (the corpus branch taken when jdk.jfr is absent).
+        ("<clinit>", "()V", jp_clinit_noop),
+    ]);
+    add(&mut t, "java/lang/Module", &[
+        // getLayer: the corpus reads the (null) layer field and derefs it
+        // in JvmProfiler.<clinit>; return a non-null dummy layer.
+        ("getLayer", "()Ljava/lang/ModuleLayer;", mod_get_layer),
+    ]);
+    add(&mut t, "java/lang/ModuleLayer", &[
+        // findModule: no module layers in GGava — empty Optional so the
+        // JvmProfiler clinit takes its NoOp branch.
+        ("findModule", "(Ljava/lang/String;)Ljava/util/Optional;", ml_find_module_empty),
+    ]);
+    add(&mut t, "net/minecraft/core/component/DataComponentInitializers", &[
+        // build(Provider) -> List<PendingComponents>: the initializer lambdas
+        // deref damage_type tag sets the engine has not bound yet; return an
+        // empty pending list for boot (vanilla defaults still come from
+        // bootstrap-time component registration).
+        ("build", "(Lnet/minecraft/core/HolderLookup$Provider;)Ljava/util/List;", dc_build_empty),
+    ]);
     add(&mut t, "net/minecraft/server/ReloadableServerRegistries", &[
         // validateLootRegistries: the vanilla loot tables are valid on
         // HotSpot; the engine's dynamic-registry holder binding still has
         // gaps the validation walks into. Skip for boot (loot is used at
         // runtime, not validated there).
-        ("validateLootRegistries", "(Ljava/util/List;)V", mr_noop_v),
+        ("validateLootRegistries", "(Lnet/minecraft/core/HolderLookup$Provider;)V", mr_noop_v),
     ]);
     add(&mut t, "net/minecraft/core/Holder$Reference", &[
         ("value", "()Ljava/lang/Object;", holder_ref_value),
@@ -8324,6 +8354,80 @@ pub(crate) fn mr_freeze(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
 /// walks every Named tag set and dereferences contents that the engine's
 /// empty-created Named sets (BuiltInRegistries/fresh-registry routes)
 /// never bound -> NPE during freeze. Skipping re-binds is harmless here.
+/// DataComponentInitializers.build: return an EMPTY ArrayList (the caller
+/// consumes the list; a null would NPE downstream).
+/// Module.getLayer: non-null dummy ModuleLayer (all fields null).
+/// HolderSet$Named.contents(): self-heal — if the tag was never bound,
+/// bind an EMPTY list and return it (the boot proceeds; crafting tags are
+/// empty instead of throwing).
+pub(crate) fn hs_named_contents(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let cur = get_field_value_local(vm, this, "contents", "Ljava/util/List;");
+    if !cur.is_null() {
+        return Ok(cur);
+    }
+    let cls = vm.resolve_class("java/util/ArrayList")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("ArrayList")))?;
+    vm.ensure_init(cls)?;
+    let slot = lookup_special(vm, cls, "<init>", "()V")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("ArrayList.<init>")))?;
+    let list = interp::alloc_special(vm, cls);
+    interp::call_slot(vm, slot, &[Value::Ref(list)])?;
+    set_inst_field(vm, this, "contents", "Ljava/util/List;", Value::Ref(list));
+    Ok(Value::Ref(list))
+}
+
+/// JvmProfiler.<clinit>: alloc NoOpProfiler and set INSTANCE. The corpus
+/// clinit picks the real JfrProfiler only when the jdk.jfr module exists;
+/// on GGava the NoOp branch is always correct, so skip the module check
+/// entirely.
+pub(crate) fn jp_clinit_noop(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let cls = vm.resolve_class("net/minecraft/util/profiling/jfr/JvmProfiler")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("JvmProfiler")))?;
+    vm.ensure_init(cls)?;
+    let noop = vm.resolve_class("net/minecraft/util/profiling/jfr/JvmProfiler$NoOpProfiler")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("NoOpProfiler")))?;
+    vm.ensure_init(noop)?;
+    let n = vm.classes.get(noop).inst_layout.len();
+    let inst = vm.alloc(Obj::Instance { class: noop, fields: vec![Value::null(); n] });
+    let key = (vm.sid("INSTANCE"), vm.sid("Lnet/minecraft/util/profiling/jfr/JvmProfiler;"));
+    let sidx = vm.classes.get(cls).static_idx.get(&key).map(|&(_, s)| s as usize);
+    match sidx {
+        Some(s) => { vm.classes.get_mut(cls).statics[s].value = Value::Ref(inst); }
+        None => { return Err(throw_new(vm, "java/lang/InternalError", Some("INSTANCE static missing"))); }
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn mod_get_layer(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let idx = vm.resolve_class("java/lang/ModuleLayer").map_err(|_| {
+        throw_new(vm, "java/lang/UnsupportedOperationException", Some("no ModuleLayer classfile"))
+    })?;
+    let nfields = vm.classes.get(idx).inst_layout.len();
+    Ok(Value::Ref(vm.alloc(Obj::Instance { class: idx, fields: vec![Value::null(); nfields] })))
+}
+
+/// ModuleLayer.findModule: Optional.empty() via the corpus static.
+pub(crate) fn ml_find_module_empty(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let cls = vm.resolve_class("java/util/Optional")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Optional")))?;
+    vm.ensure_init(cls)?;
+    let slot = lookup_special(vm, cls, "empty", "()Ljava/util/Optional;")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("Optional.empty")))?;
+    interp::call_slot(vm, slot, &[])
+}
+
+pub(crate) fn dc_build_empty(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let cls = vm.resolve_class("java/util/ArrayList")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("ArrayList")))?;
+    vm.ensure_init(cls)?;
+    let slot = lookup_special(vm, cls, "<init>", "()V")
+        .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("ArrayList.<init>")))?;
+    let list = interp::alloc_special(vm, cls);
+    interp::call_slot(vm, slot, &[Value::Ref(list)])?;
+    Ok(Value::Ref(list))
+}
+
 pub(crate) fn mr_noop_v(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
     Ok(Value::null())
 }

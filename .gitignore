@@ -11,3 +11,4 @@ corpus/classes/
 perf.data*
 flamegraph.svg
 .gh-token
+*.log
