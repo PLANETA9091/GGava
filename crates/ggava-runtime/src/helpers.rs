@@ -571,6 +571,16 @@ pub fn jdk25_throwable_report(vm: &mut Vm, exc: Ref) -> (String, String) {
         _ => dotted,
     };
     let mut trace = String::new();
+    // Materialize first: the corpus stackTrace field is only populated
+    // once getStackTrace() runs (Throwable.<init> captures into
+    // ggavaTrace); exceptions created inside the parallel-executor tasks
+    // were printing with empty traces without this.
+    if vm.heap.get(exc).is_some() {
+        let _ = call_virtual_general(
+            vm, exc, "getStackTrace", "()[Ljava/lang/StackTraceElement;",
+            &[Value::Ref(exc)],
+        );
+    }
     let st = field_walk(vm, exc, "stackTrace", "[Ljava/lang/StackTraceElement;");
     if let Value::Ref(arr) = st {
         if let Some(Obj::RefArray { elems, .. }) = vm.heap.get(arr).cloned() {

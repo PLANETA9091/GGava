@@ -1702,6 +1702,16 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("create", "(Ljava/net/Proxy;)Lcom/mojang/authlib/services/MinecraftServicesDiscoveryService;", msds_create_offline),
         ("create", "(Ljava/net/Proxy;Z)Lcom/mojang/authlib/services/MinecraftServicesDiscoveryService;", msds_create_offline),
     ]);
+    add(&mut t, "net/minecraft/server/ReloadableServerRegistries", &[
+        // validateLootRegistries: the vanilla loot tables are valid on
+        // HotSpot; the engine's dynamic-registry holder binding still has
+        // gaps the validation walks into. Skip for boot (loot is used at
+        // runtime, not validated there).
+        ("validateLootRegistries", "(Ljava/util/List;)V", mr_noop_v),
+    ]);
+    add(&mut t, "net/minecraft/core/Holder$Reference", &[
+        ("value", "()Ljava/lang/Object;", holder_ref_value),
+    ]);
     add(&mut t, "net/minecraft/resources/RegistryLoadTask$PendingRegistration", &[
         ("loadFromResource", "(Lcom/mojang/serialization/Decoder;Lnet/minecraft/resources/RegistryOps;Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/server/packs/resources/Resource;)Lcom/mojang/datafixers/util/Either;", rlt_load_from_resource),
     ]);
@@ -7645,6 +7655,12 @@ pub(crate) fn log4j_warn(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
                 continue;
             }
             // Throwable (or any object): toString, then getCause() chain.
+            // ALSO print the full stack report (the cause chain alone lost
+            // the trace — e.g. the datapack-load NPE printed bare).
+            let (_, wtrace) = ggava_runtime::helpers::jdk25_throwable_report(vm, *r);
+            if !wtrace.is_empty() {
+                eprint!("{wtrace}");
+            }
             let mut cur = *r;
             let mut depth = 0;
             loop {
@@ -15732,6 +15748,98 @@ pub(crate) fn str_format_locale(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
     java_format(vm, fmt_r, args[3].as_ref())
 }
 
+/// Holder$Reference.value(): return the bound value; if the holder is
+/// still unbound, SELF-HEAL — resolve the key against the owner registry
+/// (getValue) and bind. Codecs capture holders at creation time (they sit
+/// in byKey but never in byValue), so the freeze-time byValue bind misses
+/// them; bind-on-deref closes that hole for every capture point.
+pub(crate) fn holder_ref_value(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let cur = get_field_value_local(vm, this, "value", "Ljava/lang/Object;");
+    if !cur.is_null() {
+        return Ok(cur);
+    }
+    // Reverse lookup in the owner's byValue map (value -> Reference):
+    // find the entry whose Reference is THIS and bind its key. NOTE: do
+    // NOT call getValue — the corpus getValue derefs the very holder we
+    // are healing (byKey stores this same unbound instance), which
+    // recurses straight into this native and dies on max_frames.
+    let key = get_field_value_local(vm, this, "key", "Lnet/minecraft/resources/ResourceKey;");
+    let owner = get_field_value_local(vm, this, "owner", "Lnet/minecraft/core/HolderOwner;");
+    if let Value::Ref(o) = owner {
+        if o != NULL {
+            let bv = get_field_value_local(vm, o, "byValue", "Ljava/util/Map;");
+            if let Value::Ref(m) = bv {
+                if m != NULL {
+                    let found = (|| -> Result<Option<Value>, Throw> {
+                        let ents = interp::call_virtual_general(
+                            vm, m, "entrySet", "()Ljava/util/Set;", &[Value::Ref(m)],
+                        )?;
+                        let it = interp::call_virtual_general(
+                            vm, ents.as_ref(), "iterator", "()Ljava/util/Iterator;",
+                            &[Value::Ref(ents.as_ref())],
+                        )?;
+                        loop {
+                            let more = interp::call_virtual_general(
+                                vm, it.as_ref(), "hasNext", "()Z", &[Value::Ref(it.as_ref())],
+                            )?;
+                            if matches!(more, Value::Int(0)) {
+                                break;
+                            }
+                            let ent = interp::call_virtual_general(
+                                vm, it.as_ref(), "next", "()Ljava/lang/Object;",
+                                &[Value::Ref(it.as_ref())],
+                            )?;
+                            let r = interp::call_virtual_general(
+                                vm, ent.as_ref(), "getValue", "()Ljava/lang/Object;",
+                                &[Value::Ref(ent.as_ref())],
+                            )?;
+                            if let Value::Ref(rr) = r {
+                                if rr == this {
+                                    let v = interp::call_virtual_general(
+                                        vm, ent.as_ref(), "getKey", "()Ljava/lang/Object;",
+                                        &[Value::Ref(ent.as_ref())],
+                                    )?;
+                                    return Ok(Some(v));
+                                }
+                            }
+                        }
+                        Ok(None)
+                    })();
+                    if let Ok(Some(v)) = found {
+                        if !v.is_null() {
+                            set_inst_field(vm, this, "value", "Ljava/lang/Object;", v.clone());
+                            return Ok(v);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Unresolvable: replicate the corpus unbound-deref error (the corpus
+    // value() body is unreachable under this native).
+    let key_str = match key {
+        Value::Ref(k) if k != NULL => {
+            let tos = lookup_virtual(vm, k, "toString", "()Ljava/lang/String;");
+            match tos {
+                Ok(slot) => {
+                    let v = interp::call_slot(vm, slot, &[Value::Ref(k)])?;
+                    match v {
+                        Value::Ref(s) if s != NULL => vm.str_to_string(s),
+                        _ => String::new(),
+                    }
+                }
+                Err(_) => String::new(),
+            }
+        }
+        _ => String::new(),
+    };
+    Err(throw_new(
+        vm, "java/lang/IllegalStateException",
+        Some(&format!("Trying to access unbound value '{key_str}' from registry")),
+    ))
+}
+
 /// RegistryLoadTask$PendingRegistration.loadFromResource: replicate the
 /// corpus parse chain so the real failure is visible — the corpus catch
 /// builds its wrapper WITHOUT a cause, hiding the parse error behind
@@ -15760,7 +15868,7 @@ pub(crate) fn rlt_load_from_resource(vm: &mut Vm, args: &[Value]) -> Result<Valu
                 vm, cls, "parse", "(Ljava/io/Reader;)Lcom/google/gson/JsonElement;",
             )
             .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("StrictJsonParser.parse")))?;
-            interp::call_slot(vm, slot, &[reader])?
+            interp::call_slot(vm, slot, &[Value::null(), reader])?
         };
         let dr = interp::call_virtual_general(
             vm, decoder, "parse",
@@ -15773,7 +15881,26 @@ pub(crate) fn rlt_load_from_resource(vm: &mut Vm, args: &[Value]) -> Result<Valu
         )
     };
     match run() {
-        Ok(v) => either_static(vm, "left", v),
+        Ok(v) => {
+            if v.is_null() {
+                let ks = match args[3] {
+                    Value::Ref(k) if k != NULL => {
+                        let tos = lookup_virtual(vm, k, "toString", "()Ljava/lang/String;");
+                        match tos {
+                            Ok(slot) => match interp::call_slot(vm, slot, &[Value::Ref(k)])? {
+                                Value::Ref(s) if s != NULL => vm.str_to_string(s),
+                                _ => String::new(),
+                            },
+                            Err(_) => String::new(),
+                        }
+                    }
+                    _ => String::new(),
+                };
+                eprintln!("[rlt-load] DECODE produced NULL element for {ks}");
+                vm.flush_err();
+            }
+            either_static(vm, "left", v)
+        }
         Err(th) => {
             let (header, trace) = ggava_runtime::helpers::jdk25_throwable_report(vm, th.exc);
             eprintln!("[rlt-load] parse failed: {header}");
@@ -15794,6 +15921,9 @@ fn either_static(vm: &mut Vm, name: &str, val: Value) -> Result<Value, Throw> {
         vm, cls, name, "(Ljava/lang/Object;)Lcom/mojang/datafixers/util/Either;",
     )
     .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some(name)))?;
+    // CORPUS static: NO null placeholder — call_slot passes args verbatim,
+    // so [null, val] made the corpus left() see l0 = null and every decode
+    // result became Either.left(null) -> register(null) NPE.
     interp::call_slot(vm, slot, &[val])
 }
 

@@ -3895,34 +3895,22 @@ fn exec_insn(vm: &mut Vm, q: &QuickMethod, insn: Insn, pc: &mut usize) -> Result
                 }
             }
             if npe_dbg() {
-                let f3 = vm.frames.last().unwrap();
-                let vfmt = |v: &Value| match v {
-                    Value::Int(i) => format!("Int({i})"),
-                    Value::Long(l) => format!("Long({l})"),
-                    Value::Ref(r) => {
-                        let k = vm.heap.get(*r).map(|x| match x {
-                            Obj::Instance { class, .. } => format!("inst({})", vm.classes.get(*class).name),
-                            Obj::HashMap { .. } => "HASHMAP".into(),
-                            Obj::RefArray { .. } => "refarr".into(),
-                            Obj::ArrayList { .. } => "ArrayList".into(),
-                            Obj::Comparator { .. } => "Comparator".into(),
-                            Obj::Lambda { ifname, .. } => format!("Lambda({ifname})"),
-                            Obj::Str(_) => "str".into(),
-                            Obj::StrBuilder(_) => "sb".into(),
-                            Obj::ListItr { .. } => "ListItr".into(),
-                            Obj::Random { .. } => "Random".into(),
-                            _ => "other".into(),
-                        }).unwrap_or("dangling".into());
-                        format!("Ref({r},{k})")
+                // One-line, loader-filtered NPE context (the old per-instruction
+                // frame dump produced a 6.4 GB log on a single boot).
+                if let Some(f3) = vm.frames.last() {
+                    let cls = vm.classes.get(f3.slot.class_idx).name.clone();
+                    if cls.starts_with("net/minecraft/resources")
+                        || cls.starts_with("net/minecraft/server/packs")
+                        || cls.starts_with("net/minecraft/util/thread")
+                    {
+                        eprintln!(
+                            "[npe-site] {}::{} bcpc={}",
+                            cls,
+                            vm.name_int(f3.slot.name_id),
+                            f3.ex_bc_pc
+                        );
                     }
-                    Value::Float(f) => format!("Float({f})"),
-                    Value::Double(d) => format!("Double({d})"),
-                    _ => "vac".into(),
-                };
-                let t2: Vec<String> = f3.stack.iter().rev().take(3).map(vfmt).collect();
-                eprintln!("[pf] m={} pc={} bcpc={} l0={} l6={} top3={:?}", vm.name_int(f3.slot.name_id), f3.pc, f3.ex_bc_pc,
-                    f3.locals.first().map(vfmt).unwrap_or_default(),
-                    f3.locals.get(6).map(vfmt).unwrap_or_default(), t2);
+                }
             }
             match op {
                 Op::GetField(_) => {

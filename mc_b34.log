@@ -1,0 +1,1648 @@
+[clsload] n=500 newest=com/mojang/brigadier/exceptions/BuiltInExceptionProvider rss_kb=54820
+	at sun.management.ManagementFactoryHelper.isPlatformLoggingMXBeanAvailable(ManagementFactoryHelper.java:163)
+	at java.lang.management.DefaultPlatformMBeanProvider.init(DefaultPlatformMBeanProvider.java:351)
+	at java.lang.management.DefaultPlatformMBeanProvider.<init>(DefaultPlatformMBeanProvider.java:44)
+	at java.lang.management.ManagementFactory$PlatformMBeanFinder.<clinit>(ManagementFactory.java:904)
+	at java.lang.management.ManagementFactory.getPlatformMXBean(ManagementFactory.java:668)
+	at java.lang.management.ManagementFactory.getMemoryMXBean(ManagementFactory.java:339)
+	at net.minecraft.SystemReport.lambda$new$3(SystemReport.java:61)
+	at net.minecraft.SystemReport.setDetail(SystemReport.java:96)
+	at net.minecraft.SystemReport.<init>(SystemReport.java:61)
+	at net.minecraft.CrashReport.<init>(CrashReport.java:35)
+	at net.minecraft.CrashReport.preload(CrashReport.java:252)
+	at net.minecraft.server.Main.main(Main.java:104)
+Caused by: java.lang.NullPointerException
+	at java.lang.NullPointerException.fillInStackTrace(NullPointerException.java:84)
+	at sun.management.ManagementFactoryHelper$LoggingMXBeanAccess.loadLoggingClass(ManagementFactoryHelper.java:191)
+	at sun.management.ManagementFactoryHelper$LoggingMXBeanAccess.<clinit>(ManagementFactoryHelper.java:184)
+	at sun.management.ManagementFactoryHelper.isPlatformLoggingMXBeanAvailable(ManagementFactoryHelper.java:163)
+	at java.lang.management.DefaultPlatformMBeanProvider.init(DefaultPlatformMBeanProvider.java:351)
+	at java.lang.management.DefaultPlatformMBeanProvider.<init>(DefaultPlatformMBeanProvider.java:44)
+	at java.lang.management.ManagementFactory$PlatformMBeanFinder.<clinit>(ManagementFactory.java:904)
+	at java.lang.management.ManagementFactory.getPlatformMXBean(ManagementFactory.java:668)
+	at java.lang.management.ManagementFactory.getMemoryMXBean(ManagementFactory.java:339)
+	at net.minecraft.SystemReport.lambda$new$3(SystemReport.java:61)
+	at net.minecraft.SystemReport.setDetail(SystemReport.java:96)
+	at net.minecraft.SystemReport.<init>(SystemReport.java:61)
+	at net.minecraft.CrashReport.<init>(CrashReport.java:35)
+	at net.minecraft.CrashReport.preload(CrashReport.java:252)
+	at net.minecraft.server.Main.main(Main.java:104)
+[warn] Failed to get system info for {} | Memory (heap) | java.lang.ExceptionInInitializerError | java.lang.NullPointerException
+	at java.lang.management.ManagementFactory.getPlatformMXBean(ManagementFactory.java:668)
+	at java.lang.management.ManagementFactory.getMemoryMXBean(ManagementFactory.java:339)
+	at net.minecraft.SystemReport.lambda$new$4(SystemReport.java:62)
+	at net.minecraft.SystemReport.setDetail(SystemReport.java:96)
+	at net.minecraft.SystemReport.<init>(SystemReport.java:62)
+	at net.minecraft.CrashReport.<init>(CrashReport.java:35)
+	at net.minecraft.CrashReport.preload(CrashReport.java:252)
+	at net.minecraft.server.Main.main(Main.java:104)
+[warn] Failed to get system info for {} | Memory (non-heap) | java.lang.NoClassDefFoundError: erroneous class init
+[clsload] n=1000 newest=java/util/concurrent/TimeUnit rss_kb=89636
+[warn] Did not find udev library in operating system. Some features may not work.
+[log4j-error] Did not JNA classes. Investigate incompatible version or missing native dll.
+	at com.sun.jna.NativeLong.<clinit>(NativeLong.java:35)
+	at oshi.util.FileUtil.readNativeLongFromBuffer(FileUtil.java:253)
+	at oshi.driver.linux.proc.Auxv.queryAuxv(Auxv.java:48)
+	at oshi.software.os.linux.LinuxOperatingSystem.<clinit>(LinuxOperatingSystem.java:131)
+	at oshi.hardware.platform.linux.LinuxCentralProcessor.initProcessorCounts(LinuxCentralProcessor.java:174)
+	at oshi.hardware.common.AbstractCentralProcessor.<init>(AbstractCentralProcessor.java:68)
+	at oshi.hardware.platform.linux.LinuxCentralProcessor.<init>(LinuxCentralProcessor.java:59)
+	at oshi.hardware.platform.linux.LinuxHardwareAbstractionLayer.createProcessor(LinuxHardwareAbstractionLayer.java:43)
+	at oshi.util.Memoizer$1.get(Memoizer.java:65)
+	at oshi.hardware.common.AbstractHardwareAbstractionLayer.getProcessor(AbstractHardwareAbstractionLayer.java:48)
+	at net.minecraft.SystemReport.lambda$putHardware$0(SystemReport.java:105)
+	at net.minecraft.SystemReport.ignoreErrors(SystemReport.java:121)
+	at net.minecraft.SystemReport.putHardware(SystemReport.java:105)
+	at net.minecraft.SystemReport.lambda$new$6(SystemReport.java:66)
+	at net.minecraft.SystemReport.ignoreErrors(SystemReport.java:121)
+	at net.minecraft.SystemReport.<init>(SystemReport.java:66)
+	at net.minecraft.CrashReport.<init>(CrashReport.java:35)
+	at net.minecraft.CrashReport.preload(CrashReport.java:252)
+	at net.minecraft.server.Main.main(Main.java:104)
+[warn] Failed retrieving info for group {} | processor | java.lang.NoClassDefFoundError: erroneous class init
+	at java.lang.ProcessImpl.<init>(ProcessImpl.java:76)
+	at java.lang.ProcessImpl.start(ProcessImpl.java:231)
+	at java.lang.ProcessBuilder.start(ProcessBuilder.java:1078)
+	at java.lang.ProcessBuilder.start(ProcessBuilder.java:1046)
+	at java.lang.Runtime.exec(Runtime.java:605)
+	at java.lang.Runtime.exec(Runtime.java:512)
+	at oshi.util.ExecutingCommand.runNative(ExecutingCommand.java:86)
+	at oshi.util.ExecutingCommand.runNative(ExecutingCommand.java:68)
+	at oshi.util.ExecutingCommand.runNative(ExecutingCommand.java:55)
+	at oshi.hardware.platform.linux.LinuxGraphicsCard.getGraphicsCardsFromLspci(LinuxGraphicsCard.java:54)
+	at oshi.hardware.platform.linux.LinuxGraphicsCard.getGraphicsCards(LinuxGraphicsCard.java:43)
+	at oshi.hardware.platform.linux.LinuxHardwareAbstractionLayer.getGraphicsCards(LinuxHardwareAbstractionLayer.java:88)
+	at net.minecraft.SystemReport.lambda$putHardware$1(SystemReport.java:106)
+	at net.minecraft.SystemReport.ignoreErrors(SystemReport.java:121)
+	at net.minecraft.SystemReport.putHardware(SystemReport.java:106)
+	at net.minecraft.SystemReport.lambda$new$6(SystemReport.java:66)
+	at net.minecraft.SystemReport.ignoreErrors(SystemReport.java:121)
+	at net.minecraft.SystemReport.<init>(SystemReport.java:66)
+	at net.minecraft.CrashReport.<init>(CrashReport.java:35)
+	at net.minecraft.CrashReport.preload(CrashReport.java:252)
+	at net.minecraft.server.Main.main(Main.java:104)
+[warn] Failed retrieving info for group {} | graphics | java.lang.UnsupportedOperationException: GGava does not implement java.lang.ProcessImpl.forkAndExec(I[B[B[BI[BI[B[IZ)I
+	at oshi.hardware.platform.linux.LinuxGlobalMemory.<clinit>(LinuxGlobalMemory.java:28)
+	at oshi.hardware.platform.linux.LinuxHardwareAbstractionLayer.createMemory(LinuxHardwareAbstractionLayer.java:38)
+	at oshi.util.Memoizer$1.get(Memoizer.java:65)
+	at oshi.hardware.common.AbstractHardwareAbstractionLayer.getMemory(AbstractHardwareAbstractionLayer.java:60)
+	at net.minecraft.SystemReport.lambda$putHardware$2(SystemReport.java:107)
+	at net.minecraft.SystemReport.ignoreErrors(SystemReport.java:121)
+	at net.minecraft.SystemReport.putHardware(SystemReport.java:107)
+	at net.minecraft.SystemReport.lambda$new$6(SystemReport.java:66)
+	at net.minecraft.SystemReport.ignoreErrors(SystemReport.java:121)
+	at net.minecraft.SystemReport.<init>(SystemReport.java:66)
+	at net.minecraft.CrashReport.<init>(CrashReport.java:35)
+	at net.minecraft.CrashReport.preload(CrashReport.java:252)
+	at net.minecraft.server.Main.main(Main.java:104)
+[warn] Failed retrieving info for group {} | memory | java.lang.NoClassDefFoundError: erroneous class init
+	at sun.nio.fs.LinuxFileSystem.getMountEntries(LinuxFileSystem.java:85)
+	at sun.nio.fs.LinuxFileStore.findMountEntry(LinuxFileStore.java:74)
+	at sun.nio.fs.UnixFileStore.<init>(UnixFileStore.java:67)
+	at sun.nio.fs.LinuxFileStore.<init>(LinuxFileStore.java:48)
+	at sun.nio.fs.LinuxFileSystemProvider.getFileStore(LinuxFileSystemProvider.java:51)
+	at sun.nio.fs.LinuxFileSystemProvider.getFileStore(LinuxFileSystemProvider.java:39)
+	at sun.nio.fs.UnixFileSystemProvider.getFileStore(UnixFileSystemProvider.java:403)
+	at java.nio.file.Files.getFileStore(Files.java:1375)
+	at net.minecraft.SystemReport.putSpaceForPath(SystemReport.java:220)
+	at net.minecraft.SystemReport.putSpaceForProperty(SystemReport.java:207)
+	at net.minecraft.SystemReport.putStorage(SystemReport.java:184)
+	at net.minecraft.SystemReport.ignoreErrors(SystemReport.java:121)
+	at net.minecraft.SystemReport.putHardware(SystemReport.java:108)
+	at net.minecraft.SystemReport.lambda$new$6(SystemReport.java:66)
+	at net.minecraft.SystemReport.ignoreErrors(SystemReport.java:121)
+	at net.minecraft.SystemReport.<init>(SystemReport.java:66)
+	at net.minecraft.CrashReport.<init>(CrashReport.java:35)
+	at net.minecraft.CrashReport.preload(CrashReport.java:252)
+	at net.minecraft.server.Main.main(Main.java:104)
+Caused by: java.lang.UnsupportedOperationException: GGava does not implement sun.nio.fs.LinuxNativeDispatcher.init()V
+	at sun.nio.fs.LinuxNativeDispatcher.<clinit>(LinuxNativeDispatcher.java:93)
+	at sun.nio.fs.LinuxFileSystem.getMountEntries(LinuxFileSystem.java:85)
+	at sun.nio.fs.LinuxFileStore.findMountEntry(LinuxFileStore.java:74)
+	at sun.nio.fs.UnixFileStore.<init>(UnixFileStore.java:67)
+	at sun.nio.fs.LinuxFileStore.<init>(LinuxFileStore.java:48)
+	at sun.nio.fs.LinuxFileSystemProvider.getFileStore(LinuxFileSystemProvider.java:51)
+	at sun.nio.fs.LinuxFileSystemProvider.getFileStore(LinuxFileSystemProvider.java:39)
+	at sun.nio.fs.UnixFileSystemProvider.getFileStore(UnixFileSystemProvider.java:403)
+	at java.nio.file.Files.getFileStore(Files.java:1375)
+	at net.minecraft.SystemReport.putSpaceForPath(SystemReport.java:220)
+	at net.minecraft.SystemReport.putSpaceForProperty(SystemReport.java:207)
+	at net.minecraft.SystemReport.putStorage(SystemReport.java:184)
+	at net.minecraft.SystemReport.ignoreErrors(SystemReport.java:121)
+	at net.minecraft.SystemReport.putHardware(SystemReport.java:108)
+	at net.minecraft.SystemReport.lambda$new$6(SystemReport.java:66)
+	at net.minecraft.SystemReport.ignoreErrors(SystemReport.java:121)
+	at net.minecraft.SystemReport.<init>(SystemReport.java:66)
+	at net.minecraft.CrashReport.<init>(CrashReport.java:35)
+	at net.minecraft.CrashReport.preload(CrashReport.java:252)
+	at net.minecraft.server.Main.main(Main.java:104)
+[warn] Failed retrieving info for group {} | storage | java.lang.ExceptionInInitializerError | java.lang.UnsupportedOperationException: GGava does not implement sun.nio.fs.LinuxNativeDispatcher.init()V
+	at oshi.SystemInfo.createOperatingSystem(SystemInfo.java:80)
+	at oshi.util.Memoizer$1.get(Memoizer.java:65)
+	at oshi.SystemInfo.getOperatingSystem(SystemInfo.java:76)
+	at net.minecraft.SystemReport.putSoftware(SystemReport.java:112)
+	at net.minecraft.SystemReport.lambda$new$7(SystemReport.java:68)
+	at net.minecraft.SystemReport.ignoreErrors(SystemReport.java:121)
+	at net.minecraft.SystemReport.<init>(SystemReport.java:68)
+	at net.minecraft.CrashReport.<init>(CrashReport.java:35)
+	at net.minecraft.CrashReport.preload(CrashReport.java:252)
+	at net.minecraft.server.Main.main(Main.java:104)
+[warn] Failed retrieving info for group {} | software | java.lang.NoClassDefFoundError: erroneous class init
+	at java.lang.management.ManagementFactory.getPlatformMXBean(ManagementFactory.java:668)
+	at java.lang.management.ManagementFactory.getRuntimeMXBean(ManagementFactory.java:360)
+	at net.minecraft.SystemReport.printJvmFlags(SystemReport.java:85)
+	at net.minecraft.SystemReport.lambda$new$8(SystemReport.java:70)
+	at net.minecraft.SystemReport.setDetail(SystemReport.java:96)
+	at net.minecraft.SystemReport.<init>(SystemReport.java:70)
+	at net.minecraft.CrashReport.<init>(CrashReport.java:35)
+	at net.minecraft.CrashReport.preload(CrashReport.java:252)
+	at net.minecraft.server.Main.main(Main.java:104)
+[warn] Failed to get system info for {} | JVM Flags | java.lang.NoClassDefFoundError: erroneous class init
+	at java.lang.management.ManagementFactory.getPlatformMXBean(ManagementFactory.java:668)
+	at java.lang.management.ManagementFactory.getRuntimeMXBean(ManagementFactory.java:360)
+	at net.minecraft.SystemReport.printJvmFlags(SystemReport.java:85)
+	at net.minecraft.SystemReport.lambda$new$10(SystemReport.java:72)
+	at net.minecraft.SystemReport.setDetail(SystemReport.java:96)
+	at net.minecraft.SystemReport.<init>(SystemReport.java:72)
+	at net.minecraft.CrashReport.<init>(CrashReport.java:35)
+	at net.minecraft.CrashReport.preload(CrashReport.java:252)
+	at net.minecraft.server.Main.main(Main.java:104)
+[warn] Failed to get system info for {} | Debug Flags | java.lang.NoClassDefFoundError: erroneous class init
+[clsload] n=1500 newest=net/minecraft/core/FrontAndTop rss_kb=122404
+[clsload] n=2000 newest=net/minecraft/world/level/block/RailBlock rss_kb=210752
+[sid-var] inst=601637 lambda=61586 str=16181 hashmap=2233 arraylist=73054 class=338 other=513844 (detailed by inner arm: [601637, 61586, 16181, 2233, 73054, 338, 513844, 3, 341, 0, 0])
+[sid] n=50000000 interned=33471 rss_kb=359948 out_mb=364 inst_buf_mb=42 arr_buf_mb=39 ir_mb=68 cp_mb=38 slab_len=1266836 slab_cap=2097184 live=1266835 free=0 fpending=0 pools_mb=0 marks_len=2097184 seqs_cap=2097184 regex_pat=23
+[sid-sz] <64B:43MB <256B:38MB <1K:48MB <4K:34MB <16K:28MB <64K:10MB <256K:3MB <1M:4MB <16M:26MB huge:128MB
+[sid-bt]    0: <ggava_runtime::vm::Vm>::sid
+             at ./crates/ggava-runtime/src/vm.rs:461:42
+   1: ggava_stdlib::jdk25::get_field_value_local
+             at ./crates/ggava-stdlib/src/jdk25.rs:14506:19
+   2: ggava_stdlib::jdk25::bsdv_is_full
+             at ./crates/ggava-stdlib/src/jdk25.rs:6113:25
+   3: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   4: ggava_stdlib::jdk25::dv_is_full_wide
+             at ./crates/ggava-stdlib/src/jdk25.rs:6101:5
+   5: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   6: ggava_stdlib::jdk25::sh_is_full_wide
+             at ./crates/ggava-stdlib/src/jdk25.rs:4052:8
+   7: ggava_stdlib::jdk25::bsdv_join
+             at ./crates/ggava-stdlib/src/jdk25.rs:4172:26
+   8: ggava_stdlib::jdk25::sh_join_unoptimized
+             at ./crates/ggava-stdlib/src/jdk25.rs:5252:14
+   9: ggava_stdlib::jdk25::vsl_optimize_0
+             at ./crates/ggava-stdlib/src/jdk25.rs:5357:18
+  10: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2801:16
+  11: ggava_stdlib::jdk25::vsl_for_all_boxes_0
+             at ./crates/ggava-stdlib/src/jdk25.rs:5337:5
+  12: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2801:16
+  13: ggava_stdlib::jdk25::bsdv_for_all_boxes::{closure#1}
+             at ./crates/ggava-stdlib/src/jdk25.rs:3987:9
+  14: ggava_stdlib::jdk25::bsdv_for_all_boxes
+             at ./crates/ggava-stdlib/src/jdk25.rs:4020:21
+  15: ggava_runtime::interp::dispatch_call
+             at ./crates/ggava-runtime/src/interp.rs:2505:21
+  16: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4267:21
+  17: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  18: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  19: ggava_runtime::interp::special_ref_dispatch
+             at ./crates/ggava-runtime/src/interp.rs:3068:17
+  20: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4225:33
+  21: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  22: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  23: <ggava_runtime::vm::Vm>::ensure_init
+             at ./crates/ggava-runtime/src/vm.rs:1108:25
+  24: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:3843:24
+  25: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  26: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  27: ggava_runtime::run_main
+             at ./crates/ggava-runtime/src/lib.rs:103:13
+  28: ggava::boot_and_run_inner
+             at ./crates/ggava-cli/src/main.rs:281:5
+  29: ggava::boot_and_run::{closure#1}
+             at ./crates/ggava-cli/src/main.rs:243:25
+  30: std::sys::backtrace::__rust_begin_short_backtrace::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/backtrace.rs:166:18
+  31: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:70:13
+  32: <core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/panic/unwind_safe.rs:275:9
+  33: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:573:43
+  34: std::panicking::catch_unwind::<core::result::Result<i32, ggava_runtime::error::VmError>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:541:19
+  35: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panic.rs:359:14
+  36: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:68:26
+  37: <std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/ops/function.rs:250:5
+  38: <alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/boxed.rs:2395:9
+  39: <std::sys::thread::unix::Thread>::new::thread_start
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/thread/unix.rs:127:17
+  40: <unknown>
+  41: <unknown>
+
+[sid-var] inst=1262596 lambda=112995 str=16857 hashmap=2492 arraylist=94303 class=338 other=1035846 (detailed by inner arm: [1262596, 112995, 16857, 2492, 94303, 338, 1035846, 3, 341, 0, 0])
+[sid] n=100000000 interned=33674 rss_kb=559948 out_mb=566 inst_buf_mb=78 arr_buf_mb=61 ir_mb=69 cp_mb=39 slab_len=2523115 slab_cap=4194368 live=2523114 free=0 fpending=0 pools_mb=0 marks_len=4194368 seqs_cap=4194368 regex_pat=23
+[sid-sz] <64B:72MB <256B:65MB <1K:52MB <4K:37MB <16K:31MB <64K:13MB <256K:5MB <1M:4MB <16M:28MB huge:256MB
+[sid-bt]    0: <ggava_runtime::vm::Vm>::sid
+             at ./crates/ggava-runtime/src/vm.rs:461:42
+   1: ggava_runtime::helpers::lookup_virtual
+             at ./crates/ggava-runtime/src/helpers.rs:212:19
+   2: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2803:16
+   3: ggava_stdlib::jdk25::avs_init
+             at ./crates/ggava-stdlib/src/jdk25.rs:5180:12
+   4: ggava_stdlib::jdk25::shapes_create
+             at ./crates/ggava-stdlib/src/jdk25.rs:5144:9
+   5: ggava_stdlib::jdk25::shapes_box
+             at ./crates/ggava-stdlib/src/jdk25.rs:5107:5
+   6: ggava_stdlib::jdk25::vsl_for_all_boxes_0
+             at ./crates/ggava-stdlib/src/jdk25.rs:5334:14
+   7: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2801:16
+   8: ggava_stdlib::jdk25::bsdv_for_all_boxes::{closure#1}
+             at ./crates/ggava-stdlib/src/jdk25.rs:3987:9
+   9: ggava_stdlib::jdk25::bsdv_for_all_boxes
+             at ./crates/ggava-stdlib/src/jdk25.rs:4020:21
+  10: ggava_runtime::interp::dispatch_call
+             at ./crates/ggava-runtime/src/interp.rs:2505:21
+  11: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4267:21
+  12: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  13: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  14: ggava_runtime::interp::special_ref_dispatch
+             at ./crates/ggava-runtime/src/interp.rs:3068:17
+  15: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4225:33
+  16: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  17: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  18: <ggava_runtime::vm::Vm>::ensure_init
+             at ./crates/ggava-runtime/src/vm.rs:1108:25
+  19: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:3843:24
+  20: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  21: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  22: ggava_runtime::run_main
+             at ./crates/ggava-runtime/src/lib.rs:103:13
+  23: ggava::boot_and_run_inner
+             at ./crates/ggava-cli/src/main.rs:281:5
+  24: ggava::boot_and_run::{closure#1}
+             at ./crates/ggava-cli/src/main.rs:243:25
+  25: std::sys::backtrace::__rust_begin_short_backtrace::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/backtrace.rs:166:18
+  26: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:70:13
+  27: <core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/panic/unwind_safe.rs:275:9
+  28: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:573:43
+  29: std::panicking::catch_unwind::<core::result::Result<i32, ggava_runtime::error::VmError>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:541:19
+  30: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panic.rs:359:14
+  31: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:68:26
+  32: <std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/ops/function.rs:250:5
+  33: <alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/boxed.rs:2395:9
+  34: <std::sys::thread::unix::Thread>::new::thread_start
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/thread/unix.rs:127:17
+  35: <unknown>
+  36: <unknown>
+
+[sid-var] inst=1963046 lambda=168905 str=18178 hashmap=3022 arraylist=129046 class=338 other=1608103 (detailed by inner arm: [1963046, 168905, 18178, 3022, 129046, 338, 1608103, 3, 341, 0, 0])
+[sid] n=150000000 interned=34010 rss_kb=710824 out_mb=635 inst_buf_mb=118 arr_buf_mb=87 ir_mb=70 cp_mb=41 slab_len=3887712 slab_cap=4194368 live=3887711 free=0 fpending=0 pools_mb=0 marks_len=4194368 seqs_cap=4194368 regex_pat=23
+[sid-sz] <64B:103MB <256B:94MB <1K:58MB <4K:38MB <16K:32MB <64K:13MB <256K:5MB <1M:4MB <16M:28MB huge:256MB
+[sid-bt]    0: <ggava_runtime::vm::Vm>::sid
+             at ./crates/ggava-runtime/src/vm.rs:461:42
+   1: ggava_runtime::helpers::lookup_virtual
+             at ./crates/ggava-runtime/src/helpers.rs:212:19
+   2: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2803:16
+   3: ggava_stdlib::jdk25::sh_is_full_wide
+             at ./crates/ggava-stdlib/src/jdk25.rs:4052:8
+   4: ggava_stdlib::jdk25::bsdv_join
+             at ./crates/ggava-stdlib/src/jdk25.rs:4172:26
+   5: ggava_stdlib::jdk25::sh_join_unoptimized
+             at ./crates/ggava-stdlib/src/jdk25.rs:5252:14
+   6: ggava_stdlib::jdk25::vsl_optimize_0
+             at ./crates/ggava-stdlib/src/jdk25.rs:5357:18
+   7: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2801:16
+   8: ggava_stdlib::jdk25::vsl_for_all_boxes_0
+             at ./crates/ggava-stdlib/src/jdk25.rs:5337:5
+   9: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2801:16
+  10: ggava_stdlib::jdk25::bsdv_for_all_boxes::{closure#1}
+             at ./crates/ggava-stdlib/src/jdk25.rs:3987:9
+  11: ggava_stdlib::jdk25::bsdv_for_all_boxes
+             at ./crates/ggava-stdlib/src/jdk25.rs:4020:21
+  12: ggava_runtime::interp::dispatch_call
+             at ./crates/ggava-runtime/src/interp.rs:2505:21
+  13: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4267:21
+  14: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  15: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  16: ggava_runtime::interp::special_ref_dispatch
+             at ./crates/ggava-runtime/src/interp.rs:3068:17
+  17: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4225:33
+  18: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  19: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  20: <ggava_runtime::vm::Vm>::ensure_init
+             at ./crates/ggava-runtime/src/vm.rs:1108:25
+  21: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:3843:24
+  22: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  23: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  24: ggava_runtime::run_main
+             at ./crates/ggava-runtime/src/lib.rs:103:13
+  25: ggava::boot_and_run_inner
+             at ./crates/ggava-cli/src/main.rs:281:5
+  26: ggava::boot_and_run::{closure#1}
+             at ./crates/ggava-cli/src/main.rs:243:25
+  27: std::sys::backtrace::__rust_begin_short_backtrace::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/backtrace.rs:166:18
+  28: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:70:13
+  29: <core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/panic/unwind_safe.rs:275:9
+  30: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:573:43
+  31: std::panicking::catch_unwind::<core::result::Result<i32, ggava_runtime::error::VmError>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:541:19
+  32: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panic.rs:359:14
+  33: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:68:26
+  34: <std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/ops/function.rs:250:5
+  35: <alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/boxed.rs:2395:9
+  36: <std::sys::thread::unix::Thread>::new::thread_start
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/thread/unix.rs:127:17
+  37: <unknown>
+  38: <unknown>
+
+[pulse] alloc_total=4000000 live=4000000 slab_len=4000000 rss_kb=728512
+[sid-var] inst=2370735 lambda=172321 str=18440 hashmap=3062 arraylist=130013 class=342 other=1732138 (detailed by inner arm: [2370735, 172321, 18440, 3062, 130013, 342, 1732138, 3, 345, 0, 0])
+[sid] n=200000000 interned=36108 rss_kb=797732 out_mb=916 inst_buf_mb=128 arr_buf_mb=90 ir_mb=73 cp_mb=43 slab_len=4424096 slab_cap=8388736 live=4424095 free=0 fpending=0 pools_mb=0 marks_len=8388736 seqs_cap=8388736 regex_pat=23
+[sid-sz] <64B:114MB <256B:99MB <1K:60MB <4K:39MB <16K:33MB <64K:14MB <256K:5MB <1M:5MB <16M:32MB huge:512MB
+[sid-bt]    0: <ggava_runtime::vm::Vm>::sid
+             at ./crates/ggava-runtime/src/vm.rs:461:42
+   1: ggava_stdlib::jdk25::get_field_value_local
+             at ./crates/ggava-stdlib/src/jdk25.rs:14506:19
+   2: ggava_stdlib::jdk25::cache_init
+             at ./crates/ggava-stdlib/src/jdk25.rs:5830:23
+   3: ggava_stdlib::jdk25::bbsb_init_cache
+             at ./crates/ggava-stdlib/src/jdk25.rs:4768:9
+   4: ggava_runtime::interp::dispatch_call
+             at ./crates/ggava-runtime/src/interp.rs:2505:21
+   5: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4218:33
+   6: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+   7: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+   8: <ggava_runtime::vm::Vm>::ensure_init
+             at ./crates/ggava-runtime/src/vm.rs:1108:25
+   9: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:3843:24
+  10: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  11: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  12: ggava_runtime::run_main
+             at ./crates/ggava-runtime/src/lib.rs:103:13
+  13: ggava::boot_and_run_inner
+             at ./crates/ggava-cli/src/main.rs:281:5
+  14: ggava::boot_and_run::{closure#1}
+             at ./crates/ggava-cli/src/main.rs:243:25
+  15: std::sys::backtrace::__rust_begin_short_backtrace::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/backtrace.rs:166:18
+  16: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:70:13
+  17: <core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/panic/unwind_safe.rs:275:9
+  18: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:573:43
+  19: std::panicking::catch_unwind::<core::result::Result<i32, ggava_runtime::error::VmError>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:541:19
+  20: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panic.rs:359:14
+  21: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:68:26
+  22: <std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/ops/function.rs:250:5
+  23: <alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/boxed.rs:2395:9
+  24: <std::sys::thread::unix::Thread>::new::thread_start
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/thread/unix.rs:127:17
+  25: <unknown>
+  26: <unknown>
+
+[sid-var] inst=2807824 lambda=172406 str=18441 hashmap=3062 arraylist=130013 class=342 other=1822674 (detailed by inner arm: [2807824, 172406, 18441, 3062, 130013, 342, 1822674, 3, 345, 0, 0])
+[sid] n=250000000 interned=36160 rss_kb=841456 out_mb=928 inst_buf_mb=138 arr_buf_mb=92 ir_mb=73 cp_mb=43 slab_len=4951807 slab_cap=8388736 live=4951806 free=0 fpending=0 pools_mb=0 marks_len=8388736 seqs_cap=8388736 regex_pat=23
+[sid-sz] <64B:123MB <256B:101MB <1K:60MB <4K:40MB <16K:33MB <64K:14MB <256K:5MB <1M:5MB <16M:32MB huge:512MB
+[sid-bt]    0: <ggava_runtime::vm::Vm>::sid
+             at ./crates/ggava-runtime/src/vm.rs:461:42
+   1: ggava_runtime::helpers::lookup_virtual
+             at ./crates/ggava-runtime/src/helpers.rs:212:19
+   2: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2803:16
+   3: ggava_stdlib::jdk25::dv_is_full_wide
+             at ./crates/ggava-stdlib/src/jdk25.rs:6101:5
+   4: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   5: ggava_stdlib::jdk25::sh_is_full_wide
+             at ./crates/ggava-stdlib/src/jdk25.rs:4052:8
+   6: ggava_stdlib::jdk25::sh_join_m
+             at ./crates/ggava-stdlib/src/jdk25.rs:4136:26
+   7: ggava_stdlib::jdk25::sh_join_s
+             at ./crates/ggava-stdlib/src/jdk25.rs:4275:5
+   8: ggava_stdlib::jdk25::st3_is_supporting
+             at ./crates/ggava-stdlib/src/jdk25.rs:4900:13
+   9: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+  10: ggava_stdlib::jdk25::cache_init
+             at ./crates/ggava-stdlib/src/jdk25.rs:5832:21
+  11: ggava_stdlib::jdk25::bbsb_init_cache
+             at ./crates/ggava-stdlib/src/jdk25.rs:4768:9
+  12: ggava_runtime::interp::dispatch_call
+             at ./crates/ggava-runtime/src/interp.rs:2505:21
+  13: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4218:33
+  14: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  15: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  16: <ggava_runtime::vm::Vm>::ensure_init
+             at ./crates/ggava-runtime/src/vm.rs:1108:25
+  17: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:3843:24
+  18: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  19: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  20: ggava_runtime::run_main
+             at ./crates/ggava-runtime/src/lib.rs:103:13
+  21: ggava::boot_and_run_inner
+             at ./crates/ggava-cli/src/main.rs:281:5
+  22: ggava::boot_and_run::{closure#1}
+             at ./crates/ggava-cli/src/main.rs:243:25
+  23: std::sys::backtrace::__rust_begin_short_backtrace::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/backtrace.rs:166:18
+  24: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:70:13
+  25: <core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/panic/unwind_safe.rs:275:9
+  26: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:573:43
+  27: std::panicking::catch_unwind::<core::result::Result<i32, ggava_runtime::error::VmError>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:541:19
+  28: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panic.rs:359:14
+  29: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:68:26
+  30: <std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/ops/function.rs:250:5
+  31: <alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/boxed.rs:2395:9
+  32: <std::sys::thread::unix::Thread>::new::thread_start
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/thread/unix.rs:127:17
+  33: <unknown>
+  34: <unknown>
+
+[sid-var] inst=3159875 lambda=172422 str=18444 hashmap=3062 arraylist=130013 class=342 other=1923248 (detailed by inner arm: [3159875, 172422, 18444, 3062, 130013, 342, 1923248, 3, 345, 0, 0])
+[sid] n=300000000 interned=36169 rss_kb=875224 out_mb=939 inst_buf_mb=146 arr_buf_mb=96 ir_mb=73 cp_mb=43 slab_len=5404451 slab_cap=8388736 live=5404450 free=0 fpending=0 pools_mb=0 marks_len=8388736 seqs_cap=8388736 regex_pat=23
+[sid-sz] <64B:132MB <256B:104MB <1K:60MB <4K:40MB <16K:33MB <64K:14MB <256K:5MB <1M:5MB <16M:32MB huge:512MB
+[sid-bt]    0: <ggava_runtime::vm::Vm>::sid
+             at ./crates/ggava-runtime/src/vm.rs:461:42
+   1: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2711:18
+   2: ggava_stdlib::jdk25::vs_min
+             at ./crates/ggava-stdlib/src/jdk25.rs:5987:18
+   3: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   4: ggava_stdlib::jdk25::sh_join_s
+             at ./crates/ggava-stdlib/src/jdk25.rs:4241:21
+   5: ggava_stdlib::jdk25::st2_is_supporting
+             at ./crates/ggava-stdlib/src/jdk25.rs:4489:13
+   6: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   7: ggava_stdlib::jdk25::cache_init
+             at ./crates/ggava-stdlib/src/jdk25.rs:5832:21
+   8: ggava_stdlib::jdk25::bbsb_init_cache
+             at ./crates/ggava-stdlib/src/jdk25.rs:4768:9
+   9: ggava_runtime::interp::dispatch_call
+             at ./crates/ggava-runtime/src/interp.rs:2505:21
+  10: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4218:33
+  11: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  12: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  13: <ggava_runtime::vm::Vm>::ensure_init
+             at ./crates/ggava-runtime/src/vm.rs:1108:25
+  14: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:3843:24
+  15: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  16: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  17: ggava_runtime::run_main
+             at ./crates/ggava-runtime/src/lib.rs:103:13
+  18: ggava::boot_and_run_inner
+             at ./crates/ggava-cli/src/main.rs:281:5
+  19: ggava::boot_and_run::{closure#1}
+             at ./crates/ggava-cli/src/main.rs:243:25
+  20: std::sys::backtrace::__rust_begin_short_backtrace::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/backtrace.rs:166:18
+  21: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:70:13
+  22: <core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/panic/unwind_safe.rs:275:9
+  23: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:573:43
+  24: std::panicking::catch_unwind::<core::result::Result<i32, ggava_runtime::error::VmError>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:541:19
+  25: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panic.rs:359:14
+  26: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:68:26
+  27: <std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/ops/function.rs:250:5
+  28: <alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/boxed.rs:2395:9
+  29: <std::sys::thread::unix::Thread>::new::thread_start
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/thread/unix.rs:127:17
+  30: <unknown>
+  31: <unknown>
+
+[sid-var] inst=3558238 lambda=172658 str=18444 hashmap=3062 arraylist=130013 class=342 other=2080522 (detailed by inner arm: [3558238, 172658, 18444, 3062, 130013, 342, 2080522, 3, 345, 0, 0])
+[sid] n=350000000 interned=36171 rss_kb=921424 out_mb=954 inst_buf_mb=155 arr_buf_mb=101 ir_mb=73 cp_mb=43 slab_len=5960324 slab_cap=8388736 live=5960323 free=0 fpending=0 pools_mb=0 marks_len=8388736 seqs_cap=8388736 regex_pat=23
+[sid-sz] <64B:141MB <256B:109MB <1K:60MB <4K:40MB <16K:33MB <64K:14MB <256K:5MB <1M:5MB <16M:32MB huge:512MB
+[sid-bt]    0: <ggava_runtime::vm::Vm>::sid
+             at ./crates/ggava-runtime/src/vm.rs:461:42
+   1: ggava_runtime::helpers::lookup_virtual
+             at ./crates/ggava-runtime/src/helpers.rs:212:19
+   2: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2803:16
+   3: ggava_stdlib::jdk25::vs_max
+             at ./crates/ggava-stdlib/src/jdk25.rs:5998:18
+   4: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   5: ggava_stdlib::jdk25::sh_join_s
+             at ./crates/ggava-stdlib/src/jdk25.rs:4247:21
+   6: ggava_stdlib::jdk25::st3_is_supporting
+             at ./crates/ggava-stdlib/src/jdk25.rs:4900:13
+   7: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   8: ggava_stdlib::jdk25::cache_init
+             at ./crates/ggava-stdlib/src/jdk25.rs:5832:21
+   9: ggava_stdlib::jdk25::bbsb_init_cache
+             at ./crates/ggava-stdlib/src/jdk25.rs:4768:9
+  10: ggava_runtime::interp::dispatch_call
+             at ./crates/ggava-runtime/src/interp.rs:2505:21
+  11: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4218:33
+  12: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  13: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  14: <ggava_runtime::vm::Vm>::ensure_init
+             at ./crates/ggava-runtime/src/vm.rs:1108:25
+  15: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:3843:24
+  16: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  17: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  18: ggava_runtime::run_main
+             at ./crates/ggava-runtime/src/lib.rs:103:13
+  19: ggava::boot_and_run_inner
+             at ./crates/ggava-cli/src/main.rs:281:5
+  20: ggava::boot_and_run::{closure#1}
+             at ./crates/ggava-cli/src/main.rs:243:25
+  21: std::sys::backtrace::__rust_begin_short_backtrace::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/backtrace.rs:166:18
+  22: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:70:13
+  23: <core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/panic/unwind_safe.rs:275:9
+  24: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:573:43
+  25: std::panicking::catch_unwind::<core::result::Result<i32, ggava_runtime::error::VmError>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:541:19
+  26: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panic.rs:359:14
+  27: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:68:26
+  28: <std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/ops/function.rs:250:5
+  29: <alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/boxed.rs:2395:9
+  30: <std::sys::thread::unix::Thread>::new::thread_start
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/thread/unix.rs:127:17
+  31: <unknown>
+  32: <unknown>
+
+[sid-var] inst=4006291 lambda=174461 str=18448 hashmap=3062 arraylist=130013 class=342 other=2212659 (detailed by inner arm: [4006291, 174461, 18448, 3062, 130013, 342, 2212659, 3, 345, 0, 0])
+[sid] n=400000000 interned=36247 rss_kb=970264 out_mb=969 inst_buf_mb=166 arr_buf_mb=105 ir_mb=73 cp_mb=43 slab_len=6542321 slab_cap=8388736 live=6542320 free=0 fpending=0 pools_mb=0 marks_len=8388736 seqs_cap=8388736 regex_pat=23
+[sid-sz] <64B:152MB <256B:113MB <1K:60MB <4K:40MB <16K:33MB <64K:14MB <256K:5MB <1M:5MB <16M:32MB huge:512MB
+[sid-bt]    0: <ggava_runtime::vm::Vm>::sid
+             at ./crates/ggava-runtime/src/vm.rs:461:42
+   1: ggava_stdlib::jdk25::get_field_value_local
+             at ./crates/ggava-stdlib/src/jdk25.rs:14506:19
+   2: ggava_stdlib::jdk25::bbsb_calculate_solid
+             at ./crates/ggava-stdlib/src/jdk25.rs:4703:8
+   3: ggava_stdlib::jdk25::bbsb_init_cache
+             at ./crates/ggava-stdlib/src/jdk25.rs:4771:17
+   4: ggava_runtime::interp::dispatch_call
+             at ./crates/ggava-runtime/src/interp.rs:2505:21
+   5: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4218:33
+   6: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+   7: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+   8: <ggava_runtime::vm::Vm>::ensure_init
+             at ./crates/ggava-runtime/src/vm.rs:1108:25
+   9: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:3843:24
+  10: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  11: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  12: ggava_runtime::run_main
+             at ./crates/ggava-runtime/src/lib.rs:103:13
+  13: ggava::boot_and_run_inner
+             at ./crates/ggava-cli/src/main.rs:281:5
+  14: ggava::boot_and_run::{closure#1}
+             at ./crates/ggava-cli/src/main.rs:243:25
+  15: std::sys::backtrace::__rust_begin_short_backtrace::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/backtrace.rs:166:18
+  16: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:70:13
+  17: <core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/panic/unwind_safe.rs:275:9
+  18: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:573:43
+  19: std::panicking::catch_unwind::<core::result::Result<i32, ggava_runtime::error::VmError>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:541:19
+  20: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panic.rs:359:14
+  21: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:68:26
+  22: <std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/ops/function.rs:250:5
+  23: <alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/boxed.rs:2395:9
+  24: <std::sys::thread::unix::Thread>::new::thread_start
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/thread/unix.rs:127:17
+  25: <unknown>
+  26: <unknown>
+
+[sid-var] inst=4474696 lambda=177289 str=18448 hashmap=3062 arraylist=130013 class=342 other=2391400 (detailed by inner arm: [4474696, 177289, 18448, 3062, 130013, 342, 2391400, 3, 345, 0, 0])
+[sid] n=450000000 interned=36247 rss_kb=1026232 out_mb=987 inst_buf_mb=178 arr_buf_mb=110 ir_mb=73 cp_mb=43 slab_len=7192295 slab_cap=8388736 live=7192294 free=0 fpending=0 pools_mb=0 marks_len=8388736 seqs_cap=8388736 regex_pat=23
+[sid-sz] <64B:163MB <256B:120MB <1K:60MB <4K:40MB <16K:33MB <64K:14MB <256K:6MB <1M:5MB <16M:32MB huge:512MB
+[sid-bt]    0: <ggava_runtime::vm::Vm>::sid
+             at ./crates/ggava-runtime/src/vm.rs:461:42
+   1: ggava_stdlib::jdk25::get_field_value_local
+             at ./crates/ggava-stdlib/src/jdk25.rs:14506:19
+   2: ggava_stdlib::jdk25::fvi_i
+             at ./crates/ggava-stdlib/src/jdk25.rs:6090:5
+   3: ggava_stdlib::jdk25::dv_is_full_wide
+             at ./crates/ggava-stdlib/src/jdk25.rs:6097:25
+   4: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   5: ggava_stdlib::jdk25::sh_is_full_wide
+             at ./crates/ggava-stdlib/src/jdk25.rs:4052:8
+   6: ggava_stdlib::jdk25::sh_join_m
+             at ./crates/ggava-stdlib/src/jdk25.rs:4135:26
+   7: ggava_stdlib::jdk25::sh_join_s
+             at ./crates/ggava-stdlib/src/jdk25.rs:4275:5
+   8: ggava_stdlib::jdk25::st3_is_supporting
+             at ./crates/ggava-stdlib/src/jdk25.rs:4900:13
+   9: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+  10: ggava_stdlib::jdk25::cache_init
+             at ./crates/ggava-stdlib/src/jdk25.rs:5832:21
+  11: ggava_stdlib::jdk25::bbsb_init_cache
+             at ./crates/ggava-stdlib/src/jdk25.rs:4768:9
+  12: ggava_runtime::interp::dispatch_call
+             at ./crates/ggava-runtime/src/interp.rs:2505:21
+  13: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4218:33
+  14: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  15: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  16: <ggava_runtime::vm::Vm>::ensure_init
+             at ./crates/ggava-runtime/src/vm.rs:1108:25
+  17: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:3843:24
+  18: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  19: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  20: ggava_runtime::run_main
+             at ./crates/ggava-runtime/src/lib.rs:103:13
+  21: ggava::boot_and_run_inner
+             at ./crates/ggava-cli/src/main.rs:281:5
+  22: ggava::boot_and_run::{closure#1}
+             at ./crates/ggava-cli/src/main.rs:243:25
+  23: std::sys::backtrace::__rust_begin_short_backtrace::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/backtrace.rs:166:18
+  24: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:70:13
+  25: <core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/panic/unwind_safe.rs:275:9
+  26: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:573:43
+  27: std::panicking::catch_unwind::<core::result::Result<i32, ggava_runtime::error::VmError>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:541:19
+  28: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panic.rs:359:14
+  29: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:68:26
+  30: <std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/ops/function.rs:250:5
+  31: <alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/boxed.rs:2395:9
+  32: <std::sys::thread::unix::Thread>::new::thread_start
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/thread/unix.rs:127:17
+  33: <unknown>
+  34: <unknown>
+
+[clsload] n=2500 newest=net/minecraft/world/level/storage/loot/predicates/LootItemCondition rss_kb=1045768
+[clsload] n=3000 newest=com/mojang/datafixers/types/templates/Hook$HookType rss_kb=1084576
+[pulse] alloc_total=8000000 live=8000000 slab_len=8000000 rss_kb=1151632
+[clsload] n=3500 newest=net/minecraft/world/entity/projectile/EyeOfEnder rss_kb=1309580
+[sid-var] inst=4295865 lambda=188420 str=29815 hashmap=6212 arraylist=4182 class=406 other=1157054 (detailed by inner arm: [4295865, 188420, 29815, 6212, 4182, 406, 1157054, 1, 409, 0, 0])
+[sid] n=500000000 interned=48295 rss_kb=1363336 out_mb=1549 inst_buf_mb=143 arr_buf_mb=86 ir_mb=102 cp_mb=83 slab_len=9215183 slab_cap=16777472 live=5681591 free=0 fpending=3533591 pools_mb=0 marks_len=16777472 seqs_cap=16777472 regex_pat=27
+[sid-sz] <64B:142MB <256B:92MB <1K:77MB <4K:59MB <16K:48MB <64K:21MB <256K:19MB <1M:8MB <16M:24MB huge:1056MB
+[sid-bt]    0: <ggava_runtime::vm::Vm>::sid
+             at ./crates/ggava-runtime/src/vm.rs:461:42
+   1: ggava_stdlib::jdk25::get_field_value_local
+             at ./crates/ggava-stdlib/src/jdk25.rs:14506:19
+   2: ggava_stdlib::jdk25::sh_ref_field
+             at ./crates/ggava-stdlib/src/jdk25.rs:4064:11
+   3: ggava_stdlib::jdk25::slice_get_coords
+             at ./crates/ggava-stdlib/src/jdk25.rs:4478:20
+   4: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   5: ggava_stdlib::jdk25::vs_min
+             at ./crates/ggava-stdlib/src/jdk25.rs:5987:18
+   6: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   7: ggava_stdlib::jdk25::sh_join_s
+             at ./crates/ggava-stdlib/src/jdk25.rs:4248:21
+   8: ggava_stdlib::jdk25::st3_is_supporting
+             at ./crates/ggava-stdlib/src/jdk25.rs:4900:13
+   9: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+  10: ggava_stdlib::jdk25::cache_init
+             at ./crates/ggava-stdlib/src/jdk25.rs:5832:21
+  11: ggava_stdlib::jdk25::bbsb_init_cache
+             at ./crates/ggava-stdlib/src/jdk25.rs:4768:9
+  12: ggava_runtime::interp::dispatch_call
+             at ./crates/ggava-runtime/src/interp.rs:2505:21
+  13: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4218:33
+  14: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  15: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  16: <ggava_runtime::vm::Vm>::ensure_init
+             at ./crates/ggava-runtime/src/vm.rs:1108:25
+  17: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:3843:24
+  18: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  19: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  20: ggava_runtime::run_main
+             at ./crates/ggava-runtime/src/lib.rs:103:13
+  21: ggava::boot_and_run_inner
+             at ./crates/ggava-cli/src/main.rs:281:5
+  22: ggava::boot_and_run::{closure#1}
+             at ./crates/ggava-cli/src/main.rs:243:25
+  23: std::sys::backtrace::__rust_begin_short_backtrace::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/backtrace.rs:166:18
+  24: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:70:13
+  25: <core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/panic/unwind_safe.rs:275:9
+  26: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:573:43
+  27: std::panicking::catch_unwind::<core::result::Result<i32, ggava_runtime::error::VmError>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:541:19
+  28: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panic.rs:359:14
+  29: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:68:26
+  30: <std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/ops/function.rs:250:5
+  31: <alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/boxed.rs:2395:9
+  32: <std::sys::thread::unix::Thread>::new::thread_start
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/thread/unix.rs:127:17
+  33: <unknown>
+  34: <unknown>
+
+[sid-var] inst=4744078 lambda=189064 str=29815 hashmap=6212 arraylist=4182 class=406 other=1249439 (detailed by inner arm: [4744078, 189064, 29815, 6212, 4182, 406, 1249439, 1, 409, 0, 0])
+[sid] n=550000000 interned=48295 rss_kb=1392836 out_mb=1562 inst_buf_mb=153 arr_buf_mb=89 ir_mb=102 cp_mb=83 slab_len=9756425 slab_cap=16777472 live=6222833 free=0 fpending=3533591 pools_mb=0 marks_len=16777472 seqs_cap=16777472 regex_pat=27
+[sid-sz] <64B:152MB <256B:95MB <1K:77MB <4K:59MB <16K:48MB <64K:21MB <256K:19MB <1M:8MB <16M:24MB huge:1056MB
+[sid-bt]    0: <ggava_runtime::vm::Vm>::sid
+             at ./crates/ggava-runtime/src/vm.rs:461:42
+   1: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2711:18
+   2: ggava_stdlib::jdk25::vs_is_empty
+             at ./crates/ggava-stdlib/src/jdk25.rs:5052:5
+   3: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   4: ggava_stdlib::jdk25::sh_join_s
+             at ./crates/ggava-stdlib/src/jdk25.rs:4229:14
+   5: ggava_stdlib::jdk25::st2_is_supporting
+             at ./crates/ggava-stdlib/src/jdk25.rs:4489:13
+   6: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   7: ggava_stdlib::jdk25::cache_init
+             at ./crates/ggava-stdlib/src/jdk25.rs:5832:21
+   8: ggava_stdlib::jdk25::bbsb_init_cache
+             at ./crates/ggava-stdlib/src/jdk25.rs:4768:9
+   9: ggava_runtime::interp::dispatch_call
+             at ./crates/ggava-runtime/src/interp.rs:2505:21
+  10: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4218:33
+  11: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  12: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  13: <ggava_runtime::vm::Vm>::ensure_init
+             at ./crates/ggava-runtime/src/vm.rs:1108:25
+  14: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:3843:24
+  15: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  16: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  17: ggava_runtime::run_main
+             at ./crates/ggava-runtime/src/lib.rs:103:13
+  18: ggava::boot_and_run_inner
+             at ./crates/ggava-cli/src/main.rs:281:5
+  19: ggava::boot_and_run::{closure#1}
+             at ./crates/ggava-cli/src/main.rs:243:25
+  20: std::sys::backtrace::__rust_begin_short_backtrace::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/backtrace.rs:166:18
+  21: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:70:13
+  22: <core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/panic/unwind_safe.rs:275:9
+  23: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:573:43
+  24: std::panicking::catch_unwind::<core::result::Result<i32, ggava_runtime::error::VmError>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:541:19
+  25: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panic.rs:359:14
+  26: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:68:26
+  27: <std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/ops/function.rs:250:5
+  28: <alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/boxed.rs:2395:9
+  29: <std::sys::thread::unix::Thread>::new::thread_start
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/thread/unix.rs:127:17
+  30: <unknown>
+  31: <unknown>
+
+[sid-var] inst=5204492 lambda=189104 str=29815 hashmap=6212 arraylist=4182 class=406 other=1317989 (detailed by inner arm: [5204492, 189104, 29815, 6212, 4182, 406, 1317989, 1, 409, 0, 0])
+[sid] n=600000000 interned=48296 rss_kb=1424780 out_mb=1573 inst_buf_mb=163 arr_buf_mb=91 ir_mb=102 cp_mb=83 slab_len=10285429 slab_cap=16777472 live=6751837 free=0 fpending=3533591 pools_mb=0 marks_len=16777472 seqs_cap=16777472 regex_pat=27
+[sid-sz] <64B:162MB <256B:97MB <1K:77MB <4K:59MB <16K:48MB <64K:21MB <256K:19MB <1M:8MB <16M:24MB huge:1056MB
+[sid-bt]    0: <ggava_runtime::vm::Vm>::sid
+             at ./crates/ggava-runtime/src/vm.rs:461:42
+   1: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2711:18
+   2: ggava_stdlib::jdk25::vs_max
+             at ./crates/ggava-stdlib/src/jdk25.rs:5998:18
+   3: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   4: ggava_stdlib::jdk25::sh_join_s
+             at ./crates/ggava-stdlib/src/jdk25.rs:4240:21
+   5: ggava_stdlib::jdk25::st3_is_supporting
+             at ./crates/ggava-stdlib/src/jdk25.rs:4900:13
+   6: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   7: ggava_stdlib::jdk25::cache_init
+             at ./crates/ggava-stdlib/src/jdk25.rs:5832:21
+   8: ggava_stdlib::jdk25::bbsb_init_cache
+             at ./crates/ggava-stdlib/src/jdk25.rs:4768:9
+   9: ggava_runtime::interp::dispatch_call
+             at ./crates/ggava-runtime/src/interp.rs:2505:21
+  10: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4218:33
+  11: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  12: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  13: <ggava_runtime::vm::Vm>::ensure_init
+             at ./crates/ggava-runtime/src/vm.rs:1108:25
+  14: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:3843:24
+  15: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  16: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  17: ggava_runtime::run_main
+             at ./crates/ggava-runtime/src/lib.rs:103:13
+  18: ggava::boot_and_run_inner
+             at ./crates/ggava-cli/src/main.rs:281:5
+  19: ggava::boot_and_run::{closure#1}
+             at ./crates/ggava-cli/src/main.rs:243:25
+  20: std::sys::backtrace::__rust_begin_short_backtrace::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/backtrace.rs:166:18
+  21: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:70:13
+  22: <core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/panic/unwind_safe.rs:275:9
+  23: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:573:43
+  24: std::panicking::catch_unwind::<core::result::Result<i32, ggava_runtime::error::VmError>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:541:19
+  25: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panic.rs:359:14
+  26: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:68:26
+  27: <std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/ops/function.rs:250:5
+  28: <alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/boxed.rs:2395:9
+  29: <std::sys::thread::unix::Thread>::new::thread_start
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/thread/unix.rs:127:17
+  30: <unknown>
+  31: <unknown>
+
+[sid-var] inst=5668829 lambda=191202 str=29815 hashmap=6212 arraylist=4182 class=406 other=1462929 (detailed by inner arm: [5668829, 191202, 29815, 6212, 4182, 406, 1462929, 1, 409, 0, 0])
+[sid] n=650000000 interned=48296 rss_kb=1467284 out_mb=1589 inst_buf_mb=174 arr_buf_mb=95 ir_mb=102 cp_mb=83 slab_len=10896804 slab_cap=16777472 live=7363212 free=0 fpending=3533591 pools_mb=0 marks_len=16777472 seqs_cap=16777472 regex_pat=27
+[sid-sz] <64B:173MB <256B:102MB <1K:77MB <4K:59MB <16K:48MB <64K:21MB <256K:19MB <1M:8MB <16M:24MB huge:1056MB
+[sid-bt]    0: <ggava_runtime::vm::Vm>::sid
+             at ./crates/ggava-runtime/src/vm.rs:461:42
+   1: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2711:18
+   2: ggava_stdlib::jdk25::rim_get
+             at ./crates/ggava-stdlib/src/jdk25.rs:4560:18
+   3: ggava_runtime::interp::dispatch_call
+             at ./crates/ggava-runtime/src/interp.rs:2505:21
+   4: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4218:33
+   5: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+   6: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+   7: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   8: ggava_stdlib::jdk25::bbsb_get_shape3
+             at ./crates/ggava-stdlib/src/jdk25.rs:4680:5
+   9: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+  10: ggava_stdlib::jdk25::bbsb_get_shape2
+             at ./crates/ggava-stdlib/src/jdk25.rs:5004:5
+  11: ggava_runtime::interp::dispatch_call
+             at ./crates/ggava-runtime/src/interp.rs:2505:21
+  12: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4218:33
+  13: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  14: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  15: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+  16: ggava_stdlib::jdk25::bbsb_init_cache
+             at ./crates/ggava-stdlib/src/jdk25.rs:4775:9
+  17: ggava_runtime::interp::dispatch_call
+             at ./crates/ggava-runtime/src/interp.rs:2505:21
+  18: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4218:33
+  19: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  20: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  21: <ggava_runtime::vm::Vm>::ensure_init
+             at ./crates/ggava-runtime/src/vm.rs:1108:25
+  22: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:3843:24
+  23: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  24: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  25: ggava_runtime::run_main
+             at ./crates/ggava-runtime/src/lib.rs:103:13
+  26: ggava::boot_and_run_inner
+             at ./crates/ggava-cli/src/main.rs:281:5
+  27: ggava::boot_and_run::{closure#1}
+             at ./crates/ggava-cli/src/main.rs:243:25
+  28: std::sys::backtrace::__rust_begin_short_backtrace::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/backtrace.rs:166:18
+  29: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:70:13
+  30: <core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/panic/unwind_safe.rs:275:9
+  31: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:573:43
+  32: std::panicking::catch_unwind::<core::result::Result<i32, ggava_runtime::error::VmError>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:541:19
+  33: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panic.rs:359:14
+  34: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:68:26
+  35: <std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/ops/function.rs:250:5
+  36: <alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/boxed.rs:2395:9
+  37: <std::sys::thread::unix::Thread>::new::thread_start
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/thread/unix.rs:127:17
+  38: <unknown>
+  39: <unknown>
+
+[sid-var] inst=6127262 lambda=197368 str=29815 hashmap=6212 arraylist=4182 class=406 other=1762821 (detailed by inner arm: [6127262, 197368, 29815, 6212, 4182, 406, 1762821, 1, 409, 0, 0])
+[sid] n=700000000 interned=48296 rss_kb=1527476 out_mb=1615 inst_buf_mb=189 arr_buf_mb=105 ir_mb=102 cp_mb=83 slab_len=11661295 slab_cap=16777472 live=8127703 free=0 fpending=3533591 pools_mb=0 marks_len=16777472 seqs_cap=16777472 regex_pat=27
+[sid-sz] <64B:185MB <256B:115MB <1K:77MB <4K:59MB <16K:48MB <64K:21MB <256K:19MB <1M:8MB <16M:24MB huge:1056MB
+[sid-bt]    0: <ggava_runtime::vm::Vm>::sid
+             at ./crates/ggava-runtime/src/vm.rs:461:42
+   1: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2711:18
+   2: ggava_stdlib::jdk25::vs_min
+             at ./crates/ggava-stdlib/src/jdk25.rs:5982:14
+   3: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   4: ggava_stdlib::jdk25::sh_join_s
+             at ./crates/ggava-stdlib/src/jdk25.rs:4248:21
+   5: ggava_stdlib::jdk25::st2_is_supporting
+             at ./crates/ggava-stdlib/src/jdk25.rs:4489:13
+   6: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   7: ggava_stdlib::jdk25::cache_init
+             at ./crates/ggava-stdlib/src/jdk25.rs:5832:21
+   8: ggava_stdlib::jdk25::bbsb_init_cache
+             at ./crates/ggava-stdlib/src/jdk25.rs:4768:9
+   9: ggava_runtime::interp::dispatch_call
+             at ./crates/ggava-runtime/src/interp.rs:2505:21
+  10: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4218:33
+  11: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  12: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  13: <ggava_runtime::vm::Vm>::ensure_init
+             at ./crates/ggava-runtime/src/vm.rs:1108:25
+  14: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:3843:24
+  15: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  16: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  17: ggava_runtime::run_main
+             at ./crates/ggava-runtime/src/lib.rs:103:13
+  18: ggava::boot_and_run_inner
+             at ./crates/ggava-cli/src/main.rs:281:5
+  19: ggava::boot_and_run::{closure#1}
+             at ./crates/ggava-cli/src/main.rs:243:25
+  20: std::sys::backtrace::__rust_begin_short_backtrace::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/backtrace.rs:166:18
+  21: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:70:13
+  22: <core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/panic/unwind_safe.rs:275:9
+  23: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:573:43
+  24: std::panicking::catch_unwind::<core::result::Result<i32, ggava_runtime::error::VmError>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:541:19
+  25: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panic.rs:359:14
+  26: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:68:26
+  27: <std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/ops/function.rs:250:5
+  28: <alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/boxed.rs:2395:9
+  29: <std::sys::thread::unix::Thread>::new::thread_start
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/thread/unix.rs:127:17
+  30: <unknown>
+  31: <unknown>
+
+[pulse] alloc_total=12000000 live=8466409 slab_len=12000000 rss_kb=1555196
+[sid-var] inst=3595761 lambda=149117 str=26628 hashmap=5384 arraylist=3972 class=406 other=1199495 (detailed by inner arm: [3595761, 149117, 26628, 5384, 3972, 406, 1199495, 1, 409, 0, 0])
+[sid] n=750000000 interned=48298 rss_kb=1530456 out_mb=1542 inst_buf_mb=128 arr_buf_mb=81 ir_mb=102 cp_mb=83 slab_len=12000001 slab_cap=16777472 live=4980609 free=3204630 fpending=3814761 pools_mb=1 marks_len=16777472 seqs_cap=16777472 regex_pat=27
+[sid-sz] <64B:123MB <256B:92MB <1K:77MB <4K:58MB <16K:48MB <64K:21MB <256K:19MB <1M:8MB <16M:37MB huge:1056MB
+[sid-bt]    0: <ggava_runtime::vm::Vm>::sid
+             at ./crates/ggava-runtime/src/vm.rs:461:42
+   1: ggava_stdlib::jdk25::get_field_value_local
+             at ./crates/ggava-stdlib/src/jdk25.rs:14506:19
+   2: ggava_stdlib::jdk25::fvi_i
+             at ./crates/ggava-stdlib/src/jdk25.rs:6090:5
+   3: ggava_stdlib::jdk25::dv_is_full_wide
+             at ./crates/ggava-stdlib/src/jdk25.rs:6097:77
+   4: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   5: ggava_stdlib::jdk25::sh_is_full_wide
+             at ./crates/ggava-stdlib/src/jdk25.rs:4052:8
+   6: ggava_stdlib::jdk25::sh_join_m
+             at ./crates/ggava-stdlib/src/jdk25.rs:4135:26
+   7: ggava_stdlib::jdk25::sh_join_s
+             at ./crates/ggava-stdlib/src/jdk25.rs:4275:5
+   8: ggava_stdlib::jdk25::st3_is_supporting
+             at ./crates/ggava-stdlib/src/jdk25.rs:4900:13
+   9: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+  10: ggava_stdlib::jdk25::cache_init
+             at ./crates/ggava-stdlib/src/jdk25.rs:5832:21
+  11: ggava_stdlib::jdk25::bbsb_init_cache
+             at ./crates/ggava-stdlib/src/jdk25.rs:4768:9
+  12: ggava_runtime::interp::dispatch_call
+             at ./crates/ggava-runtime/src/interp.rs:2505:21
+  13: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4218:33
+  14: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  15: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  16: <ggava_runtime::vm::Vm>::ensure_init
+             at ./crates/ggava-runtime/src/vm.rs:1108:25
+  17: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:3843:24
+  18: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  19: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  20: ggava_runtime::run_main
+             at ./crates/ggava-runtime/src/lib.rs:103:13
+  21: ggava::boot_and_run_inner
+             at ./crates/ggava-cli/src/main.rs:281:5
+  22: ggava::boot_and_run::{closure#1}
+             at ./crates/ggava-cli/src/main.rs:243:25
+  23: std::sys::backtrace::__rust_begin_short_backtrace::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/backtrace.rs:166:18
+  24: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:70:13
+  25: <core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/panic/unwind_safe.rs:275:9
+  26: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:573:43
+  27: std::panicking::catch_unwind::<core::result::Result<i32, ggava_runtime::error::VmError>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:541:19
+  28: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panic.rs:359:14
+  29: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:68:26
+  30: <std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/ops/function.rs:250:5
+  31: <alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/boxed.rs:2395:9
+  32: <std::sys::thread::unix::Thread>::new::thread_start
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/thread/unix.rs:127:17
+  33: <unknown>
+  34: <unknown>
+
+[sid-var] inst=4045375 lambda=152859 str=26628 hashmap=5384 arraylist=3972 class=406 other=1411432 (detailed by inner arm: [4045375, 152859, 26628, 5384, 3972, 406, 1411432, 1, 409, 0, 0])
+[sid] n=800000000 interned=48298 rss_kb=1536000 out_mb=1562 inst_buf_mb=141 arr_buf_mb=87 ir_mb=102 cp_mb=83 slab_len=12000001 slab_cap=16777472 live=5645902 free=2539337 fpending=3814761 pools_mb=1 marks_len=16777472 seqs_cap=16777472 regex_pat=27
+[sid-sz] <64B:134MB <256B:100MB <1K:77MB <4K:58MB <16K:48MB <64K:21MB <256K:19MB <1M:8MB <16M:37MB huge:1056MB
+[sid-bt]    0: <ggava_runtime::vm::Vm>::sid
+             at ./crates/ggava-runtime/src/vm.rs:461:42
+   1: ggava_runtime::helpers::lookup_virtual
+             at ./crates/ggava-runtime/src/helpers.rs:212:19
+   2: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2803:16
+   3: ggava_stdlib::jdk25::slice_get_coords
+             at ./crates/ggava-stdlib/src/jdk25.rs:4479:5
+   4: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   5: ggava_stdlib::jdk25::vs_min
+             at ./crates/ggava-stdlib/src/jdk25.rs:5987:18
+   6: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   7: ggava_stdlib::jdk25::sh_join_s
+             at ./crates/ggava-stdlib/src/jdk25.rs:4248:21
+   8: ggava_stdlib::jdk25::st2_is_supporting
+             at ./crates/ggava-stdlib/src/jdk25.rs:4489:13
+   9: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+  10: ggava_stdlib::jdk25::cache_init
+             at ./crates/ggava-stdlib/src/jdk25.rs:5832:21
+  11: ggava_stdlib::jdk25::bbsb_init_cache
+             at ./crates/ggava-stdlib/src/jdk25.rs:4768:9
+  12: ggava_runtime::interp::dispatch_call
+             at ./crates/ggava-runtime/src/interp.rs:2505:21
+  13: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4218:33
+  14: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  15: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  16: <ggava_runtime::vm::Vm>::ensure_init
+             at ./crates/ggava-runtime/src/vm.rs:1108:25
+  17: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:3843:24
+  18: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  19: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  20: ggava_runtime::run_main
+             at ./crates/ggava-runtime/src/lib.rs:103:13
+  21: ggava::boot_and_run_inner
+             at ./crates/ggava-cli/src/main.rs:281:5
+  22: ggava::boot_and_run::{closure#1}
+             at ./crates/ggava-cli/src/main.rs:243:25
+  23: std::sys::backtrace::__rust_begin_short_backtrace::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/backtrace.rs:166:18
+  24: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:70:13
+  25: <core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/panic/unwind_safe.rs:275:9
+  26: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:573:43
+  27: std::panicking::catch_unwind::<core::result::Result<i32, ggava_runtime::error::VmError>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:541:19
+  28: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panic.rs:359:14
+  29: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:68:26
+  30: <std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/ops/function.rs:250:5
+  31: <alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/boxed.rs:2395:9
+  32: <std::sys::thread::unix::Thread>::new::thread_start
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/thread/unix.rs:127:17
+  33: <unknown>
+  34: <unknown>
+
+[sid-var] inst=4504915 lambda=157091 str=26628 hashmap=5384 arraylist=3972 class=406 other=1636942 (detailed by inner arm: [4504915, 157091, 26628, 5384, 3972, 406, 1636942, 1, 409, 0, 0])
+[sid] n=850000000 interned=48298 rss_kb=1541808 out_mb=1583 inst_buf_mb=154 arr_buf_mb=95 ir_mb=102 cp_mb=83 slab_len=12000001 slab_cap=16777472 live=6335184 free=1850055 fpending=3814761 pools_mb=1 marks_len=16777472 seqs_cap=16777472 regex_pat=27
+[sid-sz] <64B:146MB <256B:109MB <1K:77MB <4K:58MB <16K:48MB <64K:21MB <256K:19MB <1M:8MB <16M:37MB huge:1056MB
+[sid-bt]    0: <ggava_runtime::vm::Vm>::sid
+             at ./crates/ggava-runtime/src/vm.rs:461:42
+   1: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2711:18
+   2: ggava_stdlib::jdk25::vs_max
+             at ./crates/ggava-stdlib/src/jdk25.rs:5994:14
+   3: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   4: ggava_stdlib::jdk25::cache_init
+             at ./crates/ggava-stdlib/src/jdk25.rs:5794:18
+   5: ggava_stdlib::jdk25::bbsb_init_cache
+             at ./crates/ggava-stdlib/src/jdk25.rs:4768:9
+   6: ggava_runtime::interp::dispatch_call
+             at ./crates/ggava-runtime/src/interp.rs:2505:21
+   7: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4218:33
+   8: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+   9: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  10: <ggava_runtime::vm::Vm>::ensure_init
+             at ./crates/ggava-runtime/src/vm.rs:1108:25
+  11: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:3843:24
+  12: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  13: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  14: ggava_runtime::run_main
+             at ./crates/ggava-runtime/src/lib.rs:103:13
+  15: ggava::boot_and_run_inner
+             at ./crates/ggava-cli/src/main.rs:281:5
+  16: ggava::boot_and_run::{closure#1}
+             at ./crates/ggava-cli/src/main.rs:243:25
+  17: std::sys::backtrace::__rust_begin_short_backtrace::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/backtrace.rs:166:18
+  18: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:70:13
+  19: <core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/panic/unwind_safe.rs:275:9
+  20: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:573:43
+  21: std::panicking::catch_unwind::<core::result::Result<i32, ggava_runtime::error::VmError>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:541:19
+  22: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panic.rs:359:14
+  23: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:68:26
+  24: <std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/ops/function.rs:250:5
+  25: <alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/boxed.rs:2395:9
+  26: <std::sys::thread::unix::Thread>::new::thread_start
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/thread/unix.rs:127:17
+  27: <unknown>
+  28: <unknown>
+
+[sid-var] inst=5041359 lambda=159995 str=26628 hashmap=5384 arraylist=3972 class=406 other=1824461 (detailed by inner arm: [5041359, 159995, 26628, 5384, 3972, 406, 1824461, 1, 409, 0, 0])
+[sid] n=900000000 interned=48298 rss_kb=1548936 out_mb=1602 inst_buf_mb=168 arr_buf_mb=101 ir_mb=102 cp_mb=83 slab_len=12000001 slab_cap=16777472 live=7062051 free=1123188 fpending=3814761 pools_mb=1 marks_len=16777472 seqs_cap=16777472 regex_pat=27
+[sid-sz] <64B:159MB <256B:116MB <1K:77MB <4K:58MB <16K:48MB <64K:21MB <256K:19MB <1M:8MB <16M:37MB huge:1056MB
+[sid-bt]    0: <ggava_runtime::vm::Vm>::sid
+             at ./crates/ggava-runtime/src/vm.rs:461:42
+   1: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2711:18
+   2: ggava_stdlib::jdk25::sh_get_nullable_value
+             at ./crates/ggava-stdlib/src/jdk25.rs:4925:18
+   3: ggava_stdlib::jdk25::sh_get_value
+             at ./crates/ggava-stdlib/src/jdk25.rs:5011:13
+   4: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   5: ggava_stdlib::jdk25::stair_get_shape::{closure#0}
+             at ./crates/ggava-stdlib/src/jdk25.rs:4832:9
+   6: ggava_stdlib::jdk25::stair_get_shape
+             at ./crates/ggava-stdlib/src/jdk25.rs:4835:18
+   7: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   8: ggava_stdlib::jdk25::bbsb_get_shape3
+             at ./crates/ggava-stdlib/src/jdk25.rs:4680:5
+   9: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+  10: ggava_stdlib::jdk25::bbsb_get_shape2
+             at ./crates/ggava-stdlib/src/jdk25.rs:5004:5
+  11: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+  12: ggava_stdlib::jdk25::bb_get_collision_shape
+             at ./crates/ggava-stdlib/src/jdk25.rs:4672:5
+  13: ggava_stdlib::jdk25::bb_get_block_support_shape
+             at ./crates/ggava-stdlib/src/jdk25.rs:4651:5
+  14: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+  15: ggava_stdlib::jdk25::bbsb_get_block_support_shape
+             at ./crates/ggava-stdlib/src/jdk25.rs:4993:5
+  16: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+  17: ggava_stdlib::jdk25::st2_is_supporting
+             at ./crates/ggava-stdlib/src/jdk25.rs:4485:19
+  18: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+  19: ggava_stdlib::jdk25::cache_init
+             at ./crates/ggava-stdlib/src/jdk25.rs:5832:21
+  20: ggava_stdlib::jdk25::bbsb_init_cache
+             at ./crates/ggava-stdlib/src/jdk25.rs:4768:9
+  21: ggava_runtime::interp::dispatch_call
+             at ./crates/ggava-runtime/src/interp.rs:2505:21
+  22: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4218:33
+  23: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  24: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  25: <ggava_runtime::vm::Vm>::ensure_init
+             at ./crates/ggava-runtime/src/vm.rs:1108:25
+  26: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:3843:24
+  27: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  28: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  29: ggava_runtime::run_main
+             at ./crates/ggava-runtime/src/lib.rs:103:13
+  30: ggava::boot_and_run_inner
+             at ./crates/ggava-cli/src/main.rs:281:5
+  31: ggava::boot_and_run::{closure#1}
+             at ./crates/ggava-cli/src/main.rs:243:25
+  32: std::sys::backtrace::__rust_begin_short_backtrace::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/backtrace.rs:166:18
+  33: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:70:13
+  34: <core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/panic/unwind_safe.rs:275:9
+  35: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:573:43
+  36: std::panicking::catch_unwind::<core::result::Result<i32, ggava_runtime::error::VmError>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:541:19
+  37: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panic.rs:359:14
+  38: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:68:26
+  39: <std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/ops/function.rs:250:5
+  40: <alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/boxed.rs:2395:9
+  41: <std::sys::thread::unix::Thread>::new::thread_start
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/thread/unix.rs:127:17
+  42: <unknown>
+  43: <unknown>
+
+[sid-var] inst=5473617 lambda=160001 str=26628 hashmap=5384 arraylist=3972 class=406 other=1936561 (detailed by inner arm: [5473617, 160001, 26628, 5384, 3972, 406, 1936561, 1, 409, 0, 0])
+[sid] n=950000000 interned=48298 rss_kb=1555008 out_mb=1615 inst_buf_mb=177 arr_buf_mb=104 ir_mb=102 cp_mb=83 slab_len=12000001 slab_cap=16777472 live=7606415 free=578824 fpending=3814761 pools_mb=1 marks_len=16777472 seqs_cap=16777472 regex_pat=27
+[sid-sz] <64B:169MB <256B:119MB <1K:77MB <4K:58MB <16K:48MB <64K:21MB <256K:19MB <1M:8MB <16M:37MB huge:1056MB
+[sid-bt]    0: <ggava_runtime::vm::Vm>::sid
+             at ./crates/ggava-runtime/src/vm.rs:461:42
+   1: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2711:18
+   2: ggava_stdlib::jdk25::sh_join_s
+             at ./crates/ggava-stdlib/src/jdk25.rs:4264:18
+   3: ggava_stdlib::jdk25::block_is_shape_full_block
+             at ./crates/ggava-stdlib/src/jdk25.rs:4407:13
+   4: ggava_stdlib::jdk25::block_is_face_full
+             at ./crates/ggava-stdlib/src/jdk25.rs:4824:5
+   5: ggava_stdlib::jdk25::st1_is_supporting
+             at ./crates/ggava-stdlib/src/jdk25.rs:4913:5
+   6: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   7: ggava_stdlib::jdk25::cache_init
+             at ./crates/ggava-stdlib/src/jdk25.rs:5832:21
+   8: ggava_stdlib::jdk25::bbsb_init_cache
+             at ./crates/ggava-stdlib/src/jdk25.rs:4768:9
+   9: ggava_runtime::interp::dispatch_call
+             at ./crates/ggava-runtime/src/interp.rs:2505:21
+  10: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4218:33
+  11: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  12: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  13: <ggava_runtime::vm::Vm>::ensure_init
+             at ./crates/ggava-runtime/src/vm.rs:1108:25
+  14: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:3843:24
+  15: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  16: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  17: ggava_runtime::run_main
+             at ./crates/ggava-runtime/src/lib.rs:103:13
+  18: ggava::boot_and_run_inner
+             at ./crates/ggava-cli/src/main.rs:281:5
+  19: ggava::boot_and_run::{closure#1}
+             at ./crates/ggava-cli/src/main.rs:243:25
+  20: std::sys::backtrace::__rust_begin_short_backtrace::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/backtrace.rs:166:18
+  21: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:70:13
+  22: <core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/panic/unwind_safe.rs:275:9
+  23: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:573:43
+  24: std::panicking::catch_unwind::<core::result::Result<i32, ggava_runtime::error::VmError>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:541:19
+  25: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panic.rs:359:14
+  26: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:68:26
+  27: <std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/ops/function.rs:250:5
+  28: <alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/boxed.rs:2395:9
+  29: <std::sys::thread::unix::Thread>::new::thread_start
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/thread/unix.rs:127:17
+  30: <unknown>
+  31: <unknown>
+
+[sid-var] inst=5941253 lambda=163671 str=26628 hashmap=5384 arraylist=3972 class=406 other=2149819 (detailed by inner arm: [5941253, 163671, 26628, 5384, 3972, 406, 2149819, 1, 409, 0, 0])
+[sid] n=1000000000 interned=48300 rss_kb=1573752 out_mb=1635 inst_buf_mb=190 arr_buf_mb=111 ir_mb=102 cp_mb=83 slab_len=12105741 slab_cap=16777472 live=8290979 free=0 fpending=3814761 pools_mb=1 marks_len=16777472 seqs_cap=16777472 regex_pat=27
+[sid-sz] <64B:180MB <256B:127MB <1K:77MB <4K:58MB <16K:48MB <64K:21MB <256K:19MB <1M:8MB <16M:37MB huge:1056MB
+[sid-bt]    0: <ggava_runtime::vm::Vm>::sid
+             at ./crates/ggava-runtime/src/vm.rs:461:42
+   1: ggava_stdlib::jdk25::get_field_value_local
+             at ./crates/ggava-stdlib/src/jdk25.rs:14506:19
+   2: ggava_stdlib::jdk25::fvi_i
+             at ./crates/ggava-stdlib/src/jdk25.rs:6090:5
+   3: ggava_stdlib::jdk25::dv_is_full_wide
+             at ./crates/ggava-stdlib/src/jdk25.rs:6097:25
+   4: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+   5: ggava_stdlib::jdk25::sh_is_full_wide
+             at ./crates/ggava-stdlib/src/jdk25.rs:4052:8
+   6: ggava_stdlib::jdk25::sh_join_m
+             at ./crates/ggava-stdlib/src/jdk25.rs:4136:26
+   7: ggava_stdlib::jdk25::sh_join_s
+             at ./crates/ggava-stdlib/src/jdk25.rs:4275:5
+   8: ggava_stdlib::jdk25::st3_is_supporting
+             at ./crates/ggava-stdlib/src/jdk25.rs:4900:13
+   9: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2804:5
+  10: ggava_stdlib::jdk25::cache_init
+             at ./crates/ggava-stdlib/src/jdk25.rs:5832:21
+  11: ggava_stdlib::jdk25::bbsb_init_cache
+             at ./crates/ggava-stdlib/src/jdk25.rs:4768:9
+  12: ggava_runtime::interp::dispatch_call
+             at ./crates/ggava-runtime/src/interp.rs:2505:21
+  13: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4218:33
+  14: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  15: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  16: <ggava_runtime::vm::Vm>::ensure_init
+             at ./crates/ggava-runtime/src/vm.rs:1108:25
+  17: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:3843:24
+  18: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  19: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  20: ggava_runtime::run_main
+             at ./crates/ggava-runtime/src/lib.rs:103:13
+  21: ggava::boot_and_run_inner
+             at ./crates/ggava-cli/src/main.rs:281:5
+  22: ggava::boot_and_run::{closure#1}
+             at ./crates/ggava-cli/src/main.rs:243:25
+  23: std::sys::backtrace::__rust_begin_short_backtrace::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/backtrace.rs:166:18
+  24: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:70:13
+  25: <core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/panic/unwind_safe.rs:275:9
+  26: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:573:43
+  27: std::panicking::catch_unwind::<core::result::Result<i32, ggava_runtime::error::VmError>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:541:19
+  28: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panic.rs:359:14
+  29: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:68:26
+  30: <std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/ops/function.rs:250:5
+  31: <alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/boxed.rs:2395:9
+  32: <std::sys::thread::unix::Thread>::new::thread_start
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/thread/unix.rs:127:17
+  33: <unknown>
+  34: <unknown>
+
+[clsload] n=4000 newest=net/minecraft/commands/synchronization/ArgumentTypeInfo rss_kb=1591704
+[clsload] n=4500 newest=net/minecraft/util/Interval rss_kb=1610712
+[clsload] n=5000 newest=net/minecraft/world/level/gamerules/GameRuleCategory rss_kb=1637904
+[clsload] n=5500 newest=net/minecraft/util/FileUtil rss_kb=1666944
+[pulse] alloc_total=16000000 live=8651648 slab_len=12466409 rss_kb=1693680
+[pulse] alloc_total=20000000 live=8866554 slab_len=12651648 rss_kb=1922468
+	at java.util.concurrent.CompletableFuture.wrapInExecutionException(CompletableFuture.java:345)
+	at java.util.concurrent.CompletableFuture.reportGet(CompletableFuture.java:440)
+	at java.util.concurrent.CompletableFuture.get(CompletableFuture.java:2094)
+	at net.minecraft.server.Main.main(Main.java:198)
+Caused by: java.lang.NullPointerException
+	at java.lang.NullPointerException.fillInStackTrace(NullPointerException.java:84)
+	at java.util.Objects.requireNonNull(Objects.java:220)
+	at net.minecraft.core.MappedRegistry.register(MappedRegistry.java:98)
+	at net.minecraft.resources.RegistryLoadTask.lambda$registerElements$1(RegistryLoadTask.java:68)
+	at com.mojang.datafixers.util.Either$Left.ifLeft(Either.java:43)
+	at net.minecraft.resources.RegistryLoadTask.lambda$registerElements$0(RegistryLoadTask.java:68)
+	at java.util.stream.ForEachOps$ForEachOp$OfRef.accept(ForEachOps.java:186)
+	at java.util.stream.ReferencePipeline$3$1.accept(ReferencePipeline.java:214)
+	at java.util.stream.SortedOps$SizedRefSortingSink.end(SortedOps.java:357)
+	at java.util.stream.AbstractPipeline.copyInto(AbstractPipeline.java:571)
+	at java.util.stream.AbstractPipeline.wrapAndCopyInto(AbstractPipeline.java:560)
+	at java.util.stream.ForEachOps$ForEachOp.evaluateSequential(ForEachOps.java:153)
+	at java.util.stream.ForEachOps$ForEachOp$OfRef.evaluateSequential(ForEachOps.java:176)
+	at java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:265)
+	at java.util.stream.ReferencePipeline.forEach(ReferencePipeline.java:632)
+	at net.minecraft.resources.RegistryLoadTask.registerElements(RegistryLoadTask.java:66)
+	at net.minecraft.resources.ResourceManagerRegistryLoadTask.lambda$load$3(ResourceManagerRegistryLoadTask.java:51)
+	at java.util.concurrent.CompletableFuture$UniAccept.tryFire(CompletableFuture.java:739)
+	at java.util.concurrent.CompletableFuture$Completion.run(CompletableFuture.java:503)
+	at net.minecraft.TracingExecutor.execute(TracingExecutor.java:36)
+	at java.util.concurrent.CompletableFuture.uniAcceptNow(CompletableFuture.java:775)
+	at java.util.concurrent.CompletableFuture.uniAcceptStage(CompletableFuture.java:756)
+	at java.util.concurrent.CompletableFuture.thenAcceptAsync(CompletableFuture.java:2250)
+	at net.minecraft.resources.ResourceManagerRegistryLoadTask.load(ResourceManagerRegistryLoadTask.java:49)
+	at net.minecraft.resources.RegistryDataLoader.lambda$load$0(RegistryDataLoader.java:256)
+	at java.util.concurrent.CompletableFuture$AsyncSupply.run(CompletableFuture.java:1789)
+	at net.minecraft.TracingExecutor.execute(TracingExecutor.java:36)
+	at java.util.concurrent.CompletableFuture.asyncSupplyStage(CompletableFuture.java:1803)
+	at java.util.concurrent.CompletableFuture.supplyAsync(CompletableFuture.java:2026)
+	at net.minecraft.resources.RegistryDataLoader.load(RegistryDataLoader.java:245)
+	at net.minecraft.resources.RegistryDataLoader.load(RegistryDataLoader.java:225)
+	at net.minecraft.server.WorldLoader.lambda$load$0(WorldLoader.java:38)
+	at java.util.concurrent.CompletableFuture$UniCompose.tryFire(CompletableFuture.java:1171)
+	at java.util.concurrent.CompletableFuture$Completion.run(CompletableFuture.java:503)
+	at net.minecraft.TracingExecutor.execute(TracingExecutor.java:36)
+	at java.util.concurrent.CompletableFuture$UniCompletion.claim(CompletableFuture.java:593)
+	at java.util.concurrent.CompletableFuture$UniCompose.tryFire(CompletableFuture.java:1168)
+	at java.util.concurrent.CompletableFuture.postComplete(CompletableFuture.java:531)
+	at java.util.concurrent.CompletableFuture$AsyncSupply.run(CompletableFuture.java:1794)
+	at net.minecraft.util.Util.blockUntilDone(Util.java:1118)
+	at net.minecraft.util.Util.blockUntilDone(Util.java:1106)
+	at net.minecraft.server.Main.main(Main.java:177)
+[warn] Failed to load datapacks, can't proceed with server load. You can either fix your datapacks or reset to vanilla with --safeMode | java.util.concurrent.ExecutionException: java.lang.NullPointerException | java.lang.NullPointerException

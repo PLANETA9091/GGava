@@ -1,0 +1,250 @@
+[clsload] n=500 newest=com/mojang/brigadier/exceptions/BuiltInExceptionProvider rss_kb=52900
+	at sun.management.ManagementFactoryHelper.isPlatformLoggingMXBeanAvailable(ManagementFactoryHelper.java:163)
+	at java.lang.management.DefaultPlatformMBeanProvider.init(DefaultPlatformMBeanProvider.java:351)
+	at java.lang.management.DefaultPlatformMBeanProvider.<init>(DefaultPlatformMBeanProvider.java:44)
+	at java.lang.management.ManagementFactory$PlatformMBeanFinder.<clinit>(ManagementFactory.java:904)
+	at java.lang.management.ManagementFactory.getPlatformMXBean(ManagementFactory.java:668)
+	at java.lang.management.ManagementFactory.getMemoryMXBean(ManagementFactory.java:339)
+	at net.minecraft.SystemReport.lambda$new$3(SystemReport.java:61)
+	at net.minecraft.SystemReport.setDetail(SystemReport.java:96)
+	at net.minecraft.SystemReport.<init>(SystemReport.java:61)
+	at net.minecraft.CrashReport.<init>(CrashReport.java:35)
+	at net.minecraft.CrashReport.preload(CrashReport.java:252)
+	at net.minecraft.server.Main.main(Main.java:104)
+Caused by: java.lang.NullPointerException
+	at java.lang.NullPointerException.fillInStackTrace(NullPointerException.java:84)
+	at sun.management.ManagementFactoryHelper$LoggingMXBeanAccess.loadLoggingClass(ManagementFactoryHelper.java:191)
+	at sun.management.ManagementFactoryHelper$LoggingMXBeanAccess.<clinit>(ManagementFactoryHelper.java:184)
+	at sun.management.ManagementFactoryHelper.isPlatformLoggingMXBeanAvailable(ManagementFactoryHelper.java:163)
+	at java.lang.management.DefaultPlatformMBeanProvider.init(DefaultPlatformMBeanProvider.java:351)
+	at java.lang.management.DefaultPlatformMBeanProvider.<init>(DefaultPlatformMBeanProvider.java:44)
+	at java.lang.management.ManagementFactory$PlatformMBeanFinder.<clinit>(ManagementFactory.java:904)
+	at java.lang.management.ManagementFactory.getPlatformMXBean(ManagementFactory.java:668)
+	at java.lang.management.ManagementFactory.getMemoryMXBean(ManagementFactory.java:339)
+	at net.minecraft.SystemReport.lambda$new$3(SystemReport.java:61)
+	at net.minecraft.SystemReport.setDetail(SystemReport.java:96)
+	at net.minecraft.SystemReport.<init>(SystemReport.java:61)
+	at net.minecraft.CrashReport.<init>(CrashReport.java:35)
+	at net.minecraft.CrashReport.preload(CrashReport.java:252)
+	at net.minecraft.server.Main.main(Main.java:104)
+[warn] Failed to get system info for {} | Memory (heap) | java.lang.ExceptionInInitializerError | java.lang.NullPointerException
+	at java.lang.management.ManagementFactory.getPlatformMXBean(ManagementFactory.java:668)
+	at java.lang.management.ManagementFactory.getMemoryMXBean(ManagementFactory.java:339)
+	at net.minecraft.SystemReport.lambda$new$4(SystemReport.java:62)
+	at net.minecraft.SystemReport.setDetail(SystemReport.java:96)
+	at net.minecraft.SystemReport.<init>(SystemReport.java:62)
+	at net.minecraft.CrashReport.<init>(CrashReport.java:35)
+	at net.minecraft.CrashReport.preload(CrashReport.java:252)
+	at net.minecraft.server.Main.main(Main.java:104)
+[warn] Failed to get system info for {} | Memory (non-heap) | java.lang.NoClassDefFoundError: erroneous class init
+[clsload] n=1000 newest=java/util/concurrent/TimeUnit rss_kb=89560
+[warn] Did not find udev library in operating system. Some features may not work.
+[log4j-error] Did not JNA classes. Investigate incompatible version or missing native dll.
+	at com.sun.jna.NativeLong.<clinit>(NativeLong.java:35)
+	at oshi.util.FileUtil.readNativeLongFromBuffer(FileUtil.java:253)
+	at oshi.driver.linux.proc.Auxv.queryAuxv(Auxv.java:48)
+	at oshi.software.os.linux.LinuxOperatingSystem.<clinit>(LinuxOperatingSystem.java:131)
+	at oshi.hardware.platform.linux.LinuxCentralProcessor.initProcessorCounts(LinuxCentralProcessor.java:174)
+	at oshi.hardware.common.AbstractCentralProcessor.<init>(AbstractCentralProcessor.java:68)
+	at oshi.hardware.platform.linux.LinuxCentralProcessor.<init>(LinuxCentralProcessor.java:59)
+	at oshi.hardware.platform.linux.LinuxHardwareAbstractionLayer.createProcessor(LinuxHardwareAbstractionLayer.java:43)
+	at oshi.util.Memoizer$1.get(Memoizer.java:65)
+	at oshi.hardware.common.AbstractHardwareAbstractionLayer.getProcessor(AbstractHardwareAbstractionLayer.java:48)
+	at net.minecraft.SystemReport.lambda$putHardware$0(SystemReport.java:105)
+	at net.minecraft.SystemReport.ignoreErrors(SystemReport.java:121)
+	at net.minecraft.SystemReport.putHardware(SystemReport.java:105)
+	at net.minecraft.SystemReport.lambda$new$6(SystemReport.java:66)
+	at net.minecraft.SystemReport.ignoreErrors(SystemReport.java:121)
+	at net.minecraft.SystemReport.<init>(SystemReport.java:66)
+	at net.minecraft.CrashReport.<init>(CrashReport.java:35)
+	at net.minecraft.CrashReport.preload(CrashReport.java:252)
+	at net.minecraft.server.Main.main(Main.java:104)
+[warn] Failed retrieving info for group {} | processor | java.lang.NoClassDefFoundError: erroneous class init
+	at java.lang.ProcessImpl.<init>(ProcessImpl.java:76)
+	at java.lang.ProcessImpl.start(ProcessImpl.java:231)
+	at java.lang.ProcessBuilder.start(ProcessBuilder.java:1078)
+	at java.lang.ProcessBuilder.start(ProcessBuilder.java:1046)
+	at java.lang.Runtime.exec(Runtime.java:605)
+	at java.lang.Runtime.exec(Runtime.java:512)
+	at oshi.util.ExecutingCommand.runNative(ExecutingCommand.java:86)
+	at oshi.util.ExecutingCommand.runNative(ExecutingCommand.java:68)
+	at oshi.util.ExecutingCommand.runNative(ExecutingCommand.java:55)
+	at oshi.hardware.platform.linux.LinuxGraphicsCard.getGraphicsCardsFromLspci(LinuxGraphicsCard.java:54)
+	at oshi.hardware.platform.linux.LinuxGraphicsCard.getGraphicsCards(LinuxGraphicsCard.java:43)
+	at oshi.hardware.platform.linux.LinuxHardwareAbstractionLayer.getGraphicsCards(LinuxHardwareAbstractionLayer.java:88)
+	at net.minecraft.SystemReport.lambda$putHardware$1(SystemReport.java:106)
+	at net.minecraft.SystemReport.ignoreErrors(SystemReport.java:121)
+	at net.minecraft.SystemReport.putHardware(SystemReport.java:106)
+	at net.minecraft.SystemReport.lambda$new$6(SystemReport.java:66)
+	at net.minecraft.SystemReport.ignoreErrors(SystemReport.java:121)
+	at net.minecraft.SystemReport.<init>(SystemReport.java:66)
+	at net.minecraft.CrashReport.<init>(CrashReport.java:35)
+	at net.minecraft.CrashReport.preload(CrashReport.java:252)
+	at net.minecraft.server.Main.main(Main.java:104)
+[warn] Failed retrieving info for group {} | graphics | java.lang.UnsupportedOperationException: GGava does not implement java.lang.ProcessImpl.forkAndExec(I[B[B[BI[BI[B[IZ)I
+	at oshi.hardware.platform.linux.LinuxGlobalMemory.<clinit>(LinuxGlobalMemory.java:28)
+	at oshi.hardware.platform.linux.LinuxHardwareAbstractionLayer.createMemory(LinuxHardwareAbstractionLayer.java:38)
+	at oshi.util.Memoizer$1.get(Memoizer.java:65)
+	at oshi.hardware.common.AbstractHardwareAbstractionLayer.getMemory(AbstractHardwareAbstractionLayer.java:60)
+	at net.minecraft.SystemReport.lambda$putHardware$2(SystemReport.java:107)
+	at net.minecraft.SystemReport.ignoreErrors(SystemReport.java:121)
+	at net.minecraft.SystemReport.putHardware(SystemReport.java:107)
+	at net.minecraft.SystemReport.lambda$new$6(SystemReport.java:66)
+	at net.minecraft.SystemReport.ignoreErrors(SystemReport.java:121)
+	at net.minecraft.SystemReport.<init>(SystemReport.java:66)
+	at net.minecraft.CrashReport.<init>(CrashReport.java:35)
+	at net.minecraft.CrashReport.preload(CrashReport.java:252)
+	at net.minecraft.server.Main.main(Main.java:104)
+[warn] Failed retrieving info for group {} | memory | java.lang.NoClassDefFoundError: erroneous class init
+	at sun.nio.fs.LinuxFileSystem.getMountEntries(LinuxFileSystem.java:85)
+	at sun.nio.fs.LinuxFileStore.findMountEntry(LinuxFileStore.java:74)
+	at sun.nio.fs.UnixFileStore.<init>(UnixFileStore.java:67)
+	at sun.nio.fs.LinuxFileStore.<init>(LinuxFileStore.java:48)
+	at sun.nio.fs.LinuxFileSystemProvider.getFileStore(LinuxFileSystemProvider.java:51)
+	at sun.nio.fs.LinuxFileSystemProvider.getFileStore(LinuxFileSystemProvider.java:39)
+	at sun.nio.fs.UnixFileSystemProvider.getFileStore(UnixFileSystemProvider.java:403)
+	at java.nio.file.Files.getFileStore(Files.java:1375)
+	at net.minecraft.SystemReport.putSpaceForPath(SystemReport.java:220)
+	at net.minecraft.SystemReport.putSpaceForProperty(SystemReport.java:207)
+	at net.minecraft.SystemReport.putStorage(SystemReport.java:184)
+	at net.minecraft.SystemReport.ignoreErrors(SystemReport.java:121)
+	at net.minecraft.SystemReport.putHardware(SystemReport.java:108)
+	at net.minecraft.SystemReport.lambda$new$6(SystemReport.java:66)
+	at net.minecraft.SystemReport.ignoreErrors(SystemReport.java:121)
+	at net.minecraft.SystemReport.<init>(SystemReport.java:66)
+	at net.minecraft.CrashReport.<init>(CrashReport.java:35)
+	at net.minecraft.CrashReport.preload(CrashReport.java:252)
+	at net.minecraft.server.Main.main(Main.java:104)
+Caused by: java.lang.UnsupportedOperationException: GGava does not implement sun.nio.fs.LinuxNativeDispatcher.init()V
+	at sun.nio.fs.LinuxNativeDispatcher.<clinit>(LinuxNativeDispatcher.java:93)
+	at sun.nio.fs.LinuxFileSystem.getMountEntries(LinuxFileSystem.java:85)
+	at sun.nio.fs.LinuxFileStore.findMountEntry(LinuxFileStore.java:74)
+	at sun.nio.fs.UnixFileStore.<init>(UnixFileStore.java:67)
+	at sun.nio.fs.LinuxFileStore.<init>(LinuxFileStore.java:48)
+	at sun.nio.fs.LinuxFileSystemProvider.getFileStore(LinuxFileSystemProvider.java:51)
+	at sun.nio.fs.LinuxFileSystemProvider.getFileStore(LinuxFileSystemProvider.java:39)
+	at sun.nio.fs.UnixFileSystemProvider.getFileStore(UnixFileSystemProvider.java:403)
+	at java.nio.file.Files.getFileStore(Files.java:1375)
+	at net.minecraft.SystemReport.putSpaceForPath(SystemReport.java:220)
+	at net.minecraft.SystemReport.putSpaceForProperty(SystemReport.java:207)
+	at net.minecraft.SystemReport.putStorage(SystemReport.java:184)
+	at net.minecraft.SystemReport.ignoreErrors(SystemReport.java:121)
+	at net.minecraft.SystemReport.putHardware(SystemReport.java:108)
+	at net.minecraft.SystemReport.lambda$new$6(SystemReport.java:66)
+	at net.minecraft.SystemReport.ignoreErrors(SystemReport.java:121)
+	at net.minecraft.SystemReport.<init>(SystemReport.java:66)
+	at net.minecraft.CrashReport.<init>(CrashReport.java:35)
+	at net.minecraft.CrashReport.preload(CrashReport.java:252)
+	at net.minecraft.server.Main.main(Main.java:104)
+[warn] Failed retrieving info for group {} | storage | java.lang.ExceptionInInitializerError | java.lang.UnsupportedOperationException: GGava does not implement sun.nio.fs.LinuxNativeDispatcher.init()V
+	at oshi.SystemInfo.createOperatingSystem(SystemInfo.java:80)
+	at oshi.util.Memoizer$1.get(Memoizer.java:65)
+	at oshi.SystemInfo.getOperatingSystem(SystemInfo.java:76)
+	at net.minecraft.SystemReport.putSoftware(SystemReport.java:112)
+	at net.minecraft.SystemReport.lambda$new$7(SystemReport.java:68)
+	at net.minecraft.SystemReport.ignoreErrors(SystemReport.java:121)
+	at net.minecraft.SystemReport.<init>(SystemReport.java:68)
+	at net.minecraft.CrashReport.<init>(CrashReport.java:35)
+	at net.minecraft.CrashReport.preload(CrashReport.java:252)
+	at net.minecraft.server.Main.main(Main.java:104)
+[warn] Failed retrieving info for group {} | software | java.lang.NoClassDefFoundError: erroneous class init
+	at java.lang.management.ManagementFactory.getPlatformMXBean(ManagementFactory.java:668)
+	at java.lang.management.ManagementFactory.getRuntimeMXBean(ManagementFactory.java:360)
+	at net.minecraft.SystemReport.printJvmFlags(SystemReport.java:85)
+	at net.minecraft.SystemReport.lambda$new$8(SystemReport.java:70)
+	at net.minecraft.SystemReport.setDetail(SystemReport.java:96)
+	at net.minecraft.SystemReport.<init>(SystemReport.java:70)
+	at net.minecraft.CrashReport.<init>(CrashReport.java:35)
+	at net.minecraft.CrashReport.preload(CrashReport.java:252)
+	at net.minecraft.server.Main.main(Main.java:104)
+[warn] Failed to get system info for {} | JVM Flags | java.lang.NoClassDefFoundError: erroneous class init
+	at java.lang.management.ManagementFactory.getPlatformMXBean(ManagementFactory.java:668)
+	at java.lang.management.ManagementFactory.getRuntimeMXBean(ManagementFactory.java:360)
+	at net.minecraft.SystemReport.printJvmFlags(SystemReport.java:85)
+	at net.minecraft.SystemReport.lambda$new$10(SystemReport.java:72)
+	at net.minecraft.SystemReport.setDetail(SystemReport.java:96)
+	at net.minecraft.SystemReport.<init>(SystemReport.java:72)
+	at net.minecraft.CrashReport.<init>(CrashReport.java:35)
+	at net.minecraft.CrashReport.preload(CrashReport.java:252)
+	at net.minecraft.server.Main.main(Main.java:104)
+[warn] Failed to get system info for {} | Debug Flags | java.lang.NoClassDefFoundError: erroneous class init
+[clsload] n=1500 newest=net/minecraft/core/FrontAndTop rss_kb=122328
+[clsload] n=2000 newest=net/minecraft/world/level/block/RailBlock rss_kb=210488
+[sid-var] inst=602263 lambda=61728 str=16181 hashmap=2233 arraylist=73054 class=338 other=513991 (detailed by inner arm: [602263, 61728, 16181, 2233, 73054, 338, 513991, 3, 341, 0, 0])
+[sid] n=50000000 interned=33471 rss_kb=358668 out_mb=365 inst_buf_mb=42 arr_buf_mb=39 ir_mb=68 cp_mb=38 slab_len=1267751 slab_cap=2097184 live=1267750 free=0 fpending=0 pools_mb=0 marks_len=2097184 seqs_cap=2097184 regex_pat=23
+[sid-sz] <64B:43MB <256B:38MB <1K:48MB <4K:35MB <16K:28MB <64K:10MB <256K:3MB <1M:4MB <16M:26MB huge:128MB
+[sid-bt]    0: <ggava_runtime::vm::Vm>::sid
+             at ./crates/ggava-runtime/src/vm.rs:461:42
+   1: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2711:18
+   2: ggava_stdlib::jdk25::sh_is_full_wide
+             at ./crates/ggava-stdlib/src/jdk25.rs:4059:8
+   3: ggava_stdlib::jdk25::bsdv_join
+             at ./crates/ggava-stdlib/src/jdk25.rs:4178:26
+   4: ggava_stdlib::jdk25::sh_join_unoptimized
+             at ./crates/ggava-stdlib/src/jdk25.rs:5259:14
+   5: ggava_stdlib::jdk25::vsl_optimize_0
+             at ./crates/ggava-stdlib/src/jdk25.rs:5364:18
+   6: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2801:16
+   7: ggava_stdlib::jdk25::vsl_for_all_boxes_0
+             at ./crates/ggava-stdlib/src/jdk25.rs:5344:5
+   8: ggava_runtime::interp::call_virtual_general
+             at ./crates/ggava-runtime/src/interp.rs:2801:16
+   9: ggava_stdlib::jdk25::bsdv_for_all_boxes::{closure#1}
+             at ./crates/ggava-stdlib/src/jdk25.rs:3994:9
+  10: ggava_stdlib::jdk25::bsdv_for_all_boxes
+             at ./crates/ggava-stdlib/src/jdk25.rs:4027:21
+  11: ggava_runtime::interp::dispatch_call
+             at ./crates/ggava-runtime/src/interp.rs:2505:21
+  12: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4267:21
+  13: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  14: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  15: ggava_runtime::interp::special_ref_dispatch
+             at ./crates/ggava-runtime/src/interp.rs:3068:17
+  16: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:4225:33
+  17: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  18: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  19: <ggava_runtime::vm::Vm>::ensure_init
+             at ./crates/ggava-runtime/src/vm.rs:1108:25
+  20: ggava_runtime::interp::exec_insn
+             at ./crates/ggava-runtime/src/interp.rs:3843:24
+  21: ggava_runtime::interp::run_until
+             at ./crates/ggava-runtime/src/interp.rs:848:19
+  22: ggava_runtime::interp::call_slot
+             at ./crates/ggava-runtime/src/interp.rs:229:21
+  23: ggava_runtime::run_main
+             at ./crates/ggava-runtime/src/lib.rs:103:13
+  24: ggava::boot_and_run_inner
+             at ./crates/ggava-cli/src/main.rs:281:5
+  25: ggava::boot_and_run::{closure#1}
+             at ./crates/ggava-cli/src/main.rs:243:25
+  26: std::sys::backtrace::__rust_begin_short_backtrace::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/backtrace.rs:166:18
+  27: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:70:13
+  28: <core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/panic/unwind_safe.rs:275:9
+  29: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:573:43
+  30: std::panicking::catch_unwind::<core::result::Result<i32, ggava_runtime::error::VmError>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panicking.rs:541:19
+  31: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}::{closure#0}>, core::result::Result<i32, ggava_runtime::error::VmError>>
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/panic.rs:359:14
+  32: std::thread::lifecycle::spawn_unchecked::<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/thread/lifecycle.rs:68:26
+  33: <std::thread::lifecycle::spawn_unchecked<ggava::boot_and_run::{closure#1}, core::result::Result<i32, ggava_runtime::error::VmError>>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/ops/function.rs:250:5
+  34: <alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/boxed.rs:2395:9
+  35: <std::sys::thread::unix::Thread>::new::thread_start
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/thread/unix.rs:127:17
+  36: <unknown>
+  37: <unknown>
+
