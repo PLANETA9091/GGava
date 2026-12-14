@@ -1702,6 +1702,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("create", "(Ljava/net/Proxy;)Lcom/mojang/authlib/services/MinecraftServicesDiscoveryService;", msds_create_offline),
         ("create", "(Ljava/net/Proxy;Z)Lcom/mojang/authlib/services/MinecraftServicesDiscoveryService;", msds_create_offline),
     ]);
+    add(&mut t, "net/minecraft/resources/RegistryLoadTask$PendingRegistration", &[
+        ("loadFromResource", "(Lcom/mojang/serialization/Decoder;Lnet/minecraft/resources/RegistryOps;Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/server/packs/resources/Resource;)Lcom/mojang/datafixers/util/Either;", rlt_load_from_resource),
+    ]);
     add(&mut t, "net/minecraft/tags/TagLoader", &[
         ("loadTagsForRegistry", "(Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/tags/TagLoader$ElementLookup;)Ljava/util/Map;", tag_loader_load_3),
     ]);
@@ -15727,6 +15730,71 @@ pub(crate) fn str_format_locale(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
         return Err(throw_npe(vm, None));
     }
     java_format(vm, fmt_r, args[3].as_ref())
+}
+
+/// RegistryLoadTask$PendingRegistration.loadFromResource: replicate the
+/// corpus parse chain so the real failure is visible — the corpus catch
+/// builds its wrapper WITHOUT a cause, hiding the parse error behind
+/// "Failed to parse <key> from pack <source>". On any throw: print the
+/// full report, then return Either.right(exception) exactly like the
+/// corpus (the caller collects it into the registry-loading error list).
+pub(crate) fn rlt_load_from_resource(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // static: [null, decoder, ops, key, resource]
+    let decoder = args[1].as_ref();
+    let ops = args[2].as_ref();
+    let resource = args[4].as_ref();
+    if resource == NULL || decoder == NULL {
+        return Err(throw_npe(vm, None));
+    }
+    let mut run = || -> Result<Value, Throw> {
+        let reader = interp::call_virtual_general(
+            vm, resource, "openAsReader", "()Ljava/io/BufferedReader;",
+            &[Value::Ref(resource)],
+        )?;
+        let json = {
+            let cls = vm
+                .resolve_class("net/minecraft/util/StrictJsonParser")
+                .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("StrictJsonParser")))?;
+            vm.ensure_init(cls)?;
+            let slot = lookup_special(
+                vm, cls, "parse", "(Ljava/io/Reader;)Lcom/google/gson/JsonElement;",
+            )
+            .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("StrictJsonParser.parse")))?;
+            interp::call_slot(vm, slot, &[reader])?
+        };
+        let dr = interp::call_virtual_general(
+            vm, decoder, "parse",
+            "(Lcom/mojang/serialization/DynamicOps;Ljava/lang/Object;)Lcom/mojang/serialization/DataResult;",
+            &[Value::Ref(decoder), Value::Ref(ops), json],
+        )?;
+        interp::call_virtual_general(
+            vm, dr.as_ref(), "getOrThrow", "()Ljava/lang/Object;",
+            &[dr.clone()],
+        )
+    };
+    match run() {
+        Ok(v) => either_static(vm, "left", v),
+        Err(th) => {
+            let (header, trace) = ggava_runtime::helpers::jdk25_throwable_report(vm, th.exc);
+            eprintln!("[rlt-load] parse failed: {header}");
+            eprint!("{trace}");
+            vm.flush_err();
+            either_static(vm, "right", Value::Ref(th.exc))
+        }
+    }
+}
+
+/// Either.left / Either.right via the corpus statics.
+fn either_static(vm: &mut Vm, name: &str, val: Value) -> Result<Value, Throw> {
+    let cls = vm
+        .resolve_class("com/mojang/datafixers/util/Either")
+        .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Either")))?;
+    vm.ensure_init(cls)?;
+    let slot = lookup_special(
+        vm, cls, name, "(Ljava/lang/Object;)Lcom/mojang/datafixers/util/Either;",
+    )
+    .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some(name)))?;
+    interp::call_slot(vm, slot, &[val])
 }
 
 pub(crate) fn ps_printf(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
