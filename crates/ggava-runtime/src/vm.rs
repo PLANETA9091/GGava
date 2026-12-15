@@ -351,7 +351,12 @@ impl Vm {
             use std::sync::atomic::{AtomicU64, Ordering};
             static NSID: AtomicU64 = AtomicU64::new(0);
             let n = NSID.fetch_add(1, Ordering::Relaxed) + 1;
-            if n % 50_000_000 == 0 {
+            // Heap-scan diagnostics: the full slab census costs seconds; run it
+            // only under GGAVA_SID_TRACE, else just count.
+            if n % 500_000_000 == 0 {
+                if std::env::var("GGAVA_SID_TRACE").ok().as_deref() != Some("1") {
+                    eprintln!("[sid] n={}", n);
+                } else {
                 let rss = std::fs::read_to_string("/proc/self/status")
                     .ok()
                     .and_then(|s| s.lines().find(|l| l.starts_with("VmRSS:")).map(|l| l.split_whitespace().nth(1).unwrap_or("?").to_string()))
@@ -474,6 +479,7 @@ impl Vm {
                 }
                 eprintln!("[sid-sz] {}", parts.join(" "));
                 eprintln!("[sid-bt] {}", std::backtrace::Backtrace::force_capture());
+                }
             }
         }
         self.sid_inner(s)
