@@ -429,9 +429,35 @@ pub fn push_java_frame(vm: &mut Vm, slot: MSlot, args: &[Value]) -> Result<(), T
     frame.locals.resize(hint.max(needed), Value::Vacant);
     if frame.quick.arg_widths.len() != args.len()
         && npe_dbg()
+        && {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static FDBG_COUNT: AtomicUsize = AtomicUsize::new(0);
+            FDBG_COUNT.fetch_add(1, Ordering::Relaxed) < 20
+        }
     {
+        let (ccls, cm, cpc, cpcq, cops) = match vm.frames.last() {
+            Some(cf) => (
+                vm.classes.get(cf.slot.class_idx).name.clone(),
+                vm.name_int(cf.slot.name_id).to_string(),
+                cf.ex_bc_pc,
+                cf.pc,
+                cf.quick.insns.get(cf.pc).map(|i| format!("{:?}", i.op)).unwrap_or_default(),
+            ),
+            None => ("?".into(), "?".into(), 0, 0usize, "?".into()),
+        };
+        for (i, f) in vm.frames.iter().enumerate().rev().take(8) {
+            eprintln!(
+                "[frame-dbg]   #{} {}::{} bcpc={} qpc={}",
+                vm.frames.len() - i,
+                vm.classes.get(f.slot.class_idx).name,
+                vm.name_int(f.slot.name_id),
+                f.ex_bc_pc,
+                f.pc
+            );
+        }
         eprintln!(
-            "[frame-dbg] arg mismatch {}::{}{} want={} got={} static={}",
+            "[frame-dbg] CALLER {}::{} bcpc={} qpc={} next-insn={} arg mismatch {}::{}{} want={} got={} static={}",
+            ccls, cm, cpc, cpcq, cops,
             vm.classes.get(slot.class_idx).name,
             vm.name_int(slot.name_id),
             vm.name_int(slot.desc_id),
@@ -1225,6 +1251,13 @@ fn native_spliterator_override(
         desc_id: did,
         kind: *nk,
     })
+}
+
+
+fn slot_want(vm: &Vm, slot: MSlot) -> usize {
+    let d = Descriptor::parse(&vm.name_int(slot.desc_id).to_string());
+    let pw: usize = d.params.iter().map(|p| if p == "J" || p == "D" { 2 } else { 1 }).sum();
+    if slot.is_static() { pw } else { 1 + pw }
 }
 
 fn virtual_slot_for(vm: &mut Vm, recv: Ref, nid: Sid, did: Sid) -> Result<MSlot, Throw> {
@@ -4205,6 +4238,24 @@ fn exec_insn(vm: &mut Vm, q: &QuickMethod, insn: Insn, pc: &mut usize) -> Result
                         return Err(throw_npe(vm, None));
                     }
                     let actual = runtime_class_of_ref(vm, recv)?;
+                    if npe_dbg()
+                        && slot_want(vm, slot) != n_values as usize
+                    {
+                        let cur = vm.frames.last().unwrap().slot.class_idx;
+                        let (_, cn, cd) = member_ref(vm, cur, insn.b, false)
+                            .unwrap_or((0, 0, 0));
+                        eprintln!(
+                            "[warm-mismatch] slot={}::{}{} want={} n_values={} recvcls={} cp-name={} cp-desc={}",
+                            vm.classes.get(slot.class_idx).name,
+                            vm.name_int(slot.name_id),
+                            vm.name_int(slot.desc_id),
+                            slot_want(vm, slot),
+                            n_values,
+                            vm.classes.get(actual).name,
+                            vm.name_int(cn),
+                            vm.name_int(cd)
+                        );
+                    }
                     if actual == recv_class {
                         if ovr_dbg()
                             && { let n = vm.name_int(slot.name_id).clone(); n == "add" || n == "hashCode" || n == "equals" }
@@ -4500,7 +4551,11 @@ fn exec_insn(vm: &mut Vm, q: &QuickMethod, insn: Insn, pc: &mut usize) -> Result
             if r == NULL {
                 return Err(throw_npe(vm, None));
             }
-            if std::env::var("GGAVA_THROW_DBG").ok().as_deref() == Some("1") {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static ATHROW_COUNT: AtomicUsize = AtomicUsize::new(0);
+            if std::env::var("GGAVA_THROW_DBG").ok().as_deref() == Some("1")
+                && ATHROW_COUNT.fetch_add(1, Ordering::Relaxed) < 50
+            {
                 let header = crate::helpers::throwable_to_string(vm, r);
                 let frames: Vec<String> = vm
                     .frames

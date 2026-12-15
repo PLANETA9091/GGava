@@ -12,7 +12,11 @@ use crate::vm::Vm;
 /// constructor. The constructor native captures the stack trace at this
 /// point, matching Java's fillInStackTrace-at-construction semantics.
 pub fn throw_new(vm: &mut Vm, class_name: &str, msg: Option<&str>) -> Throw {
-    if std::env::var("GGAVA_THROW_DBG").ok().as_deref() == Some("1") {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static TN_COUNT: AtomicUsize = AtomicUsize::new(0);
+    if std::env::var("GGAVA_THROW_DBG").ok().as_deref() == Some("1")
+        && TN_COUNT.fetch_add(1, Ordering::Relaxed) < 200
+    {
         let callers: Vec<String> = vm
             .capture_frames_structured()
             .into_iter()
@@ -120,10 +124,30 @@ pub fn alloc_prim_array(vm: &mut Vm, at: u8, n: usize) -> Ref {
 pub fn lookup_special(vm: &mut Vm, class_idx: u32, name: &str, desc: &str) -> Option<MSlot> {
     let key = (vm.sid(name), vm.sid(desc));
     let cls = vm.classes.get(class_idx);
-    if let Some(&mi) = cls.method_index.get(&key) {
-        return Some(cls.methods[mi as usize]);
+    let hit = if let Some(&mi) = cls.method_index.get(&key) {
+        Some(cls.methods[mi as usize])
+    } else {
+        cls.vtable.get(&key).copied()
+    };
+    if let Some(sl) = &hit {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static LSPECIAL_COUNT: AtomicUsize = AtomicUsize::new(0);
+        if std::env::var("GGAVA_NPE_DBG").ok().as_deref() == Some("1")
+            && LSPECIAL_COUNT.fetch_add(1, Ordering::Relaxed) < 20
+        {
+            let fn_ = vm.name_int(sl.name_id);
+            let fd_ = vm.name_int(sl.desc_id);
+            if fn_ != name || fd_ != desc {
+                eprintln!(
+                    "[lspecial-bug] requested {}:{} {} -> got {}:{} {} (class={})",
+                    vm.classes.get(class_idx).name, name, desc,
+                    vm.classes.get(class_idx).name, fn_, fd_,
+                    vm.classes.get(class_idx).name
+                );
+            }
+        }
     }
-    cls.vtable.get(&key).copied()
+    hit
 }
 
 /// invokevirtual-style lookup on the receiver's runtime class.
@@ -291,7 +315,9 @@ pub fn call_to_string(vm: &mut Vm, recv: Ref) -> Result<Ref, Throw> {
         Ok(s) => s,
         Err(_) => return Ok(object_to_string(vm, recv)),
     };
-    let r = crate::interp::call_slot(vm, slot, &[Value::Ref(recv), Value::null()])?;
+    // toString() takes ONLY the receiver — same stray-null disease as
+    // call_hash_code (fixed earlier this round).
+    let r = crate::interp::call_slot(vm, slot, &[Value::Ref(recv)])?;
     Ok(r.as_ref())
 }
 
@@ -308,7 +334,10 @@ pub fn object_to_string(vm: &mut Vm, recv: Ref) -> Ref {
 /// Calls `hashCode()I` on `recv` (Java method or native).
 pub fn call_hash_code(vm: &mut Vm, recv: Ref) -> Result<i32, Throw> {
     let slot = lookup_virtual(vm, recv, "hashCode", "()I")?;
-    let r = crate::interp::call_slot(vm, slot, &[Value::Ref(recv), Value::null()])?;
+    // hashCode()I takes ONLY the receiver. The stray trailing null made every
+    // native-map hashing call push a 2-arg frame for a 1-arg method (the
+    // frame-dbg "want=1 got=2" storm signature, boots 61-71).
+    let r = crate::interp::call_slot(vm, slot, &[Value::Ref(recv)])?;
     Ok(r.as_int())
 }
 
@@ -357,18 +386,42 @@ pub fn ref_utf8_bytes(vm: &Vm, r: Ref) -> Vec<u8> {
 
 /// NPE with HotSpot's default message when `msg` is None.
 pub fn throw_npe(vm: &mut Vm, msg: Option<&str>) -> Throw {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NPE_COUNT: AtomicUsize = AtomicUsize::new(0);
     let dbg = std::env::var("GGAVA_NPE_DBG").ok();
-    if dbg.as_deref() == Some("2") {
+    if dbg.as_deref() == Some("2")
+        && NPE_COUNT.fetch_add(1, Ordering::Relaxed) < 2
+    {
         eprintln!("[npe-dbg-2]\n{}", std::backtrace::Backtrace::force_capture());
     }
-    if dbg.as_deref() == Some("1") {
+    if dbg.as_deref() == Some("1")
+        && NPE_COUNT.fetch_add(1, Ordering::Relaxed) < 5
+    {
         let n = vm.frames.len();
-        eprintln!("[npe-dbg] depth={n}");
-        for (i, f) in vm.frames.iter().enumerate().rev().take(4) {
+        eprintln!("[npe-first] depth={n}");
+        for (i, f) in vm.frames.iter().enumerate().rev().take(6) {
             let cls = vm.classes.get(f.slot.class_idx).name.clone();
             let m = vm.name_int(f.slot.name_id).to_string();
-            let insn = f.quick.insns.get(f.pc).map(|i| format!("{i:?}")).unwrap_or_default();
-            eprintln!("[npe-dbg]   #{} {}::{} bcpc={} insn={}", n - i, cls, m, f.ex_bc_pc, insn);
+            let locs: Vec<String> = f
+                .locals
+                .iter()
+                .take(4)
+                .map(|v| match v {
+                    crate::value::Value::Ref(r) if *r != crate::heap::NULL => {
+                        match vm.heap.get(*r) {
+                            Some(crate::heap::Obj::Instance { class, .. }) => format!(
+                                "ref:{}",
+                                vm.classes.get(*class).name
+                            ),
+                            _ => "ref:?".to_string(),
+                        }
+                    }
+                    crate::value::Value::Ref(_) => "NULL".to_string(),
+                    other => format!("{other:?}"),
+                })
+                .collect();
+            eprintln!("[npe-first]   #{} {}::{} bcpc={} locals=[{}]",
+                n - i, cls, m, f.ex_bc_pc, locs.join(", "));
         }
     }
     throw_new(vm, "java/lang/NullPointerException", msg)

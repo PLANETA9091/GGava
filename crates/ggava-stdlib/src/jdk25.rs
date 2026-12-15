@@ -10049,7 +10049,13 @@ pub(crate) fn thr_fill_trace0(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
 /// and friends run as real bytecode afterwards.
 pub(crate) fn thr_fill_trace(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
-    if std::env::var("GGAVA_THROW_DBG").ok().as_deref() == Some("1") {
+    if std::env::var("GGAVA_THROW_DBG").ok().as_deref() == Some("1")
+        && {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static THROW_COUNT: AtomicUsize = AtomicUsize::new(0);
+            THROW_COUNT.fetch_add(1, Ordering::Relaxed) < 200
+        }
+    {
         let cls = vm
             .heap
             .get(this)
