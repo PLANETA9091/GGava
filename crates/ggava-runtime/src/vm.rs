@@ -447,6 +447,21 @@ impl Vm {
                     self.heap.free.len(), self.heap.free_pending.len(),
                     self.heap.pooled_bytes() >> 20, self.heap.marks.capacity(),
                     self.heap.seqs.capacity(), self.regex_patterns.len());
+                let cm = crate::interp::CUR_METHOD.with(|c| c.get());
+                let cmn = if (cm.0 as usize) < self.classes.list.len()
+                    && (cm.1 as usize) < self.classes.get(cm.0).methods.len()
+                {
+                    let m = &self.classes.get(cm.0).methods[cm.1 as usize];
+                    format!(
+                        "{}::{} qpc={}",
+                        self.classes.get(cm.0).name,
+                        self.name_int(m.name_id),
+                        cm.2
+                    )
+                } else {
+                    "?".to_string()
+                };
+                eprintln!("[sid-cur] {}", cmn);
                 let sb = crate::size_buckets_snapshot();
                 let labels: [(usize, &str); 10] = [(6, "<64B"), (8, "<256B"), (10, "<1K"), (12, "<4K"), (14, "<16K"), (16, "<64K"), (18, "<256K"), (20, "<1M"), (24, "<16M"), (31, "huge")];
                 let mut parts = Vec::new();
@@ -461,6 +476,10 @@ impl Vm {
                 eprintln!("[sid-bt] {}", std::backtrace::Backtrace::force_capture());
             }
         }
+        self.sid_inner(s)
+    }
+
+    fn sid_inner(&mut self, s: &str) -> Sid {
         // Fast table: one multiply-xor hash over the bytes, verify the
         // interned content on hit (64-bit collisions are handled by the
         // fall-through — the slow path is still correct).
@@ -476,10 +495,33 @@ impl Vm {
     }
 
     /// Sid lookup for `&'static str` names (literals in the natives).
-    /// Same fast table as sid(); kept as a separate entry point so call
-    /// sites in the field-access helpers document the staticness contract.
+    /// Pointer-keyed memo: a 'static literal's address is stable for the
+    /// whole process, so (ptr,len) uniquely identifies the content and the
+    /// hash+probe of sid_inner can be skipped. Sound ONLY for 'static —
+    /// heap strings can reuse freed buffers. The hot native dispatch paths
+    /// (call_virtual_general, field-key builders) route through here.
     pub fn sid_static(&mut self, s: &'static str) -> Sid {
-        self.sid(s)
+        thread_local! {
+            static SID_MEMO: std::cell::RefCell<[(usize, u32, u32); 16]> =
+                const { std::cell::RefCell::new([(0, 0, 0); 16]) };
+        }
+        if s.len() >= 96 {
+            return self.sid_inner(s);
+        }
+        let sp = s.as_ptr() as usize;
+        let sl = s.len() as u32;
+        let slot = sp.wrapping_mul(0x9E3779B97F4A7C15usize) % 16;
+        let (hit, sid) = SID_MEMO.with(|m| {
+            let m = m.borrow();
+            let e = m[slot];
+            (e.0 == sp && e.1 == sl, e.2)
+        });
+        if hit {
+            return sid;
+        }
+        let id = self.sid_inner(s);
+        SID_MEMO.with(|m| m.borrow_mut()[slot] = (sp, sl, id));
+        id
     }
 
     pub fn name(&self, id: Sid) -> Rc<str> {

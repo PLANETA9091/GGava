@@ -350,6 +350,14 @@ fn icmp_diag(vm: &Vm, v: &Value) {
     }
 }
 
+
+/// Diagnostics: the currently executing Java method (class idx, method idx,
+/// quick pc), updated by push_java_frame and cleared on return. Lets
+/// class.rs::get name the method when an out-of-range class idx appears.
+thread_local! {
+    pub static CUR_METHOD: std::cell::Cell<(u32, u32, u32)> = const { std::cell::Cell::new((u32::MAX, u32::MAX, 0)) };
+}
+
 pub fn push_java_frame(vm: &mut Vm, slot: MSlot, args: &[Value]) -> Result<(), Throw> {
     if vm.frames.len() >= vm.max_frames {
         return Err(throw_soe(vm));
@@ -423,6 +431,7 @@ pub fn push_java_frame(vm: &mut Vm, slot: MSlot, args: &[Value]) -> Result<(), T
     frame.ex_bc_pc = 0;
     frame.stack.clear();
     frame.locals.clear();
+    CUR_METHOD.with(|c| c.set((slot.class_idx, slot.method_idx, 0)));
     // Defensive: some real classfiles under-report max_locals relative to the
     // declared argument widths; size to fit both.
     let needed: usize = frame.quick.arg_widths.iter().sum();
@@ -4968,7 +4977,27 @@ fn heap_obj_desc_arr(o: &Obj) -> Option<String> {
 /// Maps a heap ref to its runtime class index (handles native kinds).
 pub fn runtime_class_of_ref(vm: &mut Vm, r: Ref) -> Result<u32, Throw> {
     match vm.heap.get(r) {
-        Some(Obj::Instance { class, .. }) => Ok(*class),
+        Some(Obj::Instance { class, .. }) => {
+            if *class as usize >= vm.classes.list.len() {
+                // Corrupted instance header: dump context (capped) and throw
+                // a catchable exception instead of indexing out of bounds.
+                use std::sync::atomic::{AtomicUsize, Ordering};
+                static CNT: AtomicUsize = AtomicUsize::new(0);
+                if CNT.fetch_add(1, Ordering::Relaxed) < 12 {
+                    let caller = vm.frames.iter().rev().take(6).map(|f| {
+                        format!("{}::{} qpc={}",
+                            vm.classes.get(f.slot.class_idx).name,
+                            vm.name_int(f.slot.name_id), f.pc)
+                    }).collect::<Vec<_>>().join(" <- ");
+                    let obj = vm.heap.get(r).map(|o| format!("{o:?}")).unwrap_or_default();
+                    eprintln!("[hdr-corrupt] r={} class={} frames={}",
+                        r, class, caller);
+                    eprintln!("[hdr-corrupt]   obj={}", &obj[..obj.len().min(220)]);
+                }
+                return Err(throw_npe(vm, None));
+            }
+            Ok(*class)
+        }
         Some(Obj::Str(_)) => resolve_class_or_throw(vm, "java/lang/String"),
         Some(Obj::Comparator { .. }) => resolve_class_or_throw(vm, "java/util/Comparator"),
         Some(Obj::StrBuilder(_)) => {

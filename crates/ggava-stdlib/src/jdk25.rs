@@ -10082,7 +10082,19 @@ pub(crate) fn thr_fill_trace(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     // building was the decode-phase blowup (1.25B sid calls). Message +
     // class stay intact; only getStackTrace() results differ. The byte-exact
     // difftest never sets the flag.
-    if std::env::var("GGAVA_CHEAP_TRACE").ok().as_deref() == Some("1") {
+    let cheap = std::env::var("GGAVA_CHEAP_TRACE").ok().as_deref() == Some("1")
+        || {
+            // Full stack-trace materialization costs ~200 interpreted frames
+            // x strings per Throwable; the packrat parser throws millions
+            // during boot (1e9+ sid calls, GBs of trace strings). Keep full
+            // traces for the first 10_000 throwables (every difftest scenario
+            // fits: byte-exact getStackTrace is preserved), then switch to
+            // the cheap path for the boot's exception storm.
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static FILL_N: AtomicUsize = AtomicUsize::new(0);
+            FILL_N.fetch_add(1, Ordering::Relaxed) > 10_000
+        };
+    if cheap {
         return Ok(args[0].clone());
     }
     let ste_idx = rcls(vm, "java/lang/StackTraceElement")?;

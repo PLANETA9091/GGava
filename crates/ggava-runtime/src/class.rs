@@ -164,11 +164,10 @@ impl Classes {
 
     pub fn get(&self, idx: u32) -> &RuntimeClass {
         if idx as usize >= self.list.len() {
+            let cm = crate::interp::CUR_METHOD.with(|c| c.get());
             eprintln!(
-                "[class-oob] idx={} len={}\n{}",
-                idx,
-                self.list.len(),
-                std::backtrace::Backtrace::force_capture()
+                "[class-oob] idx={} len={} cur-method=cls#{} mid#{} qpc={}",
+                idx, self.list.len(), cm.0, cm.1, cm.2
             );
         }
         &self.list[idx as usize]
