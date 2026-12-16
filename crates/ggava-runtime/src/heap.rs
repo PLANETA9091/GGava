@@ -687,3 +687,12 @@ pub fn gc_poison_enabled() -> bool {
     static POISON: OnceLock<bool> = OnceLock::new();
     *POISON.get_or_init(|| std::env::var("GGAVA_GC_POISON").ok().as_deref() == Some("1"))
 }
+
+/// GGAVA_GC_DANGLE=1: run the post-mark dangling-edge detector without the
+/// tombstone sweep (poison mode breaks code that treats Some(Freed) as
+/// "present"; b91/b92 died at 8M allocs in DataFixers under it).
+pub fn gc_dangle_enabled() -> bool {
+    use std::sync::OnceLock;
+    static DANGLE: OnceLock<bool> = OnceLock::new();
+    *DANGLE.get_or_init(|| std::env::var("GGAVA_GC_DANGLE").ok().as_deref() == Some("1"))
+}

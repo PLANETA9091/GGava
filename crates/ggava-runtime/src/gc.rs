@@ -137,7 +137,9 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
     // a Rust local of an in-flight native call reads `None` (handled
     // gracefully everywhere) for one full GC interval instead of pointing
     // into a freshly reused slot.
-    vm.heap.free.extend(vm.heap.free_pending.drain(..));
+    if vm.heap.gc_count % 2 == 1 {
+        vm.heap.free.extend(vm.heap.free_pending.drain(..));
+    }
     let total = vm.heap.alloc_total;
     for m in vm.heap.marks.iter_mut() {
         *m = 0;
@@ -283,29 +285,40 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
     // Evict dead entries from vm tables keyed by heap refs: their keys are
     // seeded as roots, so without eviction every object that ever appeared
     // here is immortal. A live object re-creates its entry on next access.
+    // CRITICAL: evict only keys the SWEEP will free — unmarked AND past
+    // both aging guards (two-cycle + pin window). The mark bit alone is
+    // not enough: young objects are unmarked but protected, and dropping
+    // their entries corrupts in-flight natives (b91: DataFixers died at
+    // 8M allocs when first-GC evictions erased live side-store fields).
+    let pin_floor = total.saturating_sub(PIN_CAP);
+    let evictable = |r: &u32| {
+        let i = *r as usize;
+        vm.heap.marks.get(i).copied().unwrap_or(0) == 0
+            && vm.heap.seqs.get(i).copied().unwrap_or(u64::MAX) <= vm.heap.prev_gc_seq
+            && vm.heap.seqs.get(i).copied().unwrap_or(u64::MAX) <= pin_floor
+    };
     {
-        let marked = |r: &u32| vm.heap.marks.get(*r as usize).copied().unwrap_or(0) != 0;
         let n0 = vm.native_fields.len();
-        vm.native_fields.retain(|k, _| marked(k));
+        vm.native_fields.retain(|k, _| !evictable(k));
         if n0 != vm.native_fields.len() {
             eprintln!("[gc-evict] native_fields {} -> {}", n0, vm.native_fields.len());
         }
-        vm.regex_mstate.retain(|k, _| marked(k));
-        vm.str_value_cache.retain(|k, _| marked(k));
-        vm.str_pending_value.retain(|k, _| marked(k));
-        vm.thread_recs.retain(|k, _| marked(k));
-        vm.streams.retain(|k, _| marked(k));
-        vm.print_streams.retain(|k, _| marked(k));
-        vm.str_coders.retain(|k, _| marked(k));
-        vm.latch_counts.retain(|k, _| marked(k));
-        vm.tl_side.retain(|k, _| marked(&(*k as u32)));
+        vm.regex_mstate.retain(|k, _| !evictable(k));
+        vm.str_value_cache.retain(|k, _| !evictable(k));
+        vm.str_pending_value.retain(|k, _| !evictable(k));
+        vm.thread_recs.retain(|k, _| !evictable(k));
+        vm.streams.retain(|k, _| !evictable(k));
+        vm.print_streams.retain(|k, _| !evictable(k));
+        vm.str_coders.retain(|k, _| !evictable(k));
+        vm.latch_counts.retain(|k, _| !evictable(k));
+        vm.tl_side.retain(|k, _| !evictable(&(*k as u32)));
     }
 
     // Dangling-edge detector (GGAVA_GC_POISON=1): a marked (live) object
     // with a ref edge to an unmarked slot is the missing-root bug caught
     // red-handed — the trace visited the parent, so a complete children()
     // would have marked the child.
-    if crate::heap::gc_poison_enabled() {
+    if crate::heap::gc_dangle_enabled() {
         let mut out: Vec<u32> = Vec::with_capacity(64);
         let mut danglers = 0u64;
         for i in 0..vm.heap.slab.len() {
@@ -355,7 +368,6 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
 
     // Sweep: unreachable AND one full GC cycle old AND outside the pin
     // window. (First GC frees nothing — prev_gc_seq is 0.)
-    let pin_floor = total.saturating_sub(PIN_CAP);
     let poison = crate::heap::gc_poison_enabled();
     let mut freed: u64 = 0;
     for i in 0..vm.heap.slab.len() {

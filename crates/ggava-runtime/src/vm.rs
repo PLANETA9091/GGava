@@ -499,8 +499,17 @@ impl Vm {
                         Obj::HashMapItr { order, .. } | Obj::MapSpliterator { order, .. } => {
                             order.clone()
                         }
+                        // Lambdas capture primitives too (Int/Long/Float/
+                        // Double); keep only the ref captures. (b90/b93/b94
+                        // died here: as_ref() on an Int(6) capture.)
                         Obj::Lambda { captured, .. } => {
-                            captured.iter().map(|v| v.as_ref()).collect()
+                            captured
+                                .iter()
+                                .filter_map(|v| match v {
+                                    Value::Ref(r) if *r != 0 => Some(*r),
+                                    _ => None,
+                                })
+                                .collect()
                         }
                         _ => Vec::new(),
                     };
