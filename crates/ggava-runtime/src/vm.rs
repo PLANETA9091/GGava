@@ -344,6 +344,283 @@ impl Vm {
         Ok(vm)
     }
 
+    // ---------- heap census ----------
+
+    /// One-shot heap census (GGAVA_HEAP_CENSUS): per-class whales, per-variant
+    /// totals, storm-chain referrers/roots — all restricted to LIVE slots
+    /// (the heap free list is subtracted, since freed slots keep stale Obj
+    /// content until reused and would otherwise inflate every number).
+    pub fn heap_census(&self) {
+        let free_set: std::collections::HashSet<u32> =
+            self.heap.free.iter().copied().collect();
+        let mut per_class: std::collections::HashMap<u32, (u64, u64)> =
+            std::collections::HashMap::new();
+        let (mut inst_n, mut inst_bytes) = (0u64, 0u64);
+        let (mut str_n, mut str_bytes) = (0u64, 0u64);
+        let (mut al_n, mut al_bytes) = (0u64, 0u64);
+        let (mut ra_n, mut ra_bytes) = (0u64, 0u64);
+        let (mut hm_n, mut hm_entries) = (0u64, 0u64);
+        let mut prim_bytes = [0u64; 8];
+        let mut prim_n = [0u64; 8];
+        let mut other_n = 0u64;
+        let mut dead_n = 0u64;
+        let vsz = std::mem::size_of::<Value>() as u64;
+        // Storm-class set for the referrer/root scans.
+        let mut fae_set: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        let mut referrers: std::collections::HashMap<String, u64> =
+            std::collections::HashMap::new();
+        let mut held = 0u64;
+        #[allow(clippy::too_many_arguments)]
+        let count_slot = |slot: &Obj,
+                          fae_set: &mut std::collections::HashSet<u32>,
+                          referrers: &mut std::collections::HashMap<String, u64>,
+                          held: &mut u64,
+                          per_class: &mut std::collections::HashMap<u32, (u64, u64)>,
+                          inst_n: &mut u64,
+                          inst_bytes: &mut u64,
+                          str_n: &mut u64,
+                          str_bytes: &mut u64,
+                          al_n: &mut u64,
+                          al_bytes: &mut u64,
+                          ra_n: &mut u64,
+                          ra_bytes: &mut u64,
+                          hm_n: &mut u64,
+                          hm_entries: &mut u64,
+                          prim_n: &mut [u64; 8],
+                          prim_bytes: &mut [u64; 8],
+                          other_n: &mut u64,
+                          vsz: u64,
+                          self_v: &Self| {
+            let mut storm_refs = 0u64;
+            let mut kind = &"";
+            match slot {
+                Obj::Instance { class, fields, .. } => {
+                    let e = per_class.entry(*class).or_insert((0, 0));
+                    e.0 += 1;
+                    e.1 += fields.capacity() as u64 * vsz + 24;
+                    *inst_n += 1;
+                    *inst_bytes += fields.capacity() as u64 * vsz + 24;
+                    let n: &str = self_v.classes.get(*class).name.as_ref();
+                    if n == "sun/nio/fs/UnixException"
+                        || n == "java/nio/file/FileAlreadyExistsException"
+                    {
+                        fae_set.insert(*class);
+                    }
+                    for f in fields.iter() {
+                        if let Value::Ref(r) = f {
+                            if *r != 0 {
+                                if let Some(Obj::Instance { class: rc, .. }) =
+                                    self_v.heap.get(*r)
+                                {
+                                    if fae_set.contains(rc) {
+                                        storm_refs += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if storm_refs > 0 {
+                        *referrers
+                            .entry(format!("inst:{}", self_v.classes.get(*class).name))
+                            .or_insert(0) += storm_refs;
+                        *held += storm_refs;
+                    }
+                }
+                Obj::Str(u) | Obj::StrBuilder(u) => {
+                    *str_n += 1;
+                    *str_bytes += u.capacity() as u64 * 2 + 24;
+                    kind = &"str";
+                }
+                Obj::ArrayList { elems } => {
+                    *al_n += 1;
+                    *al_bytes += elems.capacity() as u64 * vsz + 24;
+                    for f in elems.iter() {
+                        if *f != 0 {
+                            if let Some(Obj::Instance { class: rc, .. }) = self_v.heap.get(*f) {
+                                if fae_set.contains(rc) {
+                                    storm_refs += 1;
+                                }
+                            }
+                        }
+                    }
+                    if storm_refs > 0 {
+                        *referrers.entry("arraylist".to_string()).or_insert(0) += storm_refs;
+                        *held += storm_refs;
+                    }
+                }
+                Obj::RefArray { elems, .. } => {
+                    *ra_n += 1;
+                    *ra_bytes += elems.capacity() as u64 * 4 + 24;
+                    for f in elems.iter() {
+                        if *f != 0 {
+                            if let Some(Obj::Instance { class: rc, .. }) = self_v.heap.get(*f) {
+                                if fae_set.contains(rc) {
+                                    storm_refs += 1;
+                                }
+                            }
+                        }
+                    }
+                    if storm_refs > 0 {
+                        *referrers.entry("refarray".to_string()).or_insert(0) += storm_refs;
+                        *held += storm_refs;
+                    }
+                }
+                Obj::HashMap { entries, .. } => {
+                    *hm_n += 1;
+                    *hm_entries += entries.len() as u64;
+                    for e in entries.iter() {
+                        for r in [e.key, e.val] {
+                            if r != 0 {
+                                if let Some(Obj::Instance { class: rc, .. }) = self_v.heap.get(r) {
+                                    if fae_set.contains(rc) {
+                                        storm_refs += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if storm_refs > 0 {
+                        *referrers.entry("hashmap".to_string()).or_insert(0) += storm_refs;
+                        *held += storm_refs;
+                    }
+                }
+                Obj::BoolArray(a) => { prim_n[0] += 1; prim_bytes[0] += a.capacity() as u64 + 24; }
+                Obj::ByteArray(a) => { prim_n[1] += 1; prim_bytes[1] += a.capacity() as u64 + 24; }
+                Obj::ShortArray(a) => { prim_n[2] += 1; prim_bytes[2] += a.capacity() as u64 * 2 + 24; }
+                Obj::CharArray(a) => { prim_n[3] += 1; prim_bytes[3] += a.capacity() as u64 * 2 + 24; }
+                Obj::IntArray(a) => { prim_n[4] += 1; prim_bytes[4] += a.capacity() as u64 * 4 + 24; }
+                Obj::LongArray(a) => { prim_n[5] += 1; prim_bytes[5] += a.capacity() as u64 * 8 + 24; }
+                Obj::FloatArray(a) => { prim_n[6] += 1; prim_bytes[6] += a.capacity() as u64 * 4 + 24; }
+                Obj::DoubleArray(a) => { prim_n[7] += 1; prim_bytes[7] += a.capacity() as u64 * 8 + 24; }
+                _ => { *other_n += 1; kind = &"other";
+                    // iterator order arrays + lambda captures can also hold
+                    // storm refs; probe conservatively.
+                    let probe: Vec<u32> = match slot {
+                        Obj::HashMapItr { order, .. } | Obj::MapSpliterator { order, .. } => {
+                            order.clone()
+                        }
+                        Obj::Lambda { captured, .. } => {
+                            captured.iter().map(|v| v.as_ref()).collect()
+                        }
+                        _ => Vec::new(),
+                    };
+                    for r in &probe {
+                        if *r != 0 {
+                            if let Some(Obj::Instance { class: rc, .. }) = self_v.heap.get(*r) {
+                                if fae_set.contains(rc) {
+                                    storm_refs += 1;
+                                }
+                            }
+                        }
+                    }
+                    if storm_refs > 0 {
+                        *referrers.entry(format!("other:{}", kind)).or_insert(0) += storm_refs;
+                        *held += storm_refs;
+                    }
+                }
+            }
+        }
+        ;
+        for (idx, slot) in self.heap.slab.iter().enumerate() {
+            let Some(block) = slot else { continue };
+            if free_set.contains(&(idx as u32)) {
+                dead_n += 1;
+                continue;
+            }
+            count_slot(
+                block.as_ref(),
+                &mut fae_set,
+                &mut referrers,
+                &mut held,
+                &mut per_class,
+                &mut inst_n,
+                &mut inst_bytes,
+                &mut str_n,
+                &mut str_bytes,
+                &mut al_n,
+                &mut al_bytes,
+                &mut ra_n,
+                &mut ra_bytes,
+                &mut hm_n,
+                &mut hm_entries,
+                &mut prim_n,
+                &mut prim_bytes,
+                &mut other_n,
+                vsz,
+                self,
+            );
+        }
+        eprintln!("[census] Value=16B live_slots={} free_slots={} (dead skipped) inst={} {:.1}MB str={} {:.1}MB al={} {:.1}MB refarr={} {:.1}MB hm={} entries={} other={}",
+            self.heap.slab.len() - dead_n as usize, dead_n,
+            inst_n, inst_bytes as f64 / 1048576.0,
+            str_n, str_bytes as f64 / 1048576.0,
+            al_n, al_bytes as f64 / 1048576.0,
+            ra_n, ra_bytes as f64 / 1048576.0,
+            hm_n, hm_entries, other_n);
+        let pl = ["bool", "byte", "short", "char", "int", "long", "float", "double"];
+        for i in 0..8 {
+            if prim_n[i] > 0 {
+                eprintln!("[census-arr] {} n={} {:.1}MB", pl[i], prim_n[i], prim_bytes[i] as f64 / 1048576.0);
+            }
+        }
+        let mut rows: Vec<(u64, u64, String)> = per_class
+            .iter()
+            .map(|(&ci, &(n, b))| (b, n, self.classes.get(ci).name.to_string()))
+            .collect();
+        rows.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        eprintln!("[census-top-bytes]");
+        for r in rows.iter().take(16) {
+            eprintln!("  {:>9.1}MB n={:<9} {}", r.0 as f64 / 1048576.0, r.1, r.2);
+        }
+        rows.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+        eprintln!("[census-top-count]");
+        for r in rows.iter().take(16) {
+            eprintln!("  n={:<9} {:.1}MB {}", r.1, r.0 as f64 / 1048576.0, r.2);
+        }
+        if !fae_set.is_empty() {
+            eprintln!("[census-fae] total-in-containers={} referrers:", held);
+            let mut rr: Vec<(u64, &String)> = referrers.iter().map(|(k, v)| (*v, k)).collect();
+            rr.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+            for (v, k) in rr.iter().take(10) {
+                eprintln!("  refs={:<8} {}", v, k);
+            }
+            for c in self.classes.list.iter() {
+                for (si, s) in c.statics.iter().enumerate() {
+                    if let Value::Ref(r) = s.value {
+                        if r != 0 {
+                            if let Some(Obj::Instance { class: rc, .. }) = self.heap.get(r) {
+                                if fae_set.contains(rc) {
+                                    eprintln!("[census-fae-root] STATIC {}.static[{}]", c.name, si);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (fi, f) in self.frames.iter().enumerate() {
+                for (li, v) in f.stack.iter().enumerate() {
+                    if let Value::Ref(r) = v {
+                        if *r != 0 {
+                            if let Some(Obj::Instance { class: rc, .. }) = self.heap.get(*r) {
+                                if fae_set.contains(rc) {
+                                    let cls = self.classes.get(f.slot.class_idx).name.clone();
+                                    eprintln!("[census-fae-root] FRAME[{}] {}.stack[{}]", fi, cls, li);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (ri, r) in self.rust_roots.iter().enumerate() {
+                if let Some(Obj::Instance { class: rc, .. }) = self.heap.get(*r) {
+                    if fae_set.contains(rc) {
+                        eprintln!("[census-fae-root] RUST_ROOT[{}]", ri);
+                    }
+                }
+            }
+        }
+    }
+
     // ---------- interning ----------
 
     pub fn sid(&mut self, s: &str) -> Sid {

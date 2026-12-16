@@ -635,6 +635,26 @@ pub fn run_until(vm: &mut Vm, base: usize) -> Result<Value, Throw> {
             {
                 crate::gc::gc_run(vm);
             }
+            // One-shot heap census at an alloc-count threshold
+            // (GGAVA_HEAP_CENSUS=<allocs>): fires once, near the OOM point,
+            // so the memory whales are named while the boot is still alive.
+            {
+                static CENSUS_AT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+                static CENSUS_FIRED: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                let at = *CENSUS_AT.get_or_init(|| {
+                    std::env::var("GGAVA_HEAP_CENSUS")
+                        .ok()
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0)
+                });
+                if at != 0
+                    && vm.heap.alloc_total >= at
+                    && !CENSUS_FIRED.swap(true, std::sync::atomic::Ordering::Relaxed)
+                {
+                    vm.heap_census();
+                }
+            }
             if inv_dbg() {
                 let top = vm.frames.last().unwrap();
                 let top_ptr = top.quick.as_ref() as *const crate::quick::QuickMethod;
@@ -4614,6 +4634,49 @@ fn exec_insn(vm: &mut Vm, q: &QuickMethod, insn: Insn, pc: &mut usize) -> Result
             let r = pop(vm).as_ref();
             if r == NULL {
                 return Err(throw_npe(vm, None));
+            }
+            // Storm sampler: the file-exception whales are constructed by
+            // interpreted Java, so throw_new's hook never sees them. Count
+            // athrows of the two storm classes and sample the frame stack a
+            // few times; the heap census pairs this with the chain-root scan.
+            {
+                use std::sync::atomic::{AtomicUsize, Ordering};
+                static FAE_THROWN: AtomicUsize = AtomicUsize::new(0);
+                static FAE_SAMPLED: AtomicUsize = AtomicUsize::new(0);
+                let hit = match vm.heap.get(r) {
+                    Some(Obj::Instance { class, .. }) => {
+                        let n: &str = vm.classes.get(*class).name.as_ref();
+                        n == "sun/nio/fs/UnixException"
+                            || n == "java/nio/file/FileAlreadyExistsException"
+                    }
+                    _ => false,
+                };
+                if hit {
+                    let n = FAE_THROWN.fetch_add(1, Ordering::Relaxed);
+                    if n == 0 || n == 1000 || n == 50_000 || n == 199_999 {
+                        if FAE_SAMPLED.fetch_add(1, Ordering::Relaxed) < 8 {
+                            let frames: Vec<String> = vm
+                                .frames
+                                .iter()
+                                .rev()
+                                .take(6)
+                                .map(|f| {
+                                    let cls =
+                                        vm.classes.get(f.slot.class_idx).name.to_string();
+                                    let mi = f.slot.method_idx as usize;
+                                    let mname = match &vm.classes.get(f.slot.class_idx).body {
+                                        crate::interp::ClassBody::Java(cf) => {
+                                            cf.methods[mi].name.clone()
+                                        }
+                                        _ => "<native>".to_string(),
+                                    };
+                                    format!("{}.{} pc={}", cls.replace('/', "."), mname, f.pc)
+                                })
+                                .collect();
+                            eprintln!("[fae-athrow] n={} by\n  {}", n, frames.join("\n  "));
+                        }
+                    }
+                }
             }
             use std::sync::atomic::{AtomicUsize, Ordering};
             static ATHROW_COUNT: AtomicUsize = AtomicUsize::new(0);

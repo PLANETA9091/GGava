@@ -13,6 +13,28 @@ use crate::vm::Vm;
 /// point, matching Java's fillInStackTrace-at-construction semantics.
 pub fn throw_new(vm: &mut Vm, class_name: &str, msg: Option<&str>) -> Throw {
     use std::sync::atomic::{AtomicUsize, Ordering};
+    // Storm census: count the two file-exception classes and sample their
+    // call sites a few times, so the heap census can name both the thrower
+    // and (via the sample frames) the loop behind the 200K retained graph.
+    static N_FAE: AtomicUsize = AtomicUsize::new(0);
+    static N_UX: AtomicUsize = AtomicUsize::new(0);
+    static SAMPLED: AtomicUsize = AtomicUsize::new(0);
+    if class_name == "java/nio/file/FileAlreadyExistsException" {
+        let n = N_FAE.fetch_add(1, Ordering::Relaxed);
+        if n == 0 || n == 1000 || n == 50000 || n == 199_999 {
+            if SAMPLED.fetch_add(1, Ordering::Relaxed) < 8 {
+                let callers: Vec<String> = vm
+                    .capture_frames_structured()
+                    .into_iter()
+                    .take(5)
+                    .map(|(c, m, _, l, _)| format!("{c}.{m}:{l}"))
+                    .collect();
+                eprintln!("[fae-sample] n={} at {}", n, callers.join(" <- "));
+            }
+        }
+    } else if class_name == "sun/nio/fs/UnixException" {
+        let _ = N_UX.fetch_add(1, Ordering::Relaxed);
+    }
     static TN_COUNT: AtomicUsize = AtomicUsize::new(0);
     if std::env::var("GGAVA_THROW_DBG").ok().as_deref() == Some("1")
         && TN_COUNT.fetch_add(1, Ordering::Relaxed) < 200
