@@ -4917,6 +4917,7 @@ pub fn is_instance_of_name(vm: &mut Vm, r: Ref, target: &str) -> bool {
         Some(Obj::Comparator { .. }) => K::Comparator,
         Some(Obj::RecordMethod { .. }) => K::RecordMethod,
         Some(Obj::HashMapItr { .. }) => K::ListItr, // view iterator ≈ Iterator
+        Some(Obj::Freed { .. }) => return false, // poison tombstone: treat as absent
         None => return false,
     };
     match k {

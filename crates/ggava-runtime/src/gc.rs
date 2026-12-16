@@ -46,8 +46,14 @@ fn mark(vm: &mut Vm, wl: &mut Vec<u32>, r: u32) {
     if vm.heap.marks.get(r as usize).copied().unwrap_or(1) != 0 {
         return;
     }
-    if matches!(vm.heap.slab.get(r as usize), None | Some(None)) {
-        return;
+    match vm.heap.slab.get(r as usize) {
+        None | Some(None) => return,
+        Some(Some(o)) => {
+            if matches!(&**o, Obj::Freed { .. }) {
+                return;
+            }
+        }
+        _ => {}
     }
     vm.heap.marks[r as usize] = 1;
     wl.push(r);
@@ -55,7 +61,7 @@ fn mark(vm: &mut Vm, wl: &mut Vec<u32>, r: u32) {
 
 /// Heap children of a marked object (heap refs only; entry indices into a
 /// map's own entry vec are internal, not slab refs).
-fn children(vm: &Vm, r: u32, out: &mut Vec<u32>) {
+pub(crate) fn children(vm: &Vm, r: u32, out: &mut Vec<u32>) {
     let Some(Some(obj)) = vm.heap.slab.get(r as usize) else {
         return;
     };
@@ -274,9 +280,83 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
         }
     }
 
+    // Evict dead entries from vm tables keyed by heap refs: their keys are
+    // seeded as roots, so without eviction every object that ever appeared
+    // here is immortal. A live object re-creates its entry on next access.
+    {
+        let marked = |r: &u32| vm.heap.marks.get(*r as usize).copied().unwrap_or(0) != 0;
+        let n0 = vm.native_fields.len();
+        vm.native_fields.retain(|k, _| marked(k));
+        if n0 != vm.native_fields.len() {
+            eprintln!("[gc-evict] native_fields {} -> {}", n0, vm.native_fields.len());
+        }
+        vm.regex_mstate.retain(|k, _| marked(k));
+        vm.str_value_cache.retain(|k, _| marked(k));
+        vm.str_pending_value.retain(|k, _| marked(k));
+        vm.thread_recs.retain(|k, _| marked(k));
+        vm.streams.retain(|k, _| marked(k));
+        vm.print_streams.retain(|k, _| marked(k));
+        vm.str_coders.retain(|k, _| marked(k));
+        vm.latch_counts.retain(|k, _| marked(k));
+        vm.tl_side.retain(|k, _| marked(&(*k as u32)));
+    }
+
+    // Dangling-edge detector (GGAVA_GC_POISON=1): a marked (live) object
+    // with a ref edge to an unmarked slot is the missing-root bug caught
+    // red-handed — the trace visited the parent, so a complete children()
+    // would have marked the child.
+    if crate::heap::gc_poison_enabled() {
+        let mut out: Vec<u32> = Vec::with_capacity(64);
+        let mut danglers = 0u64;
+        for i in 0..vm.heap.slab.len() {
+            if vm.heap.marks[i] == 0 {
+                continue;
+            }
+            out.clear();
+            children(vm, i as u32, &mut out);
+            for c in out.iter() {
+                let unmarked = match vm.heap.slab.get(*c as usize) {
+                    Some(Some(o)) => {
+                        !matches!(&**o, Obj::Freed { .. })
+                            && vm.heap.marks.get(*c as usize).copied().unwrap_or(1) == 0
+                    }
+                    _ => false,
+                };
+                if unmarked {
+                    danglers += 1;
+                    if danglers <= 20 {
+                        let pc = match &**vm.heap.slab[i].as_ref().unwrap() {
+                            Obj::Instance { class, .. } => {
+                                vm.classes.get(*class).name.to_string()
+                            }
+                            _ => "<non-instance>".to_string(),
+                        };
+                        let cc = match vm.heap.slab.get(*c as usize) {
+                            Some(Some(o)) => match &**o {
+                                Obj::Instance { class, .. } => {
+                                    vm.classes.get(*class).name.to_string()
+                                }
+                                _ => format!("<kind {:?}>", std::mem::discriminant(&**o)),
+                            },
+                            _ => "<taken>".to_string(),
+                        };
+                        eprintln!(
+                            "[gc-dangle] live {} (slot {}) -> unmarked slot {} ({})",
+                            pc, i, c, cc
+                        );
+                    }
+                }
+            }
+        }
+        if danglers > 0 {
+            eprintln!("[gc-dangle] total={} at gc={} total={}", danglers, vm.heap.gc_count + 1, total);
+        }
+    }
+
     // Sweep: unreachable AND one full GC cycle old AND outside the pin
     // window. (First GC frees nothing — prev_gc_seq is 0.)
     let pin_floor = total.saturating_sub(PIN_CAP);
+    let poison = crate::heap::gc_poison_enabled();
     let mut freed: u64 = 0;
     for i in 0..vm.heap.slab.len() {
         if vm.heap.slab[i].is_none() || vm.heap.marks[i] != 0 {
@@ -291,6 +371,18 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
         }
         let obj = vm.heap.slab[i].take();
         vm.heap.free_pending.push(i as u32);
+        // Poison mode: leave a tombstone in the slot so a stale Ref dies at
+        // the deref instead of silently seeing whatever reuses the slot.
+        if poison {
+            let was = match &obj {
+                Some(o) => match &**o {
+                    Obj::Instance { class, .. } => *class,
+                    _ => 0xFFFF_FFFF,
+                },
+                None => 0xFFFF_FFFF,
+            };
+            vm.heap.slab[i] = Some(Box::new(Obj::Freed { was }));
+        }
         // Region-arena fast path: dead objects hand their inner buffers
         // back to the pools before the shell is dropped.
         if let Some(boxed) = obj {
@@ -321,7 +413,9 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
     {
         let slab = &mut vm.heap.slab;
         let mut new_len = slab.len();
-        while new_len > 0 && slab[new_len - 1].is_none() {
+        while new_len > 0
+            && matches!(slab[new_len - 1].as_deref(), None | Some(Obj::Freed { .. }))
+        {
             new_len -= 1;
         }
         // Keep a small pad so the very next allocations don't re-grow.
@@ -427,4 +521,14 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
         );
     }
     freed
+}
+
+/// Panic with context when a poisoned (swept) slot is dereferenced. The
+/// backtrace names the reading code; the tombstone names the dead object.
+pub fn freed_read_panic(r: u32, was: u32) -> ! {
+    let bt = std::backtrace::Backtrace::force_capture();
+    panic!(
+        "[gc-poison] deref of swept slot {} (was class {}); backtrace:\n{}",
+        r, was, bt
+    );
 }

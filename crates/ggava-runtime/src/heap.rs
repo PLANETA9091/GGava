@@ -126,6 +126,11 @@ pub enum Obj {
     /// invokedynamic ObjectMethods product (record equals/hashCode/
     /// toString); the generated record code invokes it via
     /// MethodHandle.invoke. kind: 0=equals, 1=hashCode, 2=toString.
+    /// Debug tombstone (GGAVA_GC_POISON=1): a swept slot reads as Freed
+    /// instead of None, so a stale Ref dies at the deref instead of type-
+    /// confusing whoever reuses the slot. `was` is the swept object's class
+    /// index (0xFFFF_FFFF for non-instance kinds).
+    Freed { was: u32 },
     RecordMethod { class_idx: u32, kind: u8, comps: Vec<(crate::class::Sid, crate::class::Sid)> },
 }
 
@@ -308,6 +313,7 @@ impl Heap {
         {
             use crate::heap::Obj as O;
             let k = match obj {
+                O::Freed { .. } => 15,
                 O::Instance { .. } => 0,
                 O::Str(_) => 1,
                 O::StrBuilder(_) => 2,
@@ -387,10 +393,25 @@ impl Heap {
     }
 
     pub fn get(&self, r: Ref) -> Option<&Obj> {
-        self.slab.get(r as usize).and_then(|s| s.as_deref())
+        let o = self.slab.get(r as usize).and_then(|s| s.as_deref());
+        if let Some(Obj::Freed { was }) = o {
+            if gc_poison_enabled() {
+                crate::gc::freed_read_panic(r, *was);
+            }
+        }
+        o
     }
 
     pub fn get_mut(&mut self, r: Ref) -> Option<&mut Obj> {
+        if let Some(Obj::Freed { was }) = self
+            .slab
+            .get(r as usize)
+            .and_then(|s| s.as_deref())
+        {
+            if gc_poison_enabled() {
+                crate::gc::freed_read_panic(r, *was);
+            }
+        }
         self.slab.get_mut(r as usize).and_then(|s| s.as_deref_mut())
     }
 
@@ -657,4 +678,12 @@ mod tests {
         let bytes = utf16_to_utf8(&u);
         assert_eq!(String::from_utf8(bytes).unwrap(), s);
     }
+}
+
+/// GGAVA_GC_POISON=1: swept slots read as Obj::Freed and any deref of one
+/// panics with a backtrace (flag read once, cached for the hot path).
+pub fn gc_poison_enabled() -> bool {
+    use std::sync::OnceLock;
+    static POISON: OnceLock<bool> = OnceLock::new();
+    *POISON.get_or_init(|| std::env::var("GGAVA_GC_POISON").ok().as_deref() == Some("1"))
 }
