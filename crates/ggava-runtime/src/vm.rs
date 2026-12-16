@@ -627,6 +627,34 @@ impl Vm {
                     }
                 }
             }
+            // Age histogram for the storm set: everything within the 2M-alloc
+            // pin window = churn from an ongoing burst (innocent); a spread
+            // across old ages = a rooted leak (census v3 names the table).
+            let now = self.heap.alloc_total;
+            let mut age_b = [0u64; 8]; // <2M, <4M, <8M, <16M, <32M, <64M, <128M, older
+            for (idx, slot) in self.heap.slab.iter().enumerate() {
+                let Some(o) = slot.as_deref() else { continue };
+                if let Obj::Instance { class, .. } = o {
+                    if fae_set.contains(class) {
+                        let age = now.saturating_sub(self.heap.seqs[idx]);
+                        let b = match age {
+                            0..=2_097_151 => 0,
+                            _ if age < 4_194_304 => 1,
+                            _ if age < 8_388_608 => 2,
+                            _ if age < 16_777_216 => 3,
+                            _ if age < 33_554_432 => 4,
+                            _ if age < 67_108_864 => 5,
+                            _ if age < 134_217_728 => 6,
+                            _ => 7,
+                        };
+                        age_b[b] += 1;
+                    }
+                }
+            }
+            eprintln!(
+                "[census-fae-age] <2M={} <4M={} <8M={} <16M={} <32M={} <64M={} <128M={} old={}",
+                age_b[0], age_b[1], age_b[2], age_b[3], age_b[4], age_b[5], age_b[6], age_b[7]
+            );
         }
     }
 
