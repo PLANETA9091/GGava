@@ -6176,8 +6176,8 @@ pub(crate) fn im_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
 // natives replace the 4-frame interpreted chain per voxel with direct field
 // reads + a bit test. Semantics match the bytecode exactly.
 
-fn fvi_i(vm: &mut Vm, recv: Ref, name: &str) -> i32 {
-    get_field_value_local(vm, recv, name, "I").as_int()
+fn fvi_i(vm: &mut Vm, recv: Ref, name: &'static str) -> i32 {
+    get_field_value_local_st(vm, recv, name, "I").as_int()
 }
 
 /// DiscreteVoxelShape.isFullWide(III)Z: bounds-check, then virtual isFull.
