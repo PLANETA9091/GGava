@@ -255,7 +255,7 @@ pub fn drain_non_daemon_threads(vm: &mut Vm) {
             if !started || done {
                 continue;
             }
-            let r = interp::call_virtual_general(vm, runnable, "run", "()V", &[Value::Ref(runnable)]);
+            let r = interp::call_virtual_general_st(vm, runnable, "run", "()V", &[Value::Ref(runnable)]);
             vm.thread_recs.insert(t, (runnable, true, true));
             if let Err(th) = r {
                 let (header, trace) = helpers::jdk25_throwable_report(vm, th.exc);

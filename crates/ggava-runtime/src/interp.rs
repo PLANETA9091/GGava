@@ -2740,9 +2740,6 @@ pub fn call_virtual_general(
     desc: &str,
     args: &[Value],
 ) -> Result<Value, Throw> {
-    // Native Comparator chains: compare handled by the engine. (Checked
-    // first — a heap object is either a Comparator or a Lambda, never
-    // both, so the ordering is unobservable.)
     if name == "compare" {
         if matches!(vm.heap.get(recv), Some(Obj::Comparator { .. })) {
             let v = crate::helpers::cmp_dispatch_compare(vm, recv, args.get(1).copied().unwrap_or(Value::null()),
@@ -2750,8 +2747,40 @@ pub fn call_virtual_general(
             return Ok(v);
         }
     }
+
     let nid = vm.sid(name);
     let did = vm.sid(desc);
+    cvg_with_sids(vm, recv, nid, did, args)
+}
+
+/// Literal-name variant: intern ids come from the sid_static memo, so a
+/// hot native dispatch pays no hash+probe per call.
+pub fn call_virtual_general_st(
+    vm: &mut Vm,
+    recv: Ref,
+    name: &'static str,
+    desc: &'static str,
+    args: &[Value],
+) -> Result<Value, Throw> {
+    if name == "compare" {
+        if matches!(vm.heap.get(recv), Some(Obj::Comparator { .. })) {
+            let v = crate::helpers::cmp_dispatch_compare(vm, recv, args.get(1).copied().unwrap_or(Value::null()),
+                args.get(2).copied().unwrap_or(Value::null()))?;
+            return Ok(v);
+        }
+    }
+
+    let nid = vm.sid_static(name);
+    let did = vm.sid_static(desc);
+    cvg_with_sids(vm, recv, nid, did, args)
+}
+
+/// Body of call_virtual_general with precomputed intern ids; the two
+/// entry points differ only in how the ids are obtained.
+fn cvg_with_sids(vm: &mut Vm, recv: Ref, nid: Sid, did: Sid, args: &[Value]) -> Result<Value, Throw> {
+    // Native Comparator chains: compare handled by the engine. (Checked
+    // first — a heap object is either a Comparator or a Lambda, never
+    // both, so the ordering is unobservable.)
     // Lambda SAM dispatch. ONE heap read; copy the small fields and clone
     // only the capture list. Plain-instance receivers — the boot's hot
     // path (voxel shape tests dispatch hundreds of millions of isFull
@@ -2842,9 +2871,35 @@ pub fn call_virtual_general(
         }
         return call_slot(vm, impl_slot, &full);
     }
-    let slot = lookup_virtual(vm, recv, name, desc)?;
+    // Sound value-keyed slot memo: vtables are fixed after class load, so
+    // (recv_class, nid, did) -> MSlot is stable for the process lifetime.
+    // Saves the vtable walk per dispatch; native helpers re-dispatch the
+    // same (class, method) billions of times during the shape merge.
+    if let Some(Obj::Instance { class, .. }) = vm.heap.get(recv) {
+        thread_local! {
+            static CVG_SLOT: std::cell::RefCell<[Option<((u32, u32, u32), MSlot)>; 256]> =
+                const { std::cell::RefCell::new([None; 256]) };
+        }
+        let key = (*class, nid, did);
+        let idx = (key.0 ^ key.1 ^ key.2) as usize % 256;
+        let (hit, slot) = CVG_SLOT.with(|m| {
+            let m = m.borrow();
+            match m[idx].as_ref() {
+                Some((k, s)) if *k == key => (true, Some(*s)),
+                _ => (false, None),
+            }
+        });
+        if hit {
+            return crate::interp::call_slot(vm, slot.unwrap(), args);
+        }
+        let slot = crate::helpers::lookup_virtual_sids(vm, recv, nid, did)?;
+        CVG_SLOT.with(|m| m.borrow_mut()[idx] = Some((key, slot)));
+        return crate::interp::call_slot(vm, slot, args);
+    }
+    let slot = crate::helpers::lookup_virtual_sids(vm, recv, nid, did)?;
     crate::interp::call_slot(vm, slot, args)
 }
+
 
 /// Intercepts calls whose receiver is a special heap kind:
 /// - `Obj::Lambda` dispatched on its SAM → runs the impl with captures.

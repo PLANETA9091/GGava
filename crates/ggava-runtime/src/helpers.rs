@@ -151,7 +151,7 @@ pub fn lookup_special(vm: &mut Vm, class_idx: u32, name: &str, desc: &str) -> Op
 }
 
 /// invokevirtual-style lookup on the receiver's runtime class.
-use crate::interp::call_virtual_general;
+use crate::interp::{call_virtual_general, call_virtual_general_st};
 
 /// Runs one compare step for a native Comparator chain object.
 fn cmp_step(vm: &mut Vm, c: Ref, a: Value, b: Value) -> Result<i32, Throw> {
@@ -173,16 +173,16 @@ fn cmp_step(vm: &mut Vm, c: Ref, a: Value, b: Value) -> Result<i32, Throw> {
             }
         }
         CompKind::Comparing => {
-            let ka = call_virtual_general(vm, primary, "apply",
+            let ka = call_virtual_general_st(vm, primary, "apply",
                 "(Ljava/lang/Object;)Ljava/lang/Object;", &[Value::Ref(primary), a])?;
-            let kb = call_virtual_general(vm, primary, "apply",
+            let kb = call_virtual_general_st(vm, primary, "apply",
                 "(Ljava/lang/Object;)Ljava/lang/Object;", &[Value::Ref(primary), b])?;
             natural_compare(vm, ka, kb)
         }
         CompKind::ComparingInt => {
-            let ia = call_virtual_general(vm, primary, "applyAsInt",
+            let ia = call_virtual_general_st(vm, primary, "applyAsInt",
                 "(Ljava/lang/Object;)I", &[Value::Ref(primary), a])?.as_int();
-            let ib = call_virtual_general(vm, primary, "applyAsInt",
+            let ib = call_virtual_general_st(vm, primary, "applyAsInt",
                 "(Ljava/lang/Object;)I", &[Value::Ref(primary), b])?.as_int();
             Ok((ia > ib) as i32 - (ia < ib) as i32)
         }
@@ -196,7 +196,7 @@ pub fn natural_compare(vm: &mut Vm, a: Value, b: Value) -> Result<i32, Throw> {
         return Ok(0);
     }
     let ra = a.as_ref();
-    let v = call_virtual_general(vm, ra, "compareTo",
+    let v = call_virtual_general_st(vm, ra, "compareTo",
         "(Ljava/lang/Object;)I", &[Value::Ref(ra), b])?;
     Ok(v.as_int())
 }
@@ -211,16 +211,16 @@ pub fn cmp_dispatch_compare(vm: &mut Vm, c: Ref, a: Value, b: Value) -> Result<V
     };
     match kind {
         CompKind::ComparingLong => {
-            let la = call_virtual_general(vm, primary, "applyAsLong",
+            let la = call_virtual_general_st(vm, primary, "applyAsLong",
                 "(Ljava/lang/Object;)J", &[Value::Ref(primary), a])?.as_long();
-            let lb = call_virtual_general(vm, primary, "applyAsLong",
+            let lb = call_virtual_general_st(vm, primary, "applyAsLong",
                 "(Ljava/lang/Object;)J", &[Value::Ref(primary), b])?.as_long();
             Ok(Value::Int((la > lb) as i32 - (la < lb) as i32))
         }
         CompKind::ComparingDouble => {
-            let da = call_virtual_general(vm, primary, "applyAsDouble",
+            let da = call_virtual_general_st(vm, primary, "applyAsDouble",
                 "(Ljava/lang/Object;)D", &[Value::Ref(primary), a])?.as_double();
-            let db = call_virtual_general(vm, primary, "applyAsDouble",
+            let db = call_virtual_general_st(vm, primary, "applyAsDouble",
                 "(Ljava/lang/Object;)D", &[Value::Ref(primary), b])?.as_double();
             Ok(Value::Int((da > db) as i32 - (da < db) as i32))
         }

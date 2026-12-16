@@ -2533,7 +2533,7 @@ pub(crate) fn atomic_long_cas(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
     let this = args[0].as_ref();
     let expect = args[1].as_long();
     let update = args[2].as_long();
-    let cur = get_field_value_local(vm, this, "value", "J").as_long();
+    let cur = get_field_value_local_st(vm, this, "value", "J").as_long();
     if cur == expect {
         set_inst_field(vm, this, "value", "J", Value::Long(update));
         return Ok(Value::Int(1));
@@ -2543,14 +2543,14 @@ pub(crate) fn atomic_long_cas(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
 
 pub(crate) fn atomic_long_get_inc(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
-    let cur = get_field_value_local(vm, this, "value", "J").as_long();
+    let cur = get_field_value_local_st(vm, this, "value", "J").as_long();
     set_inst_field(vm, this, "value", "J", Value::Long(cur.wrapping_add(1)));
     Ok(Value::Long(cur))
 }
 
 pub(crate) fn atomic_long_get_add(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
-    let cur = get_field_value_local(vm, this, "value", "J").as_long();
+    let cur = get_field_value_local_st(vm, this, "value", "J").as_long();
     let delta = args[1].as_long();
     set_inst_field(vm, this, "value", "J", Value::Long(cur.wrapping_add(delta)));
     Ok(Value::Long(cur))
@@ -2571,13 +2571,13 @@ fn list_get_set(vm: &mut Vm, list: Ref) -> Result<Vec<Value>, Throw> {
     match vm.heap.get(list) {
         Some(Obj::ArrayList { elems }) => Ok(elems.iter().map(|&r| Value::Ref(r)).collect()),
         _ => {
-            let n = match interp::call_virtual_general(vm, list, "size", "()I", &[Value::Ref(list)])? {
+            let n = match interp::call_virtual_general_st(vm, list, "size", "()I", &[Value::Ref(list)])? {
                 Value::Int(n) => n.max(0) as usize,
                 _ => 0,
             };
             let mut v = Vec::with_capacity(n);
             for i in 0..n {
-                let e = interp::call_virtual_general(vm, list, "get", "(I)Ljava/lang/Object;", &[Value::Ref(list), Value::Int(i as i32)])?;
+                let e = interp::call_virtual_general_st(vm, list, "get", "(I)Ljava/lang/Object;", &[Value::Ref(list), Value::Int(i as i32)])?;
                 v.push(e);
             }
             Ok(v)
@@ -2594,7 +2594,7 @@ fn list_write_back(vm: &mut Vm, list: Ref, elems: &[Value]) -> Result<(), Throw>
         return Ok(());
     }
     for (i, v) in elems.iter().enumerate() {
-        interp::call_virtual_general(vm, list, "set", "(ILjava/lang/Object;)Ljava/lang/Object;",
+        interp::call_virtual_general_st(vm, list, "set", "(ILjava/lang/Object;)Ljava/lang/Object;",
             &[Value::Ref(list), Value::Int(i as i32), *v])?;
     }
     Ok(())
@@ -2627,7 +2627,7 @@ pub(crate) fn collections_shuffle(vm: &mut Vm, args: &[Value]) -> Result<Value, 
     // HotSpot: for (int i=size; i>1; i--) swap(list, i-1, rnd.nextInt(i));
     let n = elems.len();
     for i in (1..=n).rev() {
-        let idx = interp::call_virtual_general(vm, rnd, "nextInt", "(I)I",
+        let idx = interp::call_virtual_general_st(vm, rnd, "nextInt", "(I)I",
             &[Value::Ref(rnd), Value::Int(i as i32)])?;
         let j = idx.as_int() as usize;
         elems.swap(i - 1, j.min(i - 1));
@@ -2637,7 +2637,7 @@ pub(crate) fn collections_shuffle(vm: &mut Vm, args: &[Value]) -> Result<Value, 
 }
 
 fn compare_with(vm: &mut Vm, cmp: Ref, a: Value, b: Value) -> Result<i32, Throw> {
-    let v = interp::call_virtual_general(vm, cmp, "compare",
+    let v = interp::call_virtual_general_st(vm, cmp, "compare",
         "(Ljava/lang/Object;Ljava/lang/Object;)I", &[Value::Ref(cmp), a, b])?;
     Ok(v.as_int())
 }
@@ -2672,7 +2672,7 @@ fn sort_by_java(vm: &mut Vm, elems: &mut [Value], cmp: Option<Ref>) -> Result<Ve
                 compare_with(vm, c, elems[idx[j]], elems[idx[j - 1]])? < 0
             } else {
                 let recv = elems[idx[j]].as_ref();
-                let v = interp::call_virtual_general(vm, recv, "compareTo",
+                let v = interp::call_virtual_general_st(vm, recv, "compareTo",
                     "(Ljava/lang/Object;)I",
                     &[Value::Ref(recv), elems[idx[j - 1]]])?;
                 v.as_int() < 0
@@ -2744,13 +2744,13 @@ pub(crate) fn thread_ctor(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
             }
         }
     }
-    sh_set_field(vm, holder, "group", "Ljava/lang/ThreadGroup;", group)?;
-    sh_set_field(vm, holder, "task", "Ljava/lang/Runnable;", target)?;
-    sh_set_field(vm, holder, "stackSize", "J", Value::Long(0))?;
-    sh_set_field(vm, holder, "priority", "I", Value::Int(5))?;
-    sh_set_field(vm, holder, "daemon", "Z", Value::Int(0))?;
-    sh_set_field(vm, holder, "threadStatus", "I", Value::Int(0))?;
-    sh_set_field(vm, holder, "terminatingThreadLocals", "Ljava/lang/ThreadLocal$ThreadLocalMap;", Value::null())?;
+    sh_set_field_st(vm, holder, "group", "Ljava/lang/ThreadGroup;", group)?;
+    sh_set_field_st(vm, holder, "task", "Ljava/lang/Runnable;", target)?;
+    sh_set_field_st(vm, holder, "stackSize", "J", Value::Long(0))?;
+    sh_set_field_st(vm, holder, "priority", "I", Value::Int(5))?;
+    sh_set_field_st(vm, holder, "daemon", "Z", Value::Int(0))?;
+    sh_set_field_st(vm, holder, "threadStatus", "I", Value::Int(0))?;
+    sh_set_field_st(vm, holder, "terminatingThreadLocals", "Ljava/lang/ThreadLocal$ThreadLocalMap;", Value::null())?;
     set_inst_field(vm, this, "holder", "Ljava/lang/Thread$FieldHolder;", Value::Ref(holder));
     // The runnable lives in our thread table (JDK 25 Thread has no target
     // field we can rely on). A Thread subclass overriding run() (MC's
@@ -2839,10 +2839,10 @@ pub(crate) fn thread_noop_obj(_vm: &mut Vm, args: &[Value]) -> Result<Value, Thr
 /// task/restraint machinery our native core does not model).
 pub(crate) fn thread_run(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
-    let target = get_field_value_local(vm, this, "target", "Ljava/lang/Runnable;");
+    let target = get_field_value_local_st(vm, this, "target", "Ljava/lang/Runnable;");
     if let Value::Ref(r) = target {
         if r != ggava_runtime::NULL {
-            interp::call_virtual_general(vm, r, "run", "()V", &[Value::Ref(r)])?;
+            interp::call_virtual_general_st(vm, r, "run", "()V", &[Value::Ref(r)])?;
         }
     }
     Ok(Value::null())
@@ -2855,9 +2855,9 @@ pub(crate) fn thread_start(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
     let e = vm.thread_recs.entry(this).or_insert((this, false, false));
     e.1 = true;
     if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
-        let daemon = match get_inst_field(vm, this, "holder", "Ljava/lang/Thread$FieldHolder;") {
+        let daemon = match get_inst_field_st(vm, this, "holder", "Ljava/lang/Thread$FieldHolder;") {
             Some(Value::Ref(h)) if h != ggava_runtime::NULL => {
-                matches!(get_inst_field(vm, h, "daemon", "Z"), Some(Value::Int(1)))
+                matches!(get_inst_field_st(vm, h, "daemon", "Z"), Some(Value::Int(1)))
             }
             _ => false,
         };
@@ -2876,7 +2876,7 @@ pub(crate) fn thread_start(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
 /// non-daemon drain at JVM-lifetime end reads exactly this field.
 pub(crate) fn thread_set_daemon(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
-    let holder = get_inst_field(vm, this, "holder", "Ljava/lang/Thread$FieldHolder;");
+    let holder = get_inst_field_st(vm, this, "holder", "Ljava/lang/Thread$FieldHolder;");
     if let Some(Value::Ref(h)) = holder {
         set_inst_field(vm, h, "daemon", "Z", Value::Int(args[1].as_int()));
     }
@@ -2899,7 +2899,7 @@ pub(crate) fn thread_set_daemon(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
 }
 
 fn run_thread_body(vm: &mut Vm, runnable: Ref) -> Result<(), Throw> {
-    interp::call_virtual_general(vm, runnable, "run", "()V", &[Value::Ref(runnable)])?;
+    interp::call_virtual_general_st(vm, runnable, "run", "()V", &[Value::Ref(runnable)])?;
     Ok(())
 }
 
@@ -2946,16 +2946,16 @@ pub(crate) fn unsafe_park(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> 
         // Daemon bodies are infinite idle loops on HotSpot (CleanerImpl,
         // timer hacks): running one parks the whole VM inside this native.
         // Only non-daemon work can make the parked waiter's predicate true.
-        let daemon = match get_inst_field(vm, t, "holder", "Ljava/lang/Thread$FieldHolder;") {
+        let daemon = match get_inst_field_st(vm, t, "holder", "Ljava/lang/Thread$FieldHolder;") {
             Some(Value::Ref(h)) if h != ggava_runtime::NULL => {
-                matches!(get_inst_field(vm, h, "daemon", "Z"), Some(Value::Int(1)))
+                matches!(get_inst_field_st(vm, h, "daemon", "Z"), Some(Value::Int(1)))
             }
             _ => false,
         };
         if daemon {
             continue;
         }
-        let r = interp::call_virtual_general(vm, runnable, "run", "()V", &[Value::Ref(runnable)]);
+        let r = interp::call_virtual_general_st(vm, runnable, "run", "()V", &[Value::Ref(runnable)]);
         vm.thread_recs.insert(t, (runnable, true, true));
         if let Err(th) = r {
             let (header, trace) = ggava_runtime::helpers::jdk25_throwable_report(vm, th.exc);
@@ -2978,7 +2978,7 @@ pub(crate) fn fjp_execute(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     if task == ggava_runtime::NULL {
         return Ok(Value::null());
     }
-    let r = ggava_runtime::interp::call_virtual_general(vm, task, "run", "()V", &[Value::Ref(task)]);
+    let r = ggava_runtime::interp::call_virtual_general_st(vm, task, "run", "()V", &[Value::Ref(task)]);
     if let Err(th) = r {
         let (header, trace) = ggava_runtime::helpers::jdk25_throwable_report(vm, th.exc);
         eprintln!("Exception in thread \"common pool\" {header}");
@@ -3004,7 +3004,7 @@ pub(crate) fn tpe_execute(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     if task == ggava_runtime::NULL {
         return Ok(Value::null());
     }
-    let r = ggava_runtime::interp::call_virtual_general(vm, task, "run", "()V", &[Value::Ref(task)]);
+    let r = ggava_runtime::interp::call_virtual_general_st(vm, task, "run", "()V", &[Value::Ref(task)]);
     if let Err(th) = r {
         let (header, trace) = ggava_runtime::helpers::jdk25_throwable_report(vm, th.exc);
         eprintln!("Exception in thread \"pool worker\" {header}");
@@ -3130,7 +3130,7 @@ pub(crate) fn atomic_int_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
 
 pub(crate) fn atomic_int_cas(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
-    let cur = get_field_value_local(vm, this, "value", "I").as_int();
+    let cur = get_field_value_local_st(vm, this, "value", "I").as_int();
     if cur == args[1].as_int() {
         set_inst_field(vm, this, "value", "I", Value::Int(args[2].as_int()));
         return Ok(Value::Int(1));
@@ -3140,28 +3140,28 @@ pub(crate) fn atomic_int_cas(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
 
 pub(crate) fn atomic_int_inc(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
-    let v = get_field_value_local(vm, this, "value", "I").as_int() + 1;
+    let v = get_field_value_local_st(vm, this, "value", "I").as_int() + 1;
     set_inst_field(vm, this, "value", "I", Value::Int(v));
     Ok(Value::Int(v))
 }
 
 pub(crate) fn atomic_int_dec(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
-    let v = get_field_value_local(vm, this, "value", "I").as_int() - 1;
+    let v = get_field_value_local_st(vm, this, "value", "I").as_int() - 1;
     set_inst_field(vm, this, "value", "I", Value::Int(v));
     Ok(Value::Int(v))
 }
 
 pub(crate) fn atomic_int_get_inc(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
-    let v = get_field_value_local(vm, this, "value", "I").as_int();
+    let v = get_field_value_local_st(vm, this, "value", "I").as_int();
     set_inst_field(vm, this, "value", "I", Value::Int(v + 1));
     Ok(Value::Int(v))
 }
 
 pub(crate) fn atomic_int_add(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
-    let v = get_field_value_local(vm, this, "value", "I").as_int() + args[1].as_int();
+    let v = get_field_value_local_st(vm, this, "value", "I").as_int() + args[1].as_int();
     set_inst_field(vm, this, "value", "I", Value::Int(v));
     Ok(Value::Int(v))
 }
@@ -3287,7 +3287,7 @@ pub(crate) fn istream_map(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let is_long = matches!(vm.heap.get(s), Some(Obj::NativeIface { ifname }) if ifname.as_ref() == "ggava/LongStream");
     let mut out = Vec::with_capacity(stream_elems(vm, s).len());
     for x in stream_elems(vm, s) {
-        let v = interp::call_virtual_general(vm, op, "applyAsInt", "(I)I",
+        let v = interp::call_virtual_general_st(vm, op, "applyAsInt", "(I)I",
             &[Value::Ref(op), Value::Int(x as i32)])?;
         out.push(if is_long { v.as_long() } else { v.as_int() as i64 });
     }
@@ -3300,7 +3300,7 @@ pub(crate) fn istream_filter(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     let is_long = matches!(vm.heap.get(s), Some(Obj::NativeIface { ifname }) if ifname.as_ref() == "ggava/LongStream");
     let mut out = Vec::new();
     for x in stream_elems(vm, s) {
-        let v = interp::call_virtual_general(vm, pred, "test", "(I)Z",
+        let v = interp::call_virtual_general_st(vm, pred, "test", "(I)Z",
             &[Value::Ref(pred), Value::Int(x as i32)])?;
         if v.as_int() != 0 {
             out.push(x);
@@ -3334,7 +3334,7 @@ pub(crate) fn istream_for_each(vm: &mut Vm, args: &[Value]) -> Result<Value, Thr
     let s = args[0].as_ref();
     let consumer = args[1].as_ref();
     for x in stream_elems(vm, s) {
-        interp::call_virtual_general(vm, consumer, "accept", "(I)V",
+        interp::call_virtual_general_st(vm, consumer, "accept", "(I)V",
             &[Value::Ref(consumer), Value::Int(x as i32)])?;
     }
     Ok(Value::null())
@@ -3402,7 +3402,7 @@ pub(crate) fn istream_boxed(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
         elems.push(r);
     }
     let list = vm.alloc(Obj::ArrayList { elems });
-    interp::call_virtual_general(vm, list, "stream", "()Ljava/util/stream/Stream;",
+    interp::call_virtual_general_st(vm, list, "stream", "()Ljava/util/stream/Stream;",
         &[Value::Ref(list)])
 }
 
@@ -3453,7 +3453,7 @@ pub(crate) fn tl_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     if let Some(v) = vm.tl_side.get(&(this as u64)).cloned() {
         return Ok(v);
     }
-    let v = ggava_runtime::interp::call_virtual_general(vm, this, "initialValue", "()Ljava/lang/Object;", &[Value::Ref(this)])?;
+    let v = ggava_runtime::interp::call_virtual_general_st(vm, this, "initialValue", "()Ljava/lang/Object;", &[Value::Ref(this)])?;
     vm.tl_side.insert(this as u64, v.clone());
     Ok(v)
 }
@@ -3800,13 +3800,23 @@ fn igcd(a: i32, b: i32) -> i32 {
 
 fn sh_set_field(vm: &mut Vm, r: Ref, name: &str, desc: &str, v: Value) -> Result<(), Throw> {
     let key = (vm.sid(name), vm.sid(desc));
+    sh_set_field_key(vm, r, key, v, name)
+}
+
+/// Literal-name setter variant (sid_static memo — see get_field_value_local_st).
+fn sh_set_field_st(vm: &mut Vm, r: Ref, name: &'static str, desc: &'static str, v: Value) -> Result<(), Throw> {
+    let key = (vm.sid_static(name), vm.sid_static(desc));
+    sh_set_field_key(vm, r, key, v, name)
+}
+
+fn sh_set_field_key(vm: &mut Vm, r: Ref, key: (u32, u32), v: Value, fname: &str) -> Result<(), Throw> {
     let cls_idx = match vm.heap.get(r) {
         Some(Obj::Instance { class, .. }) => *class,
         _ => return Err(throw_npe(vm, None)),
     };
     let off = match vm.classes.get(cls_idx).inst_idx.get(&key).copied() {
         Some(o) => o,
-        None => return Err(throw_new(vm, "java/lang/NoSuchFieldError", Some(name))),
+        None => return Err(throw_new(vm, "java/lang/NoSuchFieldError", Some(fname))),
     };
     if let Some(Obj::Instance { fields, .. }) = vm.heap.get_mut(r) {
         fields[off as usize] = v;
@@ -3871,15 +3881,15 @@ pub(crate) fn sh_create_index_merger(vm: &mut Vm, args: &[Value]) -> Result<Valu
             // new DiscreteCubeMerger(i5, i6)
             let inst = sh_alloc(vm, "net/minecraft/world/phys/shapes/DiscreteCubeMerger")?;
             let cpr = sh_alloc(vm, "net/minecraft/world/phys/shapes/CubePointRange")?;
-            sh_set_field(vm, cpr, "parts", "I", Value::Int(lcm as i32))?;
-            sh_set_field(vm, inst, "result", "Lnet/minecraft/world/phys/shapes/CubePointRange;", Value::Ref(cpr))?;
-            sh_set_field(vm, inst, "firstDiv", "I", Value::Int((i5 / g as i32)))?;
-            sh_set_field(vm, inst, "secondDiv", "I", Value::Int((i6 / g as i32)))?;
+            sh_set_field_st(vm, cpr, "parts", "I", Value::Int(lcm as i32))?;
+            sh_set_field_st(vm, inst, "result", "Lnet/minecraft/world/phys/shapes/CubePointRange;", Value::Ref(cpr))?;
+            sh_set_field_st(vm, inst, "firstDiv", "I", Value::Int((i5 / g as i32)))?;
+            sh_set_field_st(vm, inst, "secondDiv", "I", Value::Int((i6 / g as i32)))?;
             return Ok(Value::Ref(inst));
         }
     }
     let get_d = |vm: &mut Vm, l: Ref, i: i32| -> Result<f64, Throw> {
-        Ok(interp::call_virtual_general(vm, l, "getDouble", "(I)D", &[Value::Ref(l), Value::Int(i)])?.as_double())
+        Ok(interp::call_virtual_general_st(vm, l, "getDouble", "(I)D", &[Value::Ref(l), Value::Int(i)])?.as_double())
     };
     if get_d(vm, l1, i5)? < get_d(vm, l2, 0)? - EPS {
         return sh_new_non_overlapping(vm, l1, l2, false);
@@ -3889,7 +3899,7 @@ pub(crate) fn sh_create_index_merger(vm: &mut Vm, args: &[Value]) -> Result<Valu
     }
     if i5 == i6 && sh_dlist_eq(vm, l1, l2)? {
         let inst = sh_alloc(vm, "net/minecraft/world/phys/shapes/IdenticalMerger")?;
-        sh_set_field(vm, inst, "coords", "Lit/unimi/dsi/fastutil/doubles/DoubleList;", Value::Ref(l1))?;
+        sh_set_field_st(vm, inst, "coords", "Lit/unimi/dsi/fastutil/doubles/DoubleList;", Value::Ref(l1))?;
         return Ok(Value::Ref(inst));
     }
     let inst = sh_alloc(vm, "net/minecraft/world/phys/shapes/IndirectMerger")?;
@@ -3899,9 +3909,9 @@ pub(crate) fn sh_create_index_merger(vm: &mut Vm, args: &[Value]) -> Result<Valu
 
 fn sh_new_non_overlapping(vm: &mut Vm, lower: Ref, upper: Ref, swap: bool) -> Result<Value, Throw> {
     let inst = sh_alloc(vm, "net/minecraft/world/phys/shapes/NonOverlappingMerger")?;
-    sh_set_field(vm, inst, "lower", "Lit/unimi/dsi/fastutil/doubles/DoubleList;", Value::Ref(lower))?;
-    sh_set_field(vm, inst, "upper", "Lit/unimi/dsi/fastutil/doubles/DoubleList;", Value::Ref(upper))?;
-    sh_set_field(vm, inst, "swap", "Z", Value::Int(swap as i32))?;
+    sh_set_field_st(vm, inst, "lower", "Lit/unimi/dsi/fastutil/doubles/DoubleList;", Value::Ref(lower))?;
+    sh_set_field_st(vm, inst, "upper", "Lit/unimi/dsi/fastutil/doubles/DoubleList;", Value::Ref(upper))?;
+    sh_set_field_st(vm, inst, "swap", "Z", Value::Int(swap as i32))?;
     Ok(Value::Ref(inst))
 }
 
@@ -3911,8 +3921,8 @@ fn sh_dlist_eq(vm: &mut Vm, a: Ref, b: Ref) -> Result<bool, Throw> {
         return Ok(false);
     }
     for i in 0..n {
-        let da = interp::call_virtual_general(vm, a, "getDouble", "(I)D", &[Value::Ref(a), Value::Int(i)])?.as_double();
-        let db = interp::call_virtual_general(vm, b, "getDouble", "(I)D", &[Value::Ref(b), Value::Int(i)])?.as_double();
+        let da = interp::call_virtual_general_st(vm, a, "getDouble", "(I)D", &[Value::Ref(a), Value::Int(i)])?.as_double();
+        let db = interp::call_virtual_general_st(vm, b, "getDouble", "(I)D", &[Value::Ref(b), Value::Int(i)])?.as_double();
         if da != db {
             return Ok(false);
         }
@@ -3996,7 +4006,7 @@ pub(crate) fn bsdv_for_all_boxes(vm: &mut Vm, args: &[Value]) -> Result<Value, T
     let bsdv_ci = vm.classes.find("net/minecraft/world/phys/shapes/BitSetDiscreteVoxelShape");
     if bsdv_ci == Some(sh_obj_class_idx(vm, src)) {
         if let Ok(storage) = sh_ref_field(vm, src, "storage", "Ljava/util/BitSet;") {
-            if let Value::Ref(wr) = get_field_value_local(vm, storage, "words", "[J") {
+            if let Value::Ref(wr) = get_field_value_local_st(vm, storage, "words", "[J") {
                 if let Some(Obj::LongArray(w)) = vm.heap.get(wr).map(|c| c.clone()) {
                     for (i, &w) in w.iter().enumerate() {
                         if i < bits.words.len() {
@@ -4010,7 +4020,7 @@ pub(crate) fn bsdv_for_all_boxes(vm: &mut Vm, args: &[Value]) -> Result<Value, T
         for x in 0..xs {
             for y in 0..ys {
                 for z in 0..zs {
-                    let full = interp::call_virtual_general(vm, src, "isFull", "(III)Z",
+                    let full = interp::call_virtual_general_st(vm, src, "isFull", "(III)Z",
                         &[Value::Ref(src), Value::Int(x as i32), Value::Int(y as i32), Value::Int(z as i32)])?.as_int() != 0;
                     if full {
                         let i = bits.idx(x, y, z);
@@ -4021,7 +4031,7 @@ pub(crate) fn bsdv_for_all_boxes(vm: &mut Vm, args: &[Value]) -> Result<Value, T
         }
     }
     let consume = |vm: &mut Vm, c: Ref, x1: usize, y1: usize, z1: usize, x2: usize, y2: usize, z2: usize| -> Result<(), Throw> {
-        interp::call_virtual_general(vm, c, "consume", "(IIIIII)V",
+        interp::call_virtual_general_st(vm, c, "consume", "(IIIIII)V",
             &[Value::Ref(c), Value::Int(x1 as i32), Value::Int(y1 as i32), Value::Int(z1 as i32),
               Value::Int(x2 as i32), Value::Int(y2 as i32), Value::Int(z2 as i32)])?;
         Ok(())
@@ -4086,15 +4096,15 @@ fn sh_axis(vm: &mut Vm, name: &str) -> Result<Value, Throw> {
 }
 
 fn sh_is_full_wide(vm: &mut Vm, ds: Ref, x: i32, y: i32, z: i32) -> Result<bool, Throw> {
-    Ok(interp::call_virtual_general(vm, ds, "isFullWide", "(III)Z", &[Value::Ref(ds), Value::Int(x), Value::Int(y), Value::Int(z)])?.as_int() != 0)
+    Ok(interp::call_virtual_general_st(vm, ds, "isFullWide", "(III)Z", &[Value::Ref(ds), Value::Int(x), Value::Int(y), Value::Int(z)])?.as_int() != 0)
 }
 
 fn sh_op_apply(vm: &mut Vm, op: Ref, a: bool, b: bool) -> Result<bool, Throw> {
-    Ok(interp::call_virtual_general(vm, op, "apply", "(ZZ)Z", &[Value::Ref(op), Value::Int(a as i32), Value::Int(b as i32)])?.as_int() != 0)
+    Ok(interp::call_virtual_general_st(vm, op, "apply", "(ZZ)Z", &[Value::Ref(op), Value::Int(a as i32), Value::Int(b as i32)])?.as_int() != 0)
 }
 
 fn sh_list_size(vm: &mut Vm, list: Ref) -> Result<i32, Throw> {
-    Ok(interp::call_virtual_general(vm, list, "size", "()I", &[Value::Ref(list)])?.as_int())
+    Ok(interp::call_virtual_general_st(vm, list, "size", "()I", &[Value::Ref(list)])?.as_int())
 }
 
 fn sh_ref_field(vm: &mut Vm, r: Ref, name: &str, desc: &str) -> Result<Ref, Throw> {
@@ -4133,7 +4143,7 @@ fn sh_merger_pairs(vm: &mut Vm, m: Ref) -> Result<Vec<(i32, i32, i32)>, Throw> {
         "net/minecraft/world/phys/shapes/NonOverlappingMerger" => {
             let lower = sh_ref_field(vm, m, "lower", "Lit/unimi/dsi/fastutil/doubles/DoubleList;")?;
             let upper = sh_ref_field(vm, m, "upper", "Lit/unimi/dsi/fastutil/doubles/DoubleList;")?;
-            let swap = get_field_value_local(vm, m, "swap", "Z").as_int() != 0;
+            let swap = get_field_value_local_st(vm, m, "swap", "Z").as_int() != 0;
             let ln = sh_list_size(vm, lower)?.max(0);
             let un = sh_list_size(vm, upper)?.max(0);
             // forNonSwappedIndexes: (i, -1, i) over the lower run, then
@@ -4189,7 +4199,7 @@ pub(crate) fn bsdv_join(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let (m1, m2, m3) = (args[3].as_ref(), args[4].as_ref(), args[5].as_ref());
     let op = args[6].as_ref();
     let size_of = |vm: &mut Vm, m: Ref| -> Result<i32, Throw> {
-        Ok(interp::call_virtual_general(vm, m, "size", "()I", &[Value::Ref(m)])?.as_int() - 1)
+        Ok(interp::call_virtual_general_st(vm, m, "size", "()I", &[Value::Ref(m)])?.as_int() - 1)
     };
     let (n1, n2, n3) = (size_of(vm, m1)?, size_of(vm, m2)?, size_of(vm, m3)?);
     let tx = sh_merger_pairs(vm, m1)?;
@@ -4238,18 +4248,18 @@ pub(crate) fn bsdv_join(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let bs = sh_alloc(vm, "java/util/BitSet")?;
     let used = words.iter().rposition(|w| *w != 0).map(|p| p + 1).unwrap_or(0);
     let wa = vm.heap.alloc(Obj::LongArray(words.iter().map(|w| *w as i64).collect()));
-    sh_set_field(vm, bs, "words", "[J", Value::Ref(wa))?;
-    sh_set_field(vm, bs, "wordsInUse", "I", Value::Int(used as i32))?;
-    sh_set_field(vm, inst, "storage", "Ljava/util/BitSet;", Value::Ref(bs))?;
-    sh_set_field(vm, inst, "xSize", "I", Value::Int(n1))?;
-    sh_set_field(vm, inst, "ySize", "I", Value::Int(n2))?;
-    sh_set_field(vm, inst, "zSize", "I", Value::Int(n3))?;
-    sh_set_field(vm, inst, "xMin", "I", Value::Int(b0))?;
-    sh_set_field(vm, inst, "yMin", "I", Value::Int(b1))?;
-    sh_set_field(vm, inst, "zMin", "I", Value::Int(b2))?;
-    sh_set_field(vm, inst, "xMax", "I", Value::Int(b3.wrapping_add(1)))?;
-    sh_set_field(vm, inst, "yMax", "I", Value::Int(b4.wrapping_add(1)))?;
-    sh_set_field(vm, inst, "zMax", "I", Value::Int(b5.wrapping_add(1)))?;
+    sh_set_field_st(vm, bs, "words", "[J", Value::Ref(wa))?;
+    sh_set_field_st(vm, bs, "wordsInUse", "I", Value::Int(used as i32))?;
+    sh_set_field_st(vm, inst, "storage", "Ljava/util/BitSet;", Value::Ref(bs))?;
+    sh_set_field_st(vm, inst, "xSize", "I", Value::Int(n1))?;
+    sh_set_field_st(vm, inst, "ySize", "I", Value::Int(n2))?;
+    sh_set_field_st(vm, inst, "zSize", "I", Value::Int(n3))?;
+    sh_set_field_st(vm, inst, "xMin", "I", Value::Int(b0))?;
+    sh_set_field_st(vm, inst, "yMin", "I", Value::Int(b1))?;
+    sh_set_field_st(vm, inst, "zMin", "I", Value::Int(b2))?;
+    sh_set_field_st(vm, inst, "xMax", "I", Value::Int(b3.wrapping_add(1)))?;
+    sh_set_field_st(vm, inst, "yMax", "I", Value::Int(b4.wrapping_add(1)))?;
+    sh_set_field_st(vm, inst, "zMax", "I", Value::Int(b5.wrapping_add(1)))?;
     Ok(Value::Ref(inst))
 }
 
@@ -4262,8 +4272,8 @@ pub(crate) fn sh_join_s(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     if sh_op_apply(vm, op, false, false)? {
         return Err(throw_illegal_arg(vm, "op(false,false) must be false"));
     }
-    let e1 = interp::call_virtual_general(vm, s1, "isEmpty", "()Z", &[Value::Ref(s1)])?.as_int() != 0;
-    let e2 = interp::call_virtual_general(vm, s2, "isEmpty", "()Z", &[Value::Ref(s2)])?.as_int() != 0;
+    let e1 = interp::call_virtual_general_st(vm, s1, "isEmpty", "()Z", &[Value::Ref(s1)])?.as_int() != 0;
+    let e2 = interp::call_virtual_general_st(vm, s2, "isEmpty", "()Z", &[Value::Ref(s2)])?.as_int() != 0;
     if e1 || e2 {
         return Ok(Value::Int(sh_op_apply(vm, op, !e1, !e2)? as i32));
     }
@@ -4274,15 +4284,15 @@ pub(crate) fn sh_join_s(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let b6 = sh_op_apply(vm, op, false, true)?;
     for an in ["X", "Y", "Z"] {
         let ax = sh_axis(vm, an)?;
-        let a_max = interp::call_virtual_general(vm, s1, "max", "(Lnet/minecraft/core/Direction$Axis;)D", &[Value::Ref(s1), ax])?.as_double();
-        let b_min = interp::call_virtual_general(vm, s2, "min", "(Lnet/minecraft/core/Direction$Axis;)D", &[Value::Ref(s2), ax])?.as_double();
+        let a_max = interp::call_virtual_general_st(vm, s1, "max", "(Lnet/minecraft/core/Direction$Axis;)D", &[Value::Ref(s1), ax])?.as_double();
+        let b_min = interp::call_virtual_general_st(vm, s2, "min", "(Lnet/minecraft/core/Direction$Axis;)D", &[Value::Ref(s2), ax])?.as_double();
         if a_max < b_min - EPS {
             // axis-separated: only (T,F)/(F,T) cells exist; (F,F) is excluded
             // by the method precondition, (T,T) cannot occur.
             return Ok(Value::Int((b5 || b6) as i32));
         }
-        let b_max = interp::call_virtual_general(vm, s2, "max", "(Lnet/minecraft/core/Direction$Axis;)D", &[Value::Ref(s2), ax])?.as_double();
-        let a_min = interp::call_virtual_general(vm, s1, "min", "(Lnet/minecraft/core/Direction$Axis;)D", &[Value::Ref(s1), ax])?.as_double();
+        let b_max = interp::call_virtual_general_st(vm, s2, "max", "(Lnet/minecraft/core/Direction$Axis;)D", &[Value::Ref(s2), ax])?.as_double();
+        let a_min = interp::call_virtual_general_st(vm, s1, "min", "(Lnet/minecraft/core/Direction$Axis;)D", &[Value::Ref(s1), ax])?.as_double();
         if b_max < a_min - EPS {
             // axis-separated: only (T,F)/(F,T) cells exist; (F,F) is excluded
             // by the method precondition, (T,T) cannot occur.
@@ -4298,8 +4308,8 @@ pub(crate) fn sh_join_s(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let mut mergers = [NULL, NULL, NULL];
     for (i, an) in ["X", "Y", "Z"].iter().enumerate() {
         let ax = sh_axis(vm, an)?;
-        let c1 = interp::call_virtual_general(vm, s1, "getCoords", coords_desc, &[Value::Ref(s1), ax])?;
-        let c2 = interp::call_virtual_general(vm, s2, "getCoords", coords_desc, &[Value::Ref(s2), ax])?;
+        let c1 = interp::call_virtual_general_st(vm, s1, "getCoords", coords_desc, &[Value::Ref(s1), ax])?;
+        let c2 = interp::call_virtual_general_st(vm, s2, "getCoords", coords_desc, &[Value::Ref(s2), ax])?;
         // createIndexMerger is itself a native slot now: static native calls
         // carry the [null, ...] placeholder (interpreted statics don't).
         mergers[i] = interp::call_slot(vm, cim, &[Value::null(), Value::Int(1), c1, c2, Value::Int(b5 as i32), Value::Int(b6 as i32)])?.as_ref();
@@ -4307,8 +4317,8 @@ pub(crate) fn sh_join_s(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let jm_desc = "(Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/IndexMerger;Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;Lnet/minecraft/world/phys/shapes/BooleanOp;)Z";
     let jm = lookup_special(vm, shapes_ci, "joinIsNotEmpty", jm_desc)
         .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("joinIsNotEmpty")))?;
-    let ds1 = get_field_value_local(vm, s1, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;");
-    let ds2 = get_field_value_local(vm, s2, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;");
+    let ds1 = get_field_value_local_st(vm, s1, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;");
+    let ds2 = get_field_value_local_st(vm, s2, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;");
     interp::call_slot(vm, jm, &[Value::null(), Value::Ref(mergers[0]), Value::Ref(mergers[1]), Value::Ref(mergers[2]), ds1, ds2, Value::Ref(op)])
 }
 
@@ -4322,6 +4332,29 @@ fn static_get_named(vm: &mut Vm, cls: &str, name: &str, desc: &str) -> Result<Va
     };
     vm.ensure_init(ci)?;
     let key = (vm.sid(name), vm.sid(desc));
+    let mut cur = ci;
+    loop {
+        if let Some(&slot) = vm.classes.get(cur).static_idx.get(&key).copied().as_ref() {
+            return Ok(vm.classes.get(slot.0).statics[slot.1 as usize].value.clone());
+        }
+        match vm.classes.get(cur).super_idx {
+            Some(p) => cur = p,
+            None => break,
+        }
+    }
+    Err(throw_new(vm, "java/lang/NoSuchFieldError", Some(name)))
+}
+
+/// All-literal variant: the sid pair goes through the sid_static memo so
+/// per-call interning cost vanishes (voxel shape statics are read billions
+/// of times during the Blocks clinit).
+fn static_get_named_st(vm: &mut Vm, cls: &'static str, name: &'static str, desc: &'static str) -> Result<Value, Throw> {
+    let ci = match vm.resolve_class(cls) {
+        Ok(c) => c,
+        Err(_) => return Err(throw_new(vm, "java/lang/NoClassDefFoundError", Some(cls)))
+    };
+    vm.ensure_init(ci)?;
+    let key = (vm.sid_static(name), vm.sid_static(desc));
     let mut cur = ci;
     loop {
         if let Some(&slot) = vm.classes.get(cur).static_idx.get(&key).copied().as_ref() {
@@ -4357,7 +4390,7 @@ pub(crate) fn dal_get_double(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
 pub(crate) fn sh_value_index(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
     let prop = args[1].as_ref();
-    let keys = get_field_value_local(vm, recv, "propertyKeys", "[Lnet/minecraft/world/level/block/state/properties/Property;");
+    let keys = get_field_value_local_st(vm, recv, "propertyKeys", "[Lnet/minecraft/world/level/block/state/properties/Property;");
     if let Some(Obj::RefArray { elems, .. }) = vm.heap.get(keys.as_ref()) {
         for (i, e) in elems.iter().enumerate() {
             if *e == prop {
@@ -4384,8 +4417,8 @@ pub(crate) fn dv_is_empty(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
     for an in ["X", "Y", "Z"] {
         let ax = sh_axis(vm, an)?;
-        let ff = interp::call_virtual_general(vm, recv, "firstFull", "(Lnet/minecraft/core/Direction$Axis;)I", &[Value::Ref(recv), ax])?.as_int();
-        let lf = interp::call_virtual_general(vm, recv, "lastFull", "(Lnet/minecraft/core/Direction$Axis;)I", &[Value::Ref(recv), ax])?.as_int();
+        let ff = interp::call_virtual_general_st(vm, recv, "firstFull", "(Lnet/minecraft/core/Direction$Axis;)I", &[Value::Ref(recv), ax])?.as_int();
+        let lf = interp::call_virtual_general_st(vm, recv, "lastFull", "(Lnet/minecraft/core/Direction$Axis;)I", &[Value::Ref(recv), ax])?.as_int();
         if ff >= lf {
             return Ok(Value::Int(1));
         }
@@ -4408,9 +4441,9 @@ pub(crate) fn cpr_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
 pub(crate) fn cvs_get_coords(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
     let shape = sh_ref_field(vm, this, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;")?;
-    let n = interp::call_virtual_general(vm, shape, "getSize", "(Lnet/minecraft/core/Direction$Axis;)I", &[Value::Ref(shape), args[1]])?.as_int();
+    let n = interp::call_virtual_general_st(vm, shape, "getSize", "(Lnet/minecraft/core/Direction$Axis;)I", &[Value::Ref(shape), args[1]])?.as_int();
     let cpr = sh_alloc(vm, "net/minecraft/world/phys/shapes/CubePointRange")?;
-    sh_set_field(vm, cpr, "parts", "I", Value::Int(n))?;
+    sh_set_field_st(vm, cpr, "parts", "I", Value::Int(n))?;
     Ok(Value::Ref(cpr))
 }
 
@@ -4440,7 +4473,7 @@ pub(crate) fn block_is_shape_full_block(vm: &mut Vm, args: &[Value]) -> Result<V
     let block_slot = lookup_special(vm, shapes_ci, "block", "()Lnet/minecraft/world/phys/shapes/VoxelShape;")
         .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("block")))?;
     let block_shape = interp::call_slot(vm, block_slot, &[])?;
-    let not_same = static_get_named(vm, "net/minecraft/world/phys/shapes/BooleanOp", "NOT_SAME", "Lnet/minecraft/world/phys/shapes/BooleanOp;")?;
+    let not_same = static_get_named_st(vm, "net/minecraft/world/phys/shapes/BooleanOp", "NOT_SAME", "Lnet/minecraft/world/phys/shapes/BooleanOp;")?;
     let r = sh_join_s(vm, &[Value::null(), block_shape, Value::Ref(shape), not_same])?.as_int();
     Ok(Value::Int((r == 0) as i32))
 }
@@ -4459,8 +4492,8 @@ pub(crate) fn dal_wrap2(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
             Some(&format!("The specified length ({}) is greater than the array size ({})", len, alen))));
     }
     let dal = sh_alloc(vm, "it/unimi/dsi/fastutil/doubles/DoubleArrayList")?;
-    sh_set_field(vm, dal, "a", "[D", Value::Ref(arr))?;
-    sh_set_field(vm, dal, "size", "I", Value::Int(len))?;
+    sh_set_field_st(vm, dal, "a", "[D", Value::Ref(arr))?;
+    sh_set_field_st(vm, dal, "size", "I", Value::Int(len))?;
     Ok(Value::Ref(dal))
 }
 
@@ -4494,35 +4527,35 @@ pub(crate) fn bsdv_is_empty(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
 pub(crate) fn sub_first_full(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
     let parent = sh_ref_field(vm, recv, "parent", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;")?;
-    let v = interp::call_virtual_general(vm, parent, "firstFull", "(Lnet/minecraft/core/Direction$Axis;)I", &[Value::Ref(parent), args[1]])?.as_int();
-    interp::call_virtual_general(vm, recv, "clampToShape", "(Lnet/minecraft/core/Direction$Axis;I)I", &[Value::Ref(recv), args[1], Value::Int(v)])
+    let v = interp::call_virtual_general_st(vm, parent, "firstFull", "(Lnet/minecraft/core/Direction$Axis;)I", &[Value::Ref(parent), args[1]])?.as_int();
+    interp::call_virtual_general_st(vm, recv, "clampToShape", "(Lnet/minecraft/core/Direction$Axis;I)I", &[Value::Ref(recv), args[1], Value::Int(v)])
 }
 
 pub(crate) fn sub_last_full(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
     let parent = sh_ref_field(vm, recv, "parent", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;")?;
-    let v = interp::call_virtual_general(vm, parent, "lastFull", "(Lnet/minecraft/core/Direction$Axis;)I", &[Value::Ref(parent), args[1]])?.as_int();
-    interp::call_virtual_general(vm, recv, "clampToShape", "(Lnet/minecraft/core/Direction$Axis;I)I", &[Value::Ref(recv), args[1], Value::Int(v)])
+    let v = interp::call_virtual_general_st(vm, parent, "lastFull", "(Lnet/minecraft/core/Direction$Axis;)I", &[Value::Ref(parent), args[1]])?.as_int();
+    interp::call_virtual_general_st(vm, recv, "clampToShape", "(Lnet/minecraft/core/Direction$Axis;I)I", &[Value::Ref(recv), args[1], Value::Int(v)])
 }
 
 /// SliceShape.getCoords(Axis): own-axis → cached SLICE_COORDS, else delegate.
 pub(crate) fn slice_get_coords(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
-    let mine = get_field_value_local(vm, recv, "axis", "Lnet/minecraft/core/Direction$Axis;");
+    let mine = get_field_value_local_st(vm, recv, "axis", "Lnet/minecraft/core/Direction$Axis;");
     if mine.as_ref() == args[1].as_ref() {
-        return static_get_named(vm, "net/minecraft/world/phys/shapes/SliceShape", "SLICE_COORDS", "Lit/unimi/dsi/fastutil/doubles/DoubleList;");
+        return static_get_named_st(vm, "net/minecraft/world/phys/shapes/SliceShape", "SLICE_COORDS", "Lit/unimi/dsi/fastutil/doubles/DoubleList;");
     }
     let delegate = sh_ref_field(vm, recv, "delegate", "Lnet/minecraft/world/phys/shapes/VoxelShape;")?;
-    interp::call_virtual_general(vm, delegate, "getCoords", "(Lnet/minecraft/core/Direction$Axis;)Lit/unimi/dsi/fastutil/doubles/DoubleList;", &[Value::Ref(delegate), args[1]])
+    interp::call_virtual_general_st(vm, delegate, "getCoords", "(Lnet/minecraft/core/Direction$Axis;)Lit/unimi/dsi/fastutil/doubles/DoubleList;", &[Value::Ref(delegate), args[1]])
 }
 
 /// SupportType$2.isSupporting (CENTER): !joinIsNotEmpty(face, CENTER_SUPPORT_SHAPE, ONLY_SECOND).
 pub(crate) fn st2_is_supporting(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let state = args[1].as_ref();
-    let support = interp::call_virtual_general(vm, state, "getBlockSupportShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(state), args[2], args[3]])?;
+    let support = interp::call_virtual_general_st(vm, state, "getBlockSupportShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(state), args[2], args[3]])?;
     let face = interp::call_virtual_general(vm, support.as_ref(), "getFaceShape", "(Lnet/minecraft/core/Direction;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(support.as_ref()), args[4]])?;
     let center = get_field_value_local(vm, args[0].as_ref(), "CENTER_SUPPORT_SHAPE", "Lnet/minecraft/world/phys/shapes/VoxelShape;");
-    let only_second = static_get_named(vm, "net/minecraft/world/phys/shapes/BooleanOp", "ONLY_SECOND", "Lnet/minecraft/world/phys/shapes/BooleanOp;")?;
+    let only_second = static_get_named_st(vm, "net/minecraft/world/phys/shapes/BooleanOp", "ONLY_SECOND", "Lnet/minecraft/world/phys/shapes/BooleanOp;")?;
     let r = sh_join_s(vm, &[Value::null(), face, center, only_second])?.as_int();
     Ok(Value::Int((r == 0) as i32))
 }
@@ -4535,7 +4568,7 @@ pub(crate) fn voxelshape_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
 
 /// CollisionContext.empty(): the WITHOUT_FLUID_COLLISIONS singleton.
 pub(crate) fn cc_empty(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
-    static_get_named(vm, "net/minecraft/world/phys/shapes/EntityCollisionContext$Empty", "WITHOUT_FLUID_COLLISIONS", "Lnet/minecraft/world/phys/shapes/CollisionContext;")
+    static_get_named_st(vm, "net/minecraft/world/phys/shapes/EntityCollisionContext$Empty", "WITHOUT_FLUID_COLLISIONS", "Lnet/minecraft/world/phys/shapes/CollisionContext;")
 }
 
 /// Property.getValueClass(): the clazz field.
@@ -4550,7 +4583,7 @@ pub(crate) fn bs_as_state(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
 
 /// Shapes.block(): the BLOCK static.
 pub(crate) fn shapes_block_fn(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
-    static_get_named(vm, "net/minecraft/world/phys/shapes/Shapes", "BLOCK", "Lnet/minecraft/world/phys/shapes/VoxelShape;")
+    static_get_named_st(vm, "net/minecraft/world/phys/shapes/Shapes", "BLOCK", "Lnet/minecraft/world/phys/shapes/VoxelShape;")
 }
 
 /// DiscreteVoxelShape.getXSize/getYSize/getZSize via the getSize native.
@@ -4568,9 +4601,9 @@ pub(crate) fn im_get_list(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
     let rl = fvi_i(vm, this, "resultLength");
     if rl <= 1 {
-        return static_get_named(vm, "net/minecraft/world/phys/shapes/IndirectMerger", "EMPTY", "Lit/unimi/dsi/fastutil/doubles/DoubleList;");
+        return static_get_named_st(vm, "net/minecraft/world/phys/shapes/IndirectMerger", "EMPTY", "Lit/unimi/dsi/fastutil/doubles/DoubleList;");
     }
-    let res = get_field_value_local(vm, this, "result", "[D");
+    let res = get_field_value_local_st(vm, this, "result", "[D");
     dal_wrap2(vm, &[Value::null(), res, Value::Int(rl)])
 }
 
@@ -4578,7 +4611,7 @@ pub(crate) fn im_get_list(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
 pub(crate) fn rim_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
     let key = args[1].as_ref();
-    let table = get_field_value_local(vm, recv, "table", "[Lcom/google/common/collect/ImmutableMapEntry;");
+    let table = get_field_value_local_st(vm, recv, "table", "[Lcom/google/common/collect/ImmutableMapEntry;");
     let mask = fvi_i(vm, recv, "mask");
     if key == ggava_runtime::NULL {
         return Ok(Value::null());
@@ -4586,7 +4619,7 @@ pub(crate) fn rim_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     if table.as_ref() == ggava_runtime::NULL {
         return Ok(Value::null());
     }
-    let h = interp::call_virtual_general(vm, key, "hashCode", "()I", &[Value::Ref(key)])?.as_int();
+    let h = interp::call_virtual_general_st(vm, key, "hashCode", "()I", &[Value::Ref(key)])?.as_int();
     let idx = hashing_smear(vm, &[Value::null(), Value::Int(h)])?.as_int() & mask;
     let mut e: Value = match vm.heap.get(table.as_ref()) {
         Some(Obj::RefArray { elems, .. }) if (idx as usize) < elems.len() => Value::Ref(elems[idx as usize]),
@@ -4594,7 +4627,7 @@ pub(crate) fn rim_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     };
     while e.as_ref() != ggava_runtime::NULL {
         let k = interp::call_virtual_general(vm, e.as_ref(), "getKey", "()Ljava/lang/Object;", &[Value::Ref(e.as_ref())])?;
-        let eq = interp::call_virtual_general(vm, key, "equals", "(Ljava/lang/Object;)Z", &[Value::Ref(key), k])?.as_int();
+        let eq = interp::call_virtual_general_st(vm, key, "equals", "(Ljava/lang/Object;)Z", &[Value::Ref(key), k])?.as_int();
         if eq != 0 {
             return interp::call_virtual_general(vm, e.as_ref(), "getValue", "()Ljava/lang/Object;", &[Value::Ref(e.as_ref())]);
         }
@@ -4609,10 +4642,10 @@ pub(crate) fn r2i_find(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let k = args[1].as_ref();
     let n = fvi_i(vm, this, "n");
     if k == ggava_runtime::NULL {
-        let cnk = get_field_value_local(vm, this, "containsNullKey", "Z").as_int();
+        let cnk = get_field_value_local_st(vm, this, "containsNullKey", "Z").as_int();
         return Ok(Value::Int(if cnk != 0 { n } else { -(n + 1) }));
     }
-    let key_arr = get_field_value_local(vm, this, "key", "[Ljava/lang/Object;");
+    let key_arr = get_field_value_local_st(vm, this, "key", "[Ljava/lang/Object;");
     let mask = fvi_i(vm, this, "mask");
     let idh = vm.identity_hash(k);
     let mixed = hc_mix(vm, &[Value::null(), Value::Int(idh)])?.as_int();
@@ -4649,7 +4682,7 @@ pub(crate) fn r2i_get_int(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     if i < 0 {
         return Ok(Value::Int(fvi_i(vm, this, "defRetValue")));
     }
-    let vals = get_field_value_local(vm, this, "value", "[I");
+    let vals = get_field_value_local_st(vm, this, "value", "[I");
     match vm.heap.get(vals.as_ref()) {
         Some(Obj::IntArray(v)) if (i as usize) < v.len() => Ok(Value::Int(v[i as usize])),
         _ => Err(throw_new(vm, "java/lang/ArrayIndexOutOfBoundsException", Some("value[i]"))),
@@ -4661,9 +4694,9 @@ pub(crate) fn idm_add_mapping(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
     let this = args[0].as_ref();
     let t = args[1].as_ref();
     let id = args[2].as_int();
-    let t2i = get_field_value_local(vm, this, "tToId", "Lit/unimi/dsi/fastutil/objects/Reference2IntMap;");
+    let t2i = get_field_value_local_st(vm, this, "tToId", "Lit/unimi/dsi/fastutil/objects/Reference2IntMap;");
     interp::call_virtual_general(vm, t2i.as_ref(), "put", "(Ljava/lang/Object;I)I", &[Value::Ref(t2i.as_ref()), Value::Ref(t), Value::Int(id)])?;
-    let i2t = get_field_value_local(vm, this, "idToT", "Ljava/util/List;");
+    let i2t = get_field_value_local_st(vm, this, "idToT", "Ljava/util/List;");
     loop {
         let sz = interp::call_virtual_general(vm, i2t.as_ref(), "size", "()I", &[Value::Ref(i2t.as_ref())])?.as_int();
         if sz > id { break; }
@@ -4672,7 +4705,7 @@ pub(crate) fn idm_add_mapping(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
     interp::call_virtual_general(vm, i2t.as_ref(), "set", "(ILjava/lang/Object;)Ljava/lang/Object;", &[Value::Ref(i2t.as_ref()), Value::Int(id), Value::Ref(t)])?;
     let next = fvi_i(vm, this, "nextId");
     if next <= id {
-        sh_set_field(vm, this, "nextId", "I", Value::Int(id + 1))?;
+        sh_set_field_st(vm, this, "nextId", "I", Value::Int(id + 1))?;
     }
     Ok(Value::null())
 }
@@ -4697,7 +4730,7 @@ pub(crate) fn bb_get_shape_default(vm: &mut Vm, _args: &[Value]) -> Result<Value
 pub(crate) fn bb_get_collision_shape(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
     let state = args[1].as_ref();
-    let hc = get_field_value_local(vm, this, "hasCollision", "Z").as_int();
+    let hc = get_field_value_local_st(vm, this, "hasCollision", "Z").as_int();
     if hc == 0 {
         let shapes_ci = vm.resolve_class("net/minecraft/world/phys/shapes/Shapes")
             .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Shapes")))?;
@@ -4706,26 +4739,26 @@ pub(crate) fn bb_get_collision_shape(vm: &mut Vm, args: &[Value]) -> Result<Valu
             .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("empty")))?;
         return interp::call_slot(vm, slot, &[]);
     }
-    interp::call_virtual_general(vm, state, "getShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(state), args[2], args[3]])
+    interp::call_virtual_general_st(vm, state, "getShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(state), args[2], args[3]])
 }
 
 /// BlockStateBase.getShape(world, pos, ctx): block.getShape(asState, world, pos, ctx).
 pub(crate) fn bbsb_get_shape3(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
     let block = bbsb_get_block(vm, &[Value::Ref(this)])?;
-    let st = interp::call_virtual_general(vm, this, "asState", "()Lnet/minecraft/world/level/block/state/BlockState;", &[Value::Ref(this)])?;
+    let st = interp::call_virtual_general_st(vm, this, "asState", "()Lnet/minecraft/world/level/block/state/BlockState;", &[Value::Ref(this)])?;
     interp::call_virtual_general(vm, block.as_ref(), "getShape", "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(block.as_ref()), st, args[1], args[2], args[3]])
 }
 
 /// BlockStateBase.getCollisionShape(world, pos): cache?.collisionShape ?? 3-arg path.
 pub(crate) fn bbsb_get_collision_shape2(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
-    let cache = get_field_value_local(vm, this, "cache", "Lnet/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase$Cache;");
+    let cache = get_field_value_local_st(vm, this, "cache", "Lnet/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase$Cache;");
     if cache.as_ref() != ggava_runtime::NULL {
         return Ok(get_field_value_local(vm, cache.as_ref(), "collisionShape", "Lnet/minecraft/world/phys/shapes/VoxelShape;"));
     }
     let cc = cc_empty(vm, &[])?;
-    interp::call_virtual_general(vm, this, "getCollisionShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(this), args[1], args[2], cc])
+    interp::call_virtual_general_st(vm, this, "getCollisionShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(this), args[1], args[2], cc])
 }
 
 /// BlockStateBase.calculateSolid(): the SolidDebugger-instrumented solid rule.
@@ -4733,14 +4766,14 @@ pub(crate) fn bbsb_calculate_solid(vm: &mut Vm, args: &[Value]) -> Result<Value,
     let this = args[0].as_ref();
     let block = bbsb_get_block(vm, &[Value::Ref(this)])?;
     let props = get_field_value_local(vm, block.as_ref(), "properties", "Lnet/minecraft/world/level/block/state/BlockBehaviour$Properties;");
-    let holder = interp::call_virtual_general(vm, this, "typeHolder", "()Lnet/minecraft/core/Holder;", &[Value::Ref(this)])?;
+    let holder = interp::call_virtual_general_st(vm, this, "typeHolder", "()Lnet/minecraft/core/Holder;", &[Value::Ref(this)])?;
     if get_field_value_local(vm, props.as_ref(), "forceSolidOn", "Z").as_int() != 0 {
         return solid_log_get(vm, holder, "FORCE_SOLID_ON");
     }
     if get_field_value_local(vm, props.as_ref(), "forceSolidOff", "Z").as_int() != 0 {
         return solid_log_get(vm, holder, "FORCE_SOLID_OFF");
     }
-    let cache = get_field_value_local(vm, this, "cache", "Lnet/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase$Cache;");
+    let cache = get_field_value_local_st(vm, this, "cache", "Lnet/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase$Cache;");
     if cache.as_ref() == ggava_runtime::NULL {
         return solid_log_get(vm, holder, "NULL_CACHE");
     }
@@ -4794,20 +4827,20 @@ fn throw_match_exception(vm: &mut Vm) -> Throw {
 pub(crate) fn bbsb_init_cache(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
     let block = bbsb_get_block(vm, &[Value::Ref(this)])?;
-    let st = interp::call_virtual_general(vm, this, "asState", "()Lnet/minecraft/world/level/block/state/BlockState;", &[Value::Ref(this)])?;
+    let st = interp::call_virtual_general_st(vm, this, "asState", "()Lnet/minecraft/world/level/block/state/BlockState;", &[Value::Ref(this)])?;
     let fs = interp::call_virtual_general(vm, block.as_ref(), "getFluidState", "(Lnet/minecraft/world/level/block/state/BlockState;)Lnet/minecraft/world/level/material/FluidState;", &[Value::Ref(block.as_ref()), st])?;
-    sh_set_field(vm, this, "fluidState", "Lnet/minecraft/world/level/material/FluidState;", fs)?;
+    sh_set_field_st(vm, this, "fluidState", "Lnet/minecraft/world/level/material/FluidState;", fs)?;
     let rt = interp::call_virtual_general(vm, block.as_ref(), "isRandomlyTicking", "(Lnet/minecraft/world/level/block/state/BlockState;)Z", &[Value::Ref(block.as_ref()), st])?;
-    sh_set_field(vm, this, "isRandomlyTicking", "Z", rt)?;
+    sh_set_field_st(vm, this, "isRandomlyTicking", "Z", rt)?;
     let dyn_shape = interp::call_virtual_general(vm, block.as_ref(), "hasDynamicShape", "()Z", &[Value::Ref(block.as_ref())])?.as_int();
     if dyn_shape == 0 {
         let inst = sh_alloc(vm, "net/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase$Cache")?;
         cache_init(vm, &[Value::Ref(inst), st])?;
-        sh_set_field(vm, this, "cache", "Lnet/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase$Cache;", Value::Ref(inst))?;
+        sh_set_field_st(vm, this, "cache", "Lnet/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase$Cache;", Value::Ref(inst))?;
     }
     let solid = bbsb_calculate_solid(vm, &[Value::Ref(this)])?;
-    sh_set_field(vm, this, "legacySolid", "Z", solid)?;
-    let can_occ = get_field_value_local(vm, this, "canOcclude", "Z").as_int();
+    sh_set_field_st(vm, this, "legacySolid", "Z", solid)?;
+    let can_occ = get_field_value_local_st(vm, this, "canOcclude", "Z").as_int();
     let occ = if can_occ != 0 {
         interp::call_virtual_general(vm, block.as_ref(), "getOcclusionShape", "(Lnet/minecraft/world/level/block/state/BlockState;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(block.as_ref()), st])?
     } else {
@@ -4818,17 +4851,17 @@ pub(crate) fn bbsb_init_cache(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
             .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("empty")))?;
         interp::call_slot(vm, slot, &[])?
     };
-    sh_set_field(vm, this, "occlusionShape", "Lnet/minecraft/world/phys/shapes/VoxelShape;", occ)?;
+    sh_set_field_st(vm, this, "occlusionShape", "Lnet/minecraft/world/phys/shapes/VoxelShape;", occ)?;
     // isShapeFullBlock is a static native: call directly (vtable has no statics).
     let solid_render = block_is_shape_full_block(vm, &[Value::null(), occ])?;
-    sh_set_field(vm, this, "solidRender", "Z", solid_render)?;
+    sh_set_field_st(vm, this, "solidRender", "Z", solid_render)?;
     let vs_is_empty_now = vs_is_empty(vm, &[occ])?.as_int() != 0;
     let faces: Value = if vs_is_empty_now {
-        static_get_named(vm, "net/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase", "EMPTY_OCCLUSION_SHAPES", "[Lnet/minecraft/world/phys/shapes/VoxelShape;")?
+        static_get_named_st(vm, "net/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase", "EMPTY_OCCLUSION_SHAPES", "[Lnet/minecraft/world/phys/shapes/VoxelShape;")?
     } else if solid_render.as_int() != 0 {
-        static_get_named(vm, "net/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase", "FULL_BLOCK_OCCLUSION_SHAPES", "[Lnet/minecraft/world/phys/shapes/VoxelShape;")?
+        static_get_named_st(vm, "net/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase", "FULL_BLOCK_OCCLUSION_SHAPES", "[Lnet/minecraft/world/phys/shapes/VoxelShape;")?
     } else {
-        let dirs = static_get_named(vm, "net/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase", "DIRECTIONS", "[Lnet/minecraft/core/Direction;")?;
+        let dirs = static_get_named_st(vm, "net/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase", "DIRECTIONS", "[Lnet/minecraft/core/Direction;")?;
         let n = match vm.heap.get(dirs.as_ref()) {
             Some(Obj::RefArray { elems, .. }) => elems.len(),
             _ => 0,
@@ -4846,11 +4879,11 @@ pub(crate) fn bbsb_init_cache(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
         }
         Value::Ref(arr)
     };
-    sh_set_field(vm, this, "occlusionShapesByFace", "[Lnet/minecraft/world/phys/shapes/VoxelShape;", faces)?;
+    sh_set_field_st(vm, this, "occlusionShapesByFace", "[Lnet/minecraft/world/phys/shapes/VoxelShape;", faces)?;
     let psd = interp::call_virtual_general(vm, block.as_ref(), "propagatesSkylightDown", "(Lnet/minecraft/world/level/block/state/BlockState;)Z", &[Value::Ref(block.as_ref()), st])?;
-    sh_set_field(vm, this, "propagatesSkylightDown", "Z", psd)?;
+    sh_set_field_st(vm, this, "propagatesSkylightDown", "Z", psd)?;
     let ld = interp::call_virtual_general(vm, block.as_ref(), "getLightDampening", "(Lnet/minecraft/world/level/block/state/BlockState;)I", &[Value::Ref(block.as_ref()), st])?;
-    sh_set_field(vm, this, "lightDampening", "I", ld)?;
+    sh_set_field_st(vm, this, "lightDampening", "I", ld)?;
     Ok(Value::null())
 }
 
@@ -4866,14 +4899,14 @@ pub(crate) fn stair_get_shape(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
     let state = args[1].as_ref();
     let gh = |vm: &mut Vm, prop: &str| -> Result<Value, Throw> {
         let prop_ref = static_get_named(vm, "net/minecraft/world/level/block/StairBlock", prop, "Lnet/minecraft/world/level/block/state/properties/EnumProperty;")?;
-        interp::call_virtual_general(vm, state, "getValue", "(Lnet/minecraft/world/level/block/state/properties/Property;)Ljava/lang/Comparable;", &[Value::Ref(state), prop_ref])
+        interp::call_virtual_general_st(vm, state, "getValue", "(Lnet/minecraft/world/level/block/state/properties/Property;)Ljava/lang/Comparable;", &[Value::Ref(state), prop_ref])
     };
-    let bottom_half = static_get_named(vm, "net/minecraft/world/level/block/state/properties/Half", "BOTTOM", "Lnet/minecraft/world/level/block/state/properties/Half;")?;
+    let bottom_half = static_get_named_st(vm, "net/minecraft/world/level/block/state/properties/Half", "BOTTOM", "Lnet/minecraft/world/level/block/state/properties/Half;")?;
     let bottom = gh(vm, "HALF")?.as_ref() == bottom_half.as_ref();
     let _facing = gh(vm, "FACING")?;
     let shape_v = gh(vm, "SHAPE")?;
     let ord = interp::call_virtual_general(vm, shape_v.as_ref(), "ordinal", "()I", &[Value::Ref(shape_v.as_ref())])?.as_int();
-    let sw = static_get_named(vm, "net/minecraft/world/level/block/StairBlock$1", "$SwitchMap$net$minecraft$world$level$block$state$properties$StairsShape", "[I")?;
+    let sw = static_get_named_st(vm, "net/minecraft/world/level/block/StairBlock$1", "$SwitchMap$net$minecraft$world$level$block$state$properties$StairsShape", "[I")?;
     let case_n: i32 = match vm.heap.get(sw.as_ref()) {
         Some(Obj::IntArray(v)) if (ord as usize) < v.len() => v[ord as usize],
         _ => return Err(throw_new(vm, "java/lang/ArrayIndexOutOfBoundsException", Some("switchmap"))),
@@ -4884,7 +4917,7 @@ pub(crate) fn stair_get_shape(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
         2 | 5 => if bottom { "SHAPE_BOTTOM_OUTER" } else { "SHAPE_TOP_OUTER" },
         _ => return Err(throw_match_exception(vm)),
     };
-    let map = static_get_named(vm, "net/minecraft/world/level/block/StairBlock", map_name, "Ljava/util/Map;")?;
+    let map = static_get_named_st(vm, "net/minecraft/world/level/block/StairBlock", map_name, "Ljava/util/Map;")?;
     // Direction switch: 4 -> counterClockWise, 5 -> clockWise, else facing.
     let dir: Value = match case_n {
         4 => {
@@ -4923,17 +4956,17 @@ pub(crate) fn enum_hashcode(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
         return Ok(Value::Int(h));
     }
     let idh = vm.identity_hash(recv);
-    sh_set_field(vm, recv, "hash", "I", Value::Int(idh))?;
+    sh_set_field_st(vm, recv, "hash", "I", Value::Int(idh))?;
     Ok(Value::Int(idh))
 }
 
 /// SupportType$3.isSupporting (RIGID): !joinIsNotEmpty(face, RIGID_SUPPORT_SHAPE, ONLY_SECOND).
 pub(crate) fn st3_is_supporting(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let state = args[1].as_ref();
-    let support = interp::call_virtual_general(vm, state, "getBlockSupportShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(state), args[2], args[3]])?;
+    let support = interp::call_virtual_general_st(vm, state, "getBlockSupportShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(state), args[2], args[3]])?;
     let face = interp::call_virtual_general(vm, support.as_ref(), "getFaceShape", "(Lnet/minecraft/core/Direction;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(support.as_ref()), args[4]])?;
     let rigid = get_field_value_local(vm, args[0].as_ref(), "RIGID_SUPPORT_SHAPE", "Lnet/minecraft/world/phys/shapes/VoxelShape;");
-    let only_second = static_get_named(vm, "net/minecraft/world/phys/shapes/BooleanOp", "ONLY_SECOND", "Lnet/minecraft/world/phys/shapes/BooleanOp;")?;
+    let only_second = static_get_named_st(vm, "net/minecraft/world/phys/shapes/BooleanOp", "ONLY_SECOND", "Lnet/minecraft/world/phys/shapes/BooleanOp;")?;
     let r = sh_join_s(vm, &[Value::null(), face, rigid, only_second])?.as_int();
     Ok(Value::Int((r == 0) as i32))
 }
@@ -4941,7 +4974,7 @@ pub(crate) fn st3_is_supporting(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
 /// SupportType$1.isSupporting (FULL): Block.isFaceFull(getBlockSupportShape, dir).
 pub(crate) fn st1_is_supporting(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let state = args[1].as_ref();
-    let support = interp::call_virtual_general(vm, state, "getBlockSupportShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(state), args[2], args[3]])?;
+    let support = interp::call_virtual_general_st(vm, state, "getBlockSupportShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(state), args[2], args[3]])?;
     let bci = vm.resolve_class("net/minecraft/world/level/block/Block")
         .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Block")))?;
     let slot = lookup_special(vm, bci, "isFaceFull", "(Lnet/minecraft/world/phys/shapes/VoxelShape;Lnet/minecraft/core/Direction;)Z")
@@ -4959,8 +4992,8 @@ pub(crate) fn sh_get_nullable_value(vm: &mut Vm, args: &[Value]) -> Result<Value
     if idx == -1 {
         return Ok(Value::null());
     }
-    let vclass = interp::call_virtual_general(vm, prop, "getValueClass", "()Ljava/lang/Class;", &[Value::Ref(prop)])?;
-    let vals = get_field_value_local(vm, recv, "propertyValues", "[Ljava/lang/Comparable;");
+    let vclass = interp::call_virtual_general_st(vm, prop, "getValueClass", "()Ljava/lang/Class;", &[Value::Ref(prop)])?;
+    let vals = get_field_value_local_st(vm, recv, "propertyValues", "[Ljava/lang/Comparable;");
     let v: Value = match vm.heap.get(vals.as_ref()) {
         Some(Obj::RefArray { elems, .. }) if (idx as usize) < elems.len() => Value::Ref(elems[idx as usize]),
         _ => return Err(throw_new(vm, "java/lang/ArrayIndexOutOfBoundsException", Some("propertyValues"))),
@@ -4972,15 +5005,15 @@ pub(crate) fn sh_get_nullable_value(vm: &mut Vm, args: &[Value]) -> Result<Value
 pub(crate) fn cl1_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
     let i = args[1].as_int();
-    let size = interp::call_virtual_general(vm, recv, "size", "()I", &[Value::Ref(recv)])?.as_int();
+    let size = interp::call_virtual_general_st(vm, recv, "size", "()I", &[Value::Ref(recv)])?.as_int();
     let pre_ci = vm.resolve_class("com/google/common/base/Preconditions")
         .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Preconditions")))?;
     let ce_slot = lookup_special(vm, pre_ci, "checkElementIndex", "(II)I")
         .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("checkElementIndex")))?;
     // checkElementIndex(II) is now a native static slot: [null, i, size].
     interp::call_slot(vm, ce_slot, &[Value::null(), Value::Int(i), Value::Int(size)])?;
-    let this0 = get_field_value_local(vm, recv, "this$0", "Lcom/google/common/collect/CartesianList;");
-    let index = get_field_value_local(vm, recv, "val$index", "I").as_int();
+    let this0 = get_field_value_local_st(vm, recv, "this$0", "Lcom/google/common/collect/CartesianList;");
+    let index = get_field_value_local_st(vm, recv, "val$index", "I").as_int();
     let cl_ci = vm.resolve_class("com/google/common/collect/CartesianList")
         .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("CartesianList")))?;
     let a100 = lookup_special(vm, cl_ci, "access$100", "(Lcom/google/common/collect/CartesianList;II)I")
@@ -5013,7 +5046,7 @@ pub(crate) fn boolean_equals(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
         return Ok(Value::Int(0));
     }
     let a = get_field_value_local(vm, args[0].as_ref(), "value", "Z").as_int();
-    let b = get_field_value_local(vm, other, "value", "Z").as_int();
+    let b = get_field_value_local_st(vm, other, "value", "Z").as_int();
     Ok(Value::Int((a == b) as i32))
 }
 
@@ -5026,7 +5059,7 @@ pub(crate) fn bbsb_get_block(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
 pub(crate) fn bbsb_get_block_support_shape(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
     let block = bbsb_get_block(vm, &[Value::Ref(recv)])?;
-    let state = interp::call_virtual_general(vm, recv, "asState", "()Lnet/minecraft/world/level/block/state/BlockState;", &[Value::Ref(recv)])?;
+    let state = interp::call_virtual_general_st(vm, recv, "asState", "()Lnet/minecraft/world/level/block/state/BlockState;", &[Value::Ref(recv)])?;
     interp::call_virtual_general(vm, block.as_ref(), "getBlockSupportShape", "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[block, state, args[1], args[2]])
 }
 
@@ -5038,7 +5071,7 @@ pub(crate) fn bbsb_get_shape2(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
     let slot = lookup_special(vm, ctx_ci, "empty", "()Lnet/minecraft/world/phys/shapes/CollisionContext;")
         .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("empty")))?;
     let ctx = interp::call_slot(vm, slot, &[])?;
-    interp::call_virtual_general(vm, recv, "getShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(recv), args[1], args[2], ctx])
+    interp::call_virtual_general_st(vm, recv, "getShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(recv), args[1], args[2], ctx])
 }
 
 /// StateHolder.getValue(Property): getNullableValue + the exact IAE recipe
@@ -5050,7 +5083,7 @@ pub(crate) fn sh_get_value(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
         return Ok(v);
     }
     let ps = interp::call_virtual_general(vm, args[1].as_ref(), "toString", "()Ljava/lang/String;", &[args[1]])?;
-    let owner = get_field_value_local(vm, recv, "owner", "Ljava/lang/Object;");
+    let owner = get_field_value_local_st(vm, recv, "owner", "Ljava/lang/Object;");
     let os = interp::call_virtual_general(vm, owner.as_ref(), "toString", "()Ljava/lang/String;", &[owner])?;
     Err(throw_new(vm, "java/lang/IllegalArgumentException",
         Some(&format!("Cannot get property {} as it does not exist in {}", vm.str_to_string(ps.as_ref()), vm.str_to_string(os.as_ref())))))
@@ -5061,7 +5094,7 @@ pub(crate) fn sh_get_value(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
 /// vals.length. The index field is mutated exactly as the bytecode does.
 pub(crate) fn emi_has_next(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
-    let em = get_field_value_local(vm, recv, "this$0", "Ljava/util/EnumMap;");
+    let em = get_field_value_local_st(vm, recv, "this$0", "Ljava/util/EnumMap;");
     let vals = get_field_value_local(vm, em.as_ref(), "vals", "[Ljava/lang/Object;");
     let elems_len: i32 = match vm.heap.get(vals.as_ref()) {
         Some(Obj::RefArray { elems, .. }) => elems.len() as i32,
@@ -5079,7 +5112,7 @@ pub(crate) fn emi_has_next(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
         if v.as_ref() != ggava_runtime::NULL {
             return Ok(Value::Int(1));
         }
-        sh_set_field(vm, recv, "index", "I", Value::Int(index + 1))?;
+        sh_set_field_st(vm, recv, "index", "I", Value::Int(index + 1))?;
     }
 }
 
@@ -5092,7 +5125,7 @@ pub(crate) fn vs_is_empty(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
 /// VoxelShape.getFaceShape(Direction): the memoized face-orchestration.
 pub(crate) fn vs_get_face_shape(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
-    let shape = get_field_value_local(vm, recv, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;");
+    let shape = get_field_value_local_st(vm, recv, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;");
     let empty_now = interp::call_virtual_general(vm, shape.as_ref(), "isEmpty", "()Z", &[Value::Ref(shape.as_ref())])?.as_int() != 0;
     if empty_now {
         return Ok(Value::Ref(recv));
@@ -5107,13 +5140,13 @@ pub(crate) fn vs_get_face_shape(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
         return Ok(Value::Ref(recv));
     }
     let dir = args[1].as_ref();
-    let ord = interp::call_virtual_general(vm, dir, "ordinal", "()I", &[Value::Ref(dir)])?.as_int();
+    let ord = interp::call_virtual_general_st(vm, dir, "ordinal", "()I", &[Value::Ref(dir)])?.as_int();
     let faces_desc = "[Lnet/minecraft/world/phys/shapes/VoxelShape;";
-    let mut faces = get_field_value_local(vm, recv, "faces", faces_desc);
+    let mut faces = get_field_value_local_st(vm, recv, "faces", faces_desc);
     if faces.as_ref() == ggava_runtime::NULL {
         let nf = ggava_runtime::Obj::RefArray { elems: vec![ggava_runtime::NULL; 6], comp: faces_desc.to_string() };
         let r = vm.alloc(nf);
-        sh_set_field(vm, recv, "faces", faces_desc, Value::Ref(r))?;
+        sh_set_field_st(vm, recv, "faces", faces_desc, Value::Ref(r))?;
         faces = Value::Ref(r);
     }
     let cached: Value = match vm.heap.get(faces.as_ref()) {
@@ -5123,7 +5156,7 @@ pub(crate) fn vs_get_face_shape(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
     if cached.as_ref() != ggava_runtime::NULL {
         return Ok(cached);
     }
-    let f = interp::call_virtual_general(vm, recv, "calculateFace", "(Lnet/minecraft/core/Direction;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(recv), Value::Ref(dir)])?;
+    let f = interp::call_virtual_general_st(vm, recv, "calculateFace", "(Lnet/minecraft/core/Direction;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[Value::Ref(recv), Value::Ref(dir)])?;
     if let Some(ggava_runtime::Obj::RefArray { elems, .. }) = vm.heap.get_mut(faces.as_ref()) {
         if (ord as usize) < elems.len() { elems[ord as usize] = f.as_ref(); }
     }
@@ -5229,12 +5262,12 @@ pub(crate) fn avs_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     voxelshape_init(vm, &[Value::Ref(this), args[1]])?;
     let (xs, ys, zs) = (args[2].as_ref(), args[3].as_ref(), args[4].as_ref());
     let ds = args[1].as_ref();
-    let xs_ok = interp::call_virtual_general(vm, ds, "getXSize", "()I", &[Value::Ref(ds)])?.as_int() + 1
-        == interp::call_virtual_general(vm, xs, "size", "()I", &[Value::Ref(xs)])?.as_int();
-    let ys_ok = interp::call_virtual_general(vm, ds, "getYSize", "()I", &[Value::Ref(ds)])?.as_int() + 1
-        == interp::call_virtual_general(vm, ys, "size", "()I", &[Value::Ref(ys)])?.as_int();
-    let zs_ok = interp::call_virtual_general(vm, ds, "getZSize", "()I", &[Value::Ref(ds)])?.as_int() + 1
-        == interp::call_virtual_general(vm, zs, "size", "()I", &[Value::Ref(zs)])?.as_int();
+    let xs_ok = interp::call_virtual_general_st(vm, ds, "getXSize", "()I", &[Value::Ref(ds)])?.as_int() + 1
+        == interp::call_virtual_general_st(vm, xs, "size", "()I", &[Value::Ref(xs)])?.as_int();
+    let ys_ok = interp::call_virtual_general_st(vm, ds, "getYSize", "()I", &[Value::Ref(ds)])?.as_int() + 1
+        == interp::call_virtual_general_st(vm, ys, "size", "()I", &[Value::Ref(ys)])?.as_int();
+    let zs_ok = interp::call_virtual_general_st(vm, ds, "getZSize", "()I", &[Value::Ref(ds)])?.as_int() + 1
+        == interp::call_virtual_general_st(vm, zs, "size", "()I", &[Value::Ref(zs)])?.as_int();
     if !(xs_ok && ys_ok && zs_ok) {
         let iae = throw_new_ok(vm, "java/lang/IllegalArgumentException", Some("Lengths of point arrays must be consistent with the size of the VoxelShape."))?;
         let util_ci = vm.resolve_class("net/minecraft/util/Util")
@@ -5245,9 +5278,9 @@ pub(crate) fn avs_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
         return Err(ggava_runtime::Throw::new(iae));
     }
     let dl = "Lit/unimi/dsi/fastutil/doubles/DoubleList;";
-    sh_set_field(vm, this, "xs", dl, args[2])?;
-    sh_set_field(vm, this, "ys", dl, args[3])?;
-    sh_set_field(vm, this, "zs", dl, args[4])?;
+    sh_set_field_st(vm, this, "xs", dl, args[2])?;
+    sh_set_field_st(vm, this, "ys", dl, args[3])?;
+    sh_set_field_st(vm, this, "zs", dl, args[4])?;
     Ok(Value::null())
 }
 
@@ -5262,7 +5295,7 @@ pub(crate) fn sh_join_unoptimized(vm: &mut Vm, args: &[Value]) -> Result<Value, 
     let e_slot = lookup_special(vm, shapes_ci, "empty", "()Lnet/minecraft/world/phys/shapes/VoxelShape;")
         .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("empty")))?;
     let coords = |vm: &mut Vm, s: Ref, axis: Value| -> Result<Value, Throw> {
-        interp::call_virtual_general(vm, s, "getCoords", "(Lnet/minecraft/core/Direction$Axis;)Lit/unimi/dsi/fastutil/doubles/DoubleList;", &[Value::Ref(s), axis])
+        interp::call_virtual_general_st(vm, s, "getCoords", "(Lnet/minecraft/core/Direction$Axis;)Lit/unimi/dsi/fastutil/doubles/DoubleList;", &[Value::Ref(s), axis])
     };
     let axis_v = |vm: &mut Vm, name: &str| -> Result<Value, Throw> {
         static_get_named(vm, "net/minecraft/core/Direction$Axis", name, "Lnet/minecraft/core/Direction$Axis;")
@@ -5304,8 +5337,8 @@ pub(crate) fn sh_join_unoptimized(vm: &mut Vm, args: &[Value]) -> Result<Value, 
     let z1 = coords(vm, s1, az.clone())?;
     let z2 = coords(vm, s2, az.clone())?;
     let m3 = interp::call_slot(vm, cim_slot, &[Value::null(), Value::Int(n1 * n2), z1, z2, Value::Int(tf as i32), Value::Int(ft as i32)])?;
-    let ds1 = get_field_value_local(vm, s1, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;");
-    let ds2 = get_field_value_local(vm, s2, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;");
+    let ds1 = get_field_value_local_st(vm, s1, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;");
+    let ds2 = get_field_value_local_st(vm, s2, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;");
     let ds = bsdv_join(vm, &[Value::null(), ds1, ds2, Value::Ref(m1.as_ref()), Value::Ref(m2.as_ref()), Value::Ref(m3.as_ref()), Value::Ref(op)])?;
     let is_cube = |vm: &Vm, m: Ref| -> bool {
         match vm.heap.get(m) {
@@ -5323,7 +5356,7 @@ pub(crate) fn sh_join_unoptimized(vm: &mut Vm, args: &[Value]) -> Result<Value, 
         return Ok(Value::Ref(inst));
     }
     let gl = |vm: &mut Vm, m: Ref| -> Result<Value, Throw> {
-        interp::call_virtual_general(vm, m, "getList", "()Lit/unimi/dsi/fastutil/doubles/DoubleList;", &[Value::Ref(m)])
+        interp::call_virtual_general_st(vm, m, "getList", "()Lit/unimi/dsi/fastutil/doubles/DoubleList;", &[Value::Ref(m)])
     };
     let l1 = gl(vm, m1.as_ref())?;
     let l2 = gl(vm, m2.as_ref())?;
@@ -5336,7 +5369,7 @@ pub(crate) fn sh_join_unoptimized(vm: &mut Vm, args: &[Value]) -> Result<Value, 
 /// CartesianList$1.size(): axes.size().
 pub(crate) fn cl1_size(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
-    let this0 = get_field_value_local(vm, recv, "this$0", "Lcom/google/common/collect/CartesianList;");
+    let this0 = get_field_value_local_st(vm, recv, "this$0", "Lcom/google/common/collect/CartesianList;");
     let cl_ci = vm.resolve_class("com/google/common/collect/CartesianList")
         .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("CartesianList")))?;
     let a000 = lookup_special(vm, cl_ci, "access$000", "(Lcom/google/common/collect/CartesianList;)Lcom/google/common/collect/ImmutableList;")
@@ -5352,17 +5385,17 @@ pub(crate) fn shh_set_value_internal(vm: &mut Vm, args: &[Value]) -> Result<Valu
     let prop = args[1].as_ref();
     let idx = args[2].as_int();
     let value = args[3].as_ref();
-    let i = interp::call_virtual_general(vm, prop, "getInternalIndex", "(Ljava/lang/Comparable;)I", &[Value::Ref(prop), Value::Ref(value)])?.as_int();
+    let i = interp::call_virtual_general_st(vm, prop, "getInternalIndex", "(Ljava/lang/Comparable;)I", &[Value::Ref(prop), Value::Ref(value)])?.as_int();
     if i < 0 {
-        let ps = interp::call_virtual_general(vm, prop, "toString", "()Ljava/lang/String;", &[Value::Ref(prop)])?;
-        let vs = interp::call_virtual_general(vm, value, "toString", "()Ljava/lang/String;", &[Value::Ref(value)])?;
-        let owner = get_field_value_local(vm, recv, "owner", "Ljava/lang/Object;");
+        let ps = interp::call_virtual_general_st(vm, prop, "toString", "()Ljava/lang/String;", &[Value::Ref(prop)])?;
+        let vs = interp::call_virtual_general_st(vm, value, "toString", "()Ljava/lang/String;", &[Value::Ref(value)])?;
+        let owner = get_field_value_local_st(vm, recv, "owner", "Ljava/lang/Object;");
         let os = interp::call_virtual_general(vm, owner.as_ref(), "toString", "()Ljava/lang/String;", &[owner])?;
         return Err(throw_new(vm, "java/lang/IllegalArgumentException",
             Some(&format!("Cannot set property {} to {} on {}, it is not an allowed value",
                 vm.str_to_string(ps.as_ref()), vm.str_to_string(vs.as_ref()), vm.str_to_string(os.as_ref())))));
     }
-    let neighbors = get_field_value_local(vm, recv, "neighbors", "[[Ljava/lang/Object;");
+    let neighbors = get_field_value_local_st(vm, recv, "neighbors", "[[Ljava/lang/Object;");
     let row: Value = match vm.heap.get(neighbors.as_ref()) {
         Some(ggava_runtime::Obj::RefArray { elems, .. }) if (idx as usize) < elems.len() => Value::Ref(elems[idx as usize]),
         _ => return Err(throw_new(vm, "java/lang/ArrayIndexOutOfBoundsException", Some("neighbors"))),
@@ -5378,7 +5411,7 @@ pub(crate) fn vsl_for_all_boxes_0(vm: &mut Vm, args: &[Value]) -> Result<Value, 
     // static lambda dispatch: [null, consumer, l1, l2, l3, i1..i6]
     let (l1, l2, l3) = (args[2].as_ref(), args[3].as_ref(), args[4].as_ref());
     let gd = |vm: &mut Vm, l: Ref, i: Value| -> Result<f64, Throw> {
-        Ok(interp::call_virtual_general(vm, l, "getDouble", "(I)D", &[Value::Ref(l), i])?.as_double())
+        Ok(interp::call_virtual_general_st(vm, l, "getDouble", "(I)D", &[Value::Ref(l), i])?.as_double())
     };
     let (d1, d2, d3) = (gd(vm, l1, args[5])?, gd(vm, l2, args[6])?, gd(vm, l3, args[7])?);
     let (d4, d5, d6) = (gd(vm, l1, args[8])?, gd(vm, l2, args[9])?, gd(vm, l3, args[10])?);
@@ -5389,9 +5422,9 @@ pub(crate) fn vsl_for_all_boxes_0(vm: &mut Vm, args: &[Value]) -> Result<Value, 
     let box_slot = lookup_special(vm, shapes_ci, "box", "(DDDDDD)Lnet/minecraft/world/phys/shapes/VoxelShape;")
         .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("box")))?;
     let bx = interp::call_slot(vm, box_slot, &[Value::null(), Value::Double(d1), Value::Double(d2), Value::Double(d3), Value::Double(d4), Value::Double(d5), Value::Double(d6)])?;
-    let or_op = static_get_named(vm, "net/minecraft/world/phys/shapes/BooleanOp", "OR", "Lnet/minecraft/world/phys/shapes/BooleanOp;")?;
+    let or_op = static_get_named_st(vm, "net/minecraft/world/phys/shapes/BooleanOp", "OR", "Lnet/minecraft/world/phys/shapes/BooleanOp;")?;
     // The bytecode forwards the 6 doubles to consumer.consume(d1..d6).
-    interp::call_virtual_general(vm, consumer, "consume", "(DDDDDD)V", &[Value::Ref(consumer), Value::Double(d1), Value::Double(d2), Value::Double(d3), Value::Double(d4), Value::Double(d5), Value::Double(d6)])?;
+    interp::call_virtual_general_st(vm, consumer, "consume", "(DDDDDD)V", &[Value::Ref(consumer), Value::Double(d1), Value::Double(d2), Value::Double(d3), Value::Double(d4), Value::Double(d5), Value::Double(d6)])?;
     Ok(Value::null())
 }
 
@@ -5406,7 +5439,7 @@ pub(crate) fn vsl_optimize_0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     let box_slot = lookup_special(vm, shapes_ci, "box", "(DDDDDD)Lnet/minecraft/world/phys/shapes/VoxelShape;")
         .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("box")))?;
     let bx = interp::call_slot(vm, box_slot, &[Value::null(), Value::Double(d1), Value::Double(d2), Value::Double(d3), Value::Double(d4), Value::Double(d5), Value::Double(d6)])?;
-    let or_op = static_get_named(vm, "net/minecraft/world/phys/shapes/BooleanOp", "OR", "Lnet/minecraft/world/phys/shapes/BooleanOp;")?;
+    let or_op = static_get_named_st(vm, "net/minecraft/world/phys/shapes/BooleanOp", "OR", "Lnet/minecraft/world/phys/shapes/BooleanOp;")?;
     let cur: Value = match vm.heap.get(arr) {
         Some(Obj::RefArray { elems, .. }) if !elems.is_empty() => Value::Ref(elems[0]),
         _ => Value::null(),
@@ -5430,12 +5463,12 @@ pub(crate) fn enummap_is_valid_key(vm: &mut Vm, args: &[Value]) -> Result<Value,
     if key == ggava_runtime::NULL {
         return Ok(Value::Int(0));
     }
-    let kclass = interp::call_virtual_general(vm, key, "getClass", "()Ljava/lang/Class;", &[Value::Ref(key)])?.as_ref();
+    let kclass = interp::call_virtual_general_st(vm, key, "getClass", "()Ljava/lang/Class;", &[Value::Ref(key)])?.as_ref();
     let key_type = get_field_value_local(vm, args[0].as_ref(), "keyType", "Ljava/lang/Class;");
     if kclass == key_type.as_ref() {
         return Ok(Value::Int(1));
     }
-    let sup = interp::call_virtual_general(vm, kclass, "getSuperclass", "()Ljava/lang/Class;", &[Value::Ref(kclass)])?.as_ref();
+    let sup = interp::call_virtual_general_st(vm, kclass, "getSuperclass", "()Ljava/lang/Class;", &[Value::Ref(kclass)])?.as_ref();
     Ok(Value::Int((sup == key_type.as_ref()) as i32))
 }
 
@@ -5446,8 +5479,8 @@ pub(crate) fn enummap_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     if enummap_is_valid_key(vm, &[Value::Ref(recv), Value::Ref(key)])?.as_int() == 0 {
         return Ok(Value::null());
     }
-    let ord = interp::call_virtual_general(vm, key, "ordinal", "()I", &[Value::Ref(key)])?.as_int();
-    let vals = get_field_value_local(vm, recv, "vals", "[Ljava/lang/Object;");
+    let ord = interp::call_virtual_general_st(vm, key, "ordinal", "()I", &[Value::Ref(key)])?.as_int();
+    let vals = get_field_value_local_st(vm, recv, "vals", "[Ljava/lang/Object;");
     let v: Value = match vm.heap.get(vals.as_ref()) {
         Some(Obj::RefArray { elems, .. }) if (ord as usize) < elems.len() => Value::Ref(elems[ord as usize]),
         _ => return Err(throw_new(vm, "java/lang/ArrayIndexOutOfBoundsException", Some("vals"))),
@@ -5457,7 +5490,7 @@ pub(crate) fn enummap_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
 
 /// EnumMap.unmaskNull(v): v == NULL ? null : v.
 pub(crate) fn enummap_unmask_null(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
-    let null_key = static_get_named(vm, "java/util/EnumMap", "NULL", "Ljava/lang/Object;")?;
+    let null_key = static_get_named_st(vm, "java/util/EnumMap", "NULL", "Ljava/lang/Object;")?;
     if args[1].as_ref() == null_key.as_ref() {
         return Ok(Value::null());
     }
@@ -5510,14 +5543,14 @@ pub(crate) fn shh_set_value(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
     let value = args[2].as_ref();
     let i = sh_value_index(vm, &[Value::Ref(recv), Value::Ref(prop)])?.as_int();
     if i == -1 {
-        let ps = interp::call_virtual_general(vm, prop, "toString", "()Ljava/lang/String;", &[Value::Ref(prop)])?;
-        let owner = get_field_value_local(vm, recv, "owner", "Ljava/lang/Object;");
+        let ps = interp::call_virtual_general_st(vm, prop, "toString", "()Ljava/lang/String;", &[Value::Ref(prop)])?;
+        let owner = get_field_value_local_st(vm, recv, "owner", "Ljava/lang/Object;");
         let os = interp::call_virtual_general(vm, owner.as_ref(), "toString", "()Ljava/lang/String;", &[owner])?;
         return Err(throw_new(vm, "java/lang/IllegalArgumentException",
             Some(&format!("Cannot set property {} as it does not exist in {}", vm.str_to_string(ps.as_ref()), vm.str_to_string(os.as_ref())))));
     }
-    let vi = interp::call_virtual_general(vm, value, "getInternalIndex", "(Ljava/lang/Comparable;)I", &[Value::Ref(value), Value::Ref(value)])?.as_int();
-    let neighbors = get_field_value_local(vm, recv, "neighbors", "[[Ljava/lang/Object;");
+    let vi = interp::call_virtual_general_st(vm, value, "getInternalIndex", "(Ljava/lang/Comparable;)I", &[Value::Ref(value), Value::Ref(value)])?.as_int();
+    let neighbors = get_field_value_local_st(vm, recv, "neighbors", "[[Ljava/lang/Object;");
     let row: Value = match vm.heap.get(neighbors.as_ref()) {
         Some(Obj::RefArray { elems, .. }) if (i as usize) < elems.len() => Value::Ref(elems[i as usize]),
         _ => return Err(throw_new(vm, "java/lang/ArrayIndexOutOfBoundsException", Some("neighbors"))),
@@ -5819,9 +5852,9 @@ pub(crate) fn cache_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
     let state = args[1].as_ref();
     let state_v = Value::Ref(state);
-    let block = interp::call_virtual_general(vm, state, "getBlock", "()Lnet/minecraft/world/level/block/Block;", &[Value::Ref(state)])?;
-    let instance = static_get_named(vm, "net/minecraft/world/level/EmptyBlockGetter", "INSTANCE", "Lnet/minecraft/world/level/EmptyBlockGetter;")?;
-    let zero = static_get_named(vm, "net/minecraft/core/BlockPos", "ZERO", "Lnet/minecraft/core/BlockPos;")?;
+    let block = interp::call_virtual_general_st(vm, state, "getBlock", "()Lnet/minecraft/world/level/block/Block;", &[Value::Ref(state)])?;
+    let instance = static_get_named_st(vm, "net/minecraft/world/level/EmptyBlockGetter", "INSTANCE", "Lnet/minecraft/world/level/EmptyBlockGetter;")?;
+    let zero = static_get_named_st(vm, "net/minecraft/core/BlockPos", "ZERO", "Lnet/minecraft/core/BlockPos;")?;
     let ctx_ci = vm.resolve_class("net/minecraft/world/phys/shapes/CollisionContext")
         .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("CollisionContext")))?;
     let ctx_slot = lookup_special(vm, ctx_ci, "empty", "()Lnet/minecraft/world/phys/shapes/CollisionContext;")
@@ -5829,11 +5862,11 @@ pub(crate) fn cache_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let ctx = interp::call_slot(vm, ctx_slot, &[Value::null()])?;
     let gcs_desc = "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;";
     let cs = interp::call_virtual_general(vm, block.as_ref(), "getCollisionShape", gcs_desc, &[block, state_v.clone(), instance.clone(), zero.clone(), ctx])?;
-    sh_set_field(vm, this, "collisionShape", "Lnet/minecraft/world/phys/shapes/VoxelShape;", cs.clone())?;
+    sh_set_field_st(vm, this, "collisionShape", "Lnet/minecraft/world/phys/shapes/VoxelShape;", cs.clone())?;
     let empty = interp::call_virtual_general(vm, cs.as_ref(), "isEmpty", "()Z", &[Value::Ref(cs.as_ref())])?.as_int();
-    let has_offset = interp::call_virtual_general(vm, state, "hasOffsetFunction", "()Z", &[Value::Ref(state)])?.as_int();
+    let has_offset = interp::call_virtual_general_st(vm, state, "hasOffsetFunction", "()Z", &[Value::Ref(state)])?.as_int();
     if empty == 0 && has_offset != 0 {
-        let reg = static_get_named(vm, "net/minecraft/core/registries/BuiltInRegistries", "BLOCK", "Lnet/minecraft/core/DefaultedRegistry;")?;
+        let reg = static_get_named_st(vm, "net/minecraft/core/registries/BuiltInRegistries", "BLOCK", "Lnet/minecraft/core/DefaultedRegistry;")?;
         let key = interp::call_virtual_general(vm, reg.as_ref(), "getKey", "(Ljava/lang/Object;)Lnet/minecraft/resources/Identifier;", &[reg.clone(), block.clone()])?;
         let kstr = interp::call_virtual_general(vm, key.as_ref(), "toString", "()Ljava/lang/String;", &[key.clone()])?;
         let ks = vm.str_to_string(kstr.as_ref());
@@ -5854,7 +5887,7 @@ pub(crate) fn cache_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
             break;
         }
     }
-    sh_set_field(vm, this, "largeCollisionShape", "Z", Value::Int(large))?;
+    sh_set_field_st(vm, this, "largeCollisionShape", "Z", Value::Int(large))?;
     // faceSturdy grid.
     let dirs = static_get_named(vm, CACHE_CLS, "DIRECTIONS", "[Lnet/minecraft/core/Direction;")?;
     let dir_n = match vm.heap.get(dirs.as_ref()) {
@@ -5863,8 +5896,8 @@ pub(crate) fn cache_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     };
     let stc = static_get_named(vm, CACHE_CLS, "SUPPORT_TYPE_COUNT", "I")?.as_int();
     let fs = vm.alloc(Obj::BoolArray(vec![0u8; dir_n * stc as usize]));
-    sh_set_field(vm, this, "faceSturdy", "[Z", Value::Ref(fs))?;
-    let types = static_get_named(vm, "net/minecraft/world/level/block/SupportType", "$VALUES", "[Lnet/minecraft/world/level/block/SupportType;")
+    sh_set_field_st(vm, this, "faceSturdy", "[Z", Value::Ref(fs))?;
+    let types = static_get_named_st(vm, "net/minecraft/world/level/block/SupportType", "$VALUES", "[Lnet/minecraft/world/level/block/SupportType;")
         .or_else(|_| {
             let tci = vm.resolve_class("net/minecraft/world/level/block/SupportType")
                 .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("SupportType")))?;
@@ -5895,14 +5928,14 @@ pub(crate) fn cache_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
         }
     }
     // isCollisionShapeFullBlock via Block.isShapeFullBlock (guava-cached, stays interpreted).
-    let cs2 = interp::call_virtual_general(vm, state, "getCollisionShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[state_v, instance, zero])?;
+    let cs2 = interp::call_virtual_general_st(vm, state, "getCollisionShape", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/shapes/VoxelShape;", &[state_v, instance, zero])?;
     let bci = vm.resolve_class("net/minecraft/world/level/block/Block")
         .map_err(|_| throw_new(vm, "java/lang/NoClassDefFoundError", Some("Block")))?;
     let isfb = lookup_special(vm, bci, "isShapeFullBlock", "(Lnet/minecraft/world/phys/shapes/VoxelShape;)Z")
         .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("isShapeFullBlock")))?;
     // isShapeFullBlock is now a NATIVE static slot: [null, params...] convention.
     let r = interp::call_slot(vm, isfb, &[Value::null(), cs2])?.as_int();
-    sh_set_field(vm, this, "isCollisionShapeFullBlock", "Z", Value::Int(r))?;
+    sh_set_field_st(vm, this, "isCollisionShapeFullBlock", "Z", Value::Int(r))?;
     Ok(Value::null())
 }
 
@@ -5918,7 +5951,7 @@ pub(crate) fn cpr_get_double(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
 
 /// Direction$Axis.choose: ordinal table-switch over the three args.
 fn axis_choose_pick(vm: &mut Vm, recv: Ref, a: usize) -> Result<usize, Throw> {
-    let ord = get_field_value_local(vm, recv, "ordinal", "I").as_int();
+    let ord = get_field_value_local_st(vm, recv, "ordinal", "I").as_int();
     if ord < 0 || ord > 2 {
         return Err(throw_new(vm, "java/lang/MatchException", Some("axis choose")));
     }
@@ -5998,7 +6031,7 @@ pub(crate) fn sub_clamp(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let r = args[0].as_ref();
     let axis = args[1].as_ref();
     let pick = |vm: &mut Vm, x: i32, y: i32, z: i32| -> Result<i32, Throw> {
-        let ord = get_field_value_local(vm, axis, "ordinal", "I").as_int();
+        let ord = get_field_value_local_st(vm, axis, "ordinal", "I").as_int();
         Ok(match ord { 0 => x, 1 => y, _ => z })
     };
     let (sx, sy, sz) = (fvi_i(vm, r, "startX"), fvi_i(vm, r, "startY"), fvi_i(vm, r, "startZ"));
@@ -6035,24 +6068,24 @@ pub(crate) fn bsdv_last_full(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
 pub(crate) fn vs_min(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
     let axis = args[1].as_ref();
-    let shape = get_field_value_local(vm, this, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;").as_ref();
-    let ff = interp::call_virtual_general(vm, shape, "firstFull", "(Lnet/minecraft/core/Direction$Axis;)I", &[Value::Ref(shape), Value::Ref(axis)])?.as_int();
-    let size = interp::call_virtual_general(vm, shape, "getSize", "(Lnet/minecraft/core/Direction$Axis;)I", &[Value::Ref(shape), Value::Ref(axis)])?.as_int();
+    let shape = get_field_value_local_st(vm, this, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;").as_ref();
+    let ff = interp::call_virtual_general_st(vm, shape, "firstFull", "(Lnet/minecraft/core/Direction$Axis;)I", &[Value::Ref(shape), Value::Ref(axis)])?.as_int();
+    let size = interp::call_virtual_general_st(vm, shape, "getSize", "(Lnet/minecraft/core/Direction$Axis;)I", &[Value::Ref(shape), Value::Ref(axis)])?.as_int();
     if ff >= size {
         return Ok(Value::Double(f64::INFINITY));
     }
-    let coords = interp::call_virtual_general(vm, this, "getCoords", "(Lnet/minecraft/core/Direction$Axis;)Lit/unimi/dsi/fastutil/doubles/DoubleList;", &[Value::Ref(this), Value::Ref(axis)])?;
+    let coords = interp::call_virtual_general_st(vm, this, "getCoords", "(Lnet/minecraft/core/Direction$Axis;)Lit/unimi/dsi/fastutil/doubles/DoubleList;", &[Value::Ref(this), Value::Ref(axis)])?;
     Ok(interp::call_virtual_general(vm, coords.as_ref(), "getDouble", "(I)D", &[Value::Ref(coords.as_ref()), Value::Int(ff)])?)
 }
 pub(crate) fn vs_max(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
     let axis = args[1].as_ref();
-    let shape = get_field_value_local(vm, this, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;").as_ref();
-    let lf = interp::call_virtual_general(vm, shape, "lastFull", "(Lnet/minecraft/core/Direction$Axis;)I", &[Value::Ref(shape), Value::Ref(axis)])?.as_int();
+    let shape = get_field_value_local_st(vm, this, "shape", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;").as_ref();
+    let lf = interp::call_virtual_general_st(vm, shape, "lastFull", "(Lnet/minecraft/core/Direction$Axis;)I", &[Value::Ref(shape), Value::Ref(axis)])?.as_int();
     if lf <= 0 {
         return Ok(Value::Double(f64::NEG_INFINITY));
     }
-    let coords = interp::call_virtual_general(vm, this, "getCoords", "(Lnet/minecraft/core/Direction$Axis;)Lit/unimi/dsi/fastutil/doubles/DoubleList;", &[Value::Ref(this), Value::Ref(axis)])?;
+    let coords = interp::call_virtual_general_st(vm, this, "getCoords", "(Lnet/minecraft/core/Direction$Axis;)Lit/unimi/dsi/fastutil/doubles/DoubleList;", &[Value::Ref(this), Value::Ref(axis)])?;
     Ok(interp::call_virtual_general(vm, coords.as_ref(), "getDouble", "(I)D", &[Value::Ref(coords.as_ref()), Value::Int(lf)])?)
 }
 
@@ -6064,16 +6097,16 @@ pub(crate) fn im_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
     let (first, second) = (args[1].as_ref(), args[2].as_ref());
     let (flag1, flag2) = (args[3].as_int() != 0, args[4].as_int() != 0);
-    let n1 = interp::call_virtual_general(vm, first, "size", "()I", &[Value::Ref(first)])?.as_int() as usize;
-    let n2 = interp::call_virtual_general(vm, second, "size", "()I", &[Value::Ref(second)])?.as_int() as usize;
+    let n1 = interp::call_virtual_general_st(vm, first, "size", "()I", &[Value::Ref(first)])?.as_int() as usize;
+    let n2 = interp::call_virtual_general_st(vm, second, "size", "()I", &[Value::Ref(second)])?.as_int() as usize;
     let total = n1 + n2;
     // Direct fastutil DoubleArrayList read when possible (field `a` [D] +
     // inherited `size` I); virtual getDouble loop as the generic fallback.
     fn read_list(vm: &mut Vm, list: ggava_runtime::Ref, n: usize) -> Result<Vec<f64>, Throw> {
         let mut out = Vec::with_capacity(n);
-        let direct = match get_field_value_local(vm, list, "a", "[D") {
+        let direct = match get_field_value_local_st(vm, list, "a", "[D") {
             Value::Ref(ar) if ar != ggava_runtime::NULL => {
-                match get_field_value_local(vm, list, "size", "I").as_int() as usize {
+                match get_field_value_local_st(vm, list, "size", "I").as_int() as usize {
                     sz if sz == n => match vm.heap.get(ar) {
                         Some(Obj::DoubleArray(x)) if x.len() >= sz => Some(x[..sz].to_vec()),
                         _ => None,
@@ -6087,7 +6120,7 @@ pub(crate) fn im_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
             return Ok(v);
         }
         for i in 0..n {
-            out.push(interp::call_virtual_general(vm, list, "getDouble", "(I)D", &[Value::Ref(list), Value::Int(i as i32)])?.as_double());
+            out.push(interp::call_virtual_general_st(vm, list, "getDouble", "(I)D", &[Value::Ref(list), Value::Int(i as i32)])?.as_double());
         }
         Ok(out)
     }
@@ -6155,7 +6188,7 @@ pub(crate) fn dv_is_full_wide(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
     if x < 0 || y < 0 || z < 0 || x >= xs || y >= ys || z >= zs {
         return Ok(Value::Int(0));
     }
-    interp::call_virtual_general(vm, recv, "isFull", "(III)Z", &[Value::Ref(recv), Value::Int(x), Value::Int(y), Value::Int(z)])
+    interp::call_virtual_general_st(vm, recv, "isFull", "(III)Z", &[Value::Ref(recv), Value::Int(x), Value::Int(y), Value::Int(z)])
 }
 
 /// BitSetDiscreteVoxelShape.isFull(III)Z: words bit test, index = (x*ySize+y)*zSize+z.
@@ -6167,11 +6200,11 @@ pub(crate) fn bsdv_is_full(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
     if idx < 0 {
         return Ok(Value::Int(0));
     }
-    let storage = match get_field_value_local(vm, recv, "storage", "Ljava/util/BitSet;") {
+    let storage = match get_field_value_local_st(vm, recv, "storage", "Ljava/util/BitSet;") {
         Value::Ref(sr) if sr != ggava_runtime::NULL => sr,
         _ => return Ok(Value::Int(0)),
     };
-    let words = match get_field_value_local(vm, storage, "words", "[J") {
+    let words = match get_field_value_local_st(vm, storage, "words", "[J") {
         Value::Ref(wr) if wr != ggava_runtime::NULL => wr,
         _ => return Ok(Value::Int(0)),
     };
@@ -6187,12 +6220,12 @@ pub(crate) fn bsdv_is_full(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
 pub(crate) fn subshape_is_full(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
     let (x, y, z) = (args[1].as_int(), args[2].as_int(), args[3].as_int());
-    let parent = match get_field_value_local(vm, recv, "parent", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;") {
+    let parent = match get_field_value_local_st(vm, recv, "parent", "Lnet/minecraft/world/phys/shapes/DiscreteVoxelShape;") {
         Value::Ref(pr) if pr != ggava_runtime::NULL => pr,
         _ => return Ok(Value::Int(0)),
     };
     let (sx, sy, sz) = (fvi_i(vm, recv, "startX"), fvi_i(vm, recv, "startY"), fvi_i(vm, recv, "startZ"));
-    interp::call_virtual_general(vm, parent, "isFull", "(III)Z", &[Value::Ref(parent), Value::Int(x + sx), Value::Int(y + sy), Value::Int(z + sz)])
+    interp::call_virtual_general_st(vm, parent, "isFull", "(III)Z", &[Value::Ref(parent), Value::Int(x + sx), Value::Int(y + sy), Value::Int(z + sz)])
 }
 
 fn rk_dbg_on() -> bool {
@@ -6229,8 +6262,8 @@ fn rk_ident_str(vm: &mut Vm, r: ggava_runtime::Ref) -> String {
     if r == ggava_runtime::NULL {
         return String::new();
     }
-    let ns_v = get_field_value_local(vm, r, "namespace", "Ljava/lang/String;");
-    let path_v = get_field_value_local(vm, r, "path", "Ljava/lang/String;");
+    let ns_v = get_field_value_local_st(vm, r, "namespace", "Ljava/lang/String;");
+    let path_v = get_field_value_local_st(vm, r, "path", "Ljava/lang/String;");
     let ns = match ns_v {
         Value::Ref(sr) if sr != ggava_runtime::NULL => vm.str_to_string(sr),
         _ => String::new(),
@@ -6302,7 +6335,7 @@ pub(crate) fn unixfs_check_access0(vm: &mut Vm, args: &[Value]) -> Result<Value,
     use std::os::unix::fs::PermissionsExt;
     let f = args[1].as_ref();
     let access = args[2].as_int();
-    let path_v = get_field_value_local(vm, f, "path", "Ljava/lang/String;");
+    let path_v = get_field_value_local_st(vm, f, "path", "Ljava/lang/String;");
     let path = if let Value::Ref(r) = path_v {
         if r != NULL {
             vm.str_to_string(r)
@@ -6750,12 +6783,12 @@ pub(crate) fn unixfdi_closeintfd(vm: &mut Vm, args: &[Value]) -> Result<Value, T
 pub(crate) fn jreader_fill_buffer(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
     let mut need = args[1].as_int();
-    let buf_r = get_field_value_local(vm, this, "buffer", "[C").as_ref();
-    let mut pos = get_field_value_local(vm, this, "pos", "I").as_int();
-    let mut limit = get_field_value_local(vm, this, "limit", "I").as_int();
-    let mut line_start = get_field_value_local(vm, this, "lineStart", "I").as_int();
-    let line_number = get_field_value_local(vm, this, "lineNumber", "I").as_int();
-    let in_r = get_field_value_local(vm, this, "in", "Ljava/io/Reader;").as_ref();
+    let buf_r = get_field_value_local_st(vm, this, "buffer", "[C").as_ref();
+    let mut pos = get_field_value_local_st(vm, this, "pos", "I").as_int();
+    let mut limit = get_field_value_local_st(vm, this, "limit", "I").as_int();
+    let mut line_start = get_field_value_local_st(vm, this, "lineStart", "I").as_int();
+    let line_number = get_field_value_local_st(vm, this, "lineNumber", "I").as_int();
+    let in_r = get_field_value_local_st(vm, this, "in", "Ljava/io/Reader;").as_ref();
     line_start -= pos;
     if limit != pos {
         limit -= pos;
@@ -6824,7 +6857,7 @@ pub(crate) fn gson_parse_reader(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
 /// route through the Rust parser over it.
 pub(crate) fn gson_parse_jsonreader(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let jr = args[1].as_ref();
-    let in_r = get_field_value_local(vm, jr, "in", "Ljava/io/Reader;").as_ref();
+    let in_r = get_field_value_local_st(vm, jr, "in", "Ljava/io/Reader;").as_ref();
     strict_json_parse(vm, &[Value::null(), Value::Ref(in_r)])
 }
 
@@ -6847,10 +6880,10 @@ pub(crate) fn gson_parse_string(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
 // note). Re-implemented in Rust over the same instance fields.
 
 fn jreader_fields(vm: &mut Vm, this: Ref) -> (Ref, i32, i32, Ref) {
-    let buf_r = get_field_value_local(vm, this, "buffer", "[C").as_ref();
-    let pos = get_field_value_local(vm, this, "pos", "I").as_int();
-    let limit = get_field_value_local(vm, this, "limit", "I").as_int();
-    let in_r = get_field_value_local(vm, this, "in", "Ljava/io/Reader;").as_ref();
+    let buf_r = get_field_value_local_st(vm, this, "buffer", "[C").as_ref();
+    let pos = get_field_value_local_st(vm, this, "pos", "I").as_int();
+    let limit = get_field_value_local_st(vm, this, "limit", "I").as_int();
+    let in_r = get_field_value_local_st(vm, this, "in", "Ljava/io/Reader;").as_ref();
     (buf_r, pos, limit, in_r)
 }
 
@@ -6879,7 +6912,7 @@ fn jreader_refill(vm: &mut Vm, this: Ref) -> Result<bool, Throw> {
     let (buf_r, pos, limit, in_r) = jreader_fields(vm, this);
     let mut pos = pos;
     let mut limit = limit;
-    let line_start = get_field_value_local(vm, this, "lineStart", "I").as_int();
+    let line_start = get_field_value_local_st(vm, this, "lineStart", "I").as_int();
     let mut line_start = line_start;
     if limit != pos {
         limit -= pos;
@@ -7190,7 +7223,7 @@ pub(crate) fn gson_jprim_get_as_string(vm: &mut Vm, args: &[Value]) -> Result<Va
                 Value::Ref(r) => r,
                 _ => return Err(throw_new(vm, "java/lang/IllegalStateException", Some("JsonPrimitive.value raw prim"))),
             };
-            interp::call_virtual_general(vm, r, "toString", "()Ljava/lang/String;", &[])
+            interp::call_virtual_general_st(vm, r, "toString", "()Ljava/lang/String;", &[])
         }
     };
     if let Ok(Value::Ref(sr)) = &res {
@@ -7306,7 +7339,7 @@ fn chg_get_via_cache(vm: &mut Vm, args: &[Value], cache_name: &str, get_desc: &s
     if !cached.is_null() {
         return Ok(cached);
     }
-    let original = get_field_value_local(vm, this, "original", "Lnet/minecraft/core/HolderGetter;");
+    let original = get_field_value_local_st(vm, this, "original", "Lnet/minecraft/core/HolderGetter;");
     let r = interp::call_virtual_general(
         vm,
         original.as_ref(),
@@ -7341,7 +7374,7 @@ pub(crate) fn chg_get_element(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
 pub(crate) fn tag_loader_load_raw(vm: &mut Vm, loader: Ref, _rm: Ref) -> Result<Value, Throw> {
     let dbg = std::env::var("GGAVA_MR_DBG").ok().as_deref() == Some("1");
     // Directory for this registry's tags, e.g. "tags/worldgen/biome".
-    let dir_v = get_field_value_local(vm, loader, "directory", "Ljava/lang/String;");
+    let dir_v = get_field_value_local_st(vm, loader, "directory", "Ljava/lang/String;");
     let dir_s = match dir_v.as_ref() {
         r if r != ggava_runtime::NULL => vm.str_to_string(r),
         _ => String::new(),
@@ -7448,18 +7481,18 @@ pub(crate) fn tag_loader_load_raw(vm: &mut Vm, loader: Ref, _rm: Ref) -> Result<
                         continue;
                     }
                 };
-                let rep = interp::call_virtual_general(vm, tagfile, "replace", "()Z", &[Value::Ref(tagfile)])?.as_int();
+                let rep = interp::call_virtual_general_st(vm, tagfile, "replace", "()Z", &[Value::Ref(tagfile)])?.as_int();
                 if rep != 0 {
-                    interp::call_virtual_general(vm, list_ref, "clear", "()V", &[Value::Ref(list_ref)])?;
+                    interp::call_virtual_general_st(vm, list_ref, "clear", "()V", &[Value::Ref(list_ref)])?;
                 }
                 // pack id: fixed "vanilla" (the classpath data is the vanilla pack)
                 let pack = vm.jstring_utf8("vanilla");
-                let entries = interp::call_virtual_general(vm, tagfile, "entries", "()Ljava/util/List;", &[Value::Ref(tagfile)])?.as_ref();
-                let e_it = interp::call_virtual_general(vm, entries, "iterator", "()Ljava/util/Iterator;", &[Value::Ref(entries)])?.as_ref();
+                let entries = interp::call_virtual_general_st(vm, tagfile, "entries", "()Ljava/util/List;", &[Value::Ref(tagfile)])?.as_ref();
+                let e_it = interp::call_virtual_general_st(vm, entries, "iterator", "()Ljava/util/Iterator;", &[Value::Ref(entries)])?.as_ref();
                 loop {
-                    let e_has = interp::call_virtual_general(vm, e_it, "hasNext", "()Z", &[Value::Ref(e_it)])?.as_int();
+                    let e_has = interp::call_virtual_general_st(vm, e_it, "hasNext", "()Z", &[Value::Ref(e_it)])?.as_int();
                     if e_has == 0 { break; }
-                    let te = interp::call_virtual_general(vm, e_it, "next", "()Ljava/lang/Object;", &[Value::Ref(e_it)])?.as_ref();
+                    let te = interp::call_virtual_general_st(vm, e_it, "next", "()Ljava/lang/Object;", &[Value::Ref(e_it)])?.as_ref();
                     let ews_idx = vm.resolve_class("net/minecraft/tags/TagLoader$EntryWithSource").map_err(|_| {
                         throw_new(vm, "java/lang/NoClassDefFoundError", Some("EntryWithSource"))
                     })?;
@@ -7468,13 +7501,13 @@ pub(crate) fn tag_loader_load_raw(vm: &mut Vm, loader: Ref, _rm: Ref) -> Result<
                     let ews_ctor = lookup_special(vm, ews_idx, "<init>", "(Lnet/minecraft/tags/TagEntry;Ljava/lang/String;)V")
                         .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("EntryWithSource.<init>")))?;
                     interp::call_slot(vm, ews_ctor, &[Value::Ref(ews), Value::Ref(te), Value::Ref(pack)])?;
-                    interp::call_virtual_general(vm, list_ref, "add", "(Ljava/lang/Object;)Z", &[Value::Ref(list_ref), Value::Ref(ews)])?;
+                    interp::call_virtual_general_st(vm, list_ref, "add", "(Ljava/lang/Object;)Z", &[Value::Ref(list_ref), Value::Ref(ews)])?;
                 }
             }
         }
     }
     if dbg {
-        let n = interp::call_virtual_general(vm, map, "size", "()I", &[Value::Ref(map)])
+        let n = interp::call_virtual_general_st(vm, map, "size", "()I", &[Value::Ref(map)])
             .map(|v| v.as_int())
             .unwrap_or(-1);
         eprintln!("[tags] raw(load) scanned_files={} parse_fail={} size={}", count_files, parse_fail, n);
@@ -7520,22 +7553,22 @@ pub(crate) fn tag_loader_build_native(vm: &mut Vm, loader: Ref, raw: Ref) -> Res
         .map(|&mi| vm.classes.get(tl_idx).methods[mi as usize])
         .ok_or_else(|| throw_new(vm, "java/lang/NoSuchMethodError", Some("tryBuildTag")))?;
 
-    let entry_set = interp::call_virtual_general(vm, raw, "entrySet", "()Ljava/util/Set;", &[Value::Ref(raw)])?.as_ref();
+    let entry_set = interp::call_virtual_general_st(vm, raw, "entrySet", "()Ljava/util/Set;", &[Value::Ref(raw)])?.as_ref();
     // Two passes: the visitor's tag() reads back the out map, so building
     // element-only tags first lets tag-in-tag references resolve.
     let mut pass = 0;
     while pass < 2 {
         pass += 1;
-        let it = interp::call_virtual_general(vm, entry_set, "iterator", "()Ljava/util/Iterator;", &[Value::Ref(entry_set)])?.as_ref();
+        let it = interp::call_virtual_general_st(vm, entry_set, "iterator", "()Ljava/util/Iterator;", &[Value::Ref(entry_set)])?.as_ref();
         loop {
-            let has = interp::call_virtual_general(vm, it, "hasNext", "()Z", &[Value::Ref(it)])?.as_int();
+            let has = interp::call_virtual_general_st(vm, it, "hasNext", "()Z", &[Value::Ref(it)])?.as_int();
             if has == 0 { break; }
-            let entry = interp::call_virtual_general(vm, it, "next", "()Ljava/lang/Object;", &[Value::Ref(it)])?.as_ref();
-            let id = interp::call_virtual_general(vm, entry, "getKey", "()Ljava/lang/Object;", &[Value::Ref(entry)])?.as_ref();
-            let entries = interp::call_virtual_general(vm, entry, "getValue", "()Ljava/lang/Object;", &[Value::Ref(entry)])?.as_ref();
+            let entry = interp::call_virtual_general_st(vm, it, "next", "()Ljava/lang/Object;", &[Value::Ref(it)])?.as_ref();
+            let id = interp::call_virtual_general_st(vm, entry, "getKey", "()Ljava/lang/Object;", &[Value::Ref(entry)])?.as_ref();
+            let entries = interp::call_virtual_general_st(vm, entry, "getValue", "()Ljava/lang/Object;", &[Value::Ref(entry)])?.as_ref();
         let either = interp::call_slot(vm, tbt, &[Value::Ref(loader), Value::Ref(visitor), Value::Ref(entries)])?.as_ref();
-        let opt = interp::call_virtual_general(vm, either, "right", "()Ljava/util/Optional;", &[Value::Ref(either)])?.as_ref();
-        let right = interp::call_virtual_general(vm, opt, "orElse", "(Ljava/lang/Object;)Ljava/lang/Object;", &[Value::Ref(opt), Value::null()])?;
+        let opt = interp::call_virtual_general_st(vm, either, "right", "()Ljava/util/Optional;", &[Value::Ref(either)])?.as_ref();
+        let right = interp::call_virtual_general_st(vm, opt, "orElse", "(Ljava/lang/Object;)Ljava/lang/Object;", &[Value::Ref(opt), Value::null()])?;
         if !right.is_null() {
             interp::call_virtual_general(
                 vm, out, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
@@ -7578,7 +7611,7 @@ fn id_str(vm: &mut Vm, id: Ref) -> String {
     if id == ggava_runtime::NULL {
         return String::from("<null>");
     }
-    match interp::call_virtual_general(vm, id, "toString", "()Ljava/lang/String;", &[Value::Ref(id)]) {
+    match interp::call_virtual_general_st(vm, id, "toString", "()Ljava/lang/String;", &[Value::Ref(id)]) {
         Ok(Value::Ref(sr)) if sr != ggava_runtime::NULL => vm.str_to_string(sr),
         _ => String::from("<err>"),
     }
@@ -7598,8 +7631,8 @@ fn tag_parse_json(vm: &mut Vm, reader: Ref) -> Result<Value, Throw> {
 
 /// TagFile.CODEC.parse(new Dynamic(JsonOps.INSTANCE, json)).getOrThrow().
 fn tag_parse_tagfile(vm: &mut Vm, json: Ref) -> Result<Value, Throw> {
-    let codec = static_get_named(vm, "net/minecraft/tags/TagFile", "CODEC", "Lcom/mojang/serialization/Codec;")?;
-    let ops = static_get_named(vm, "com/mojang/serialization/JsonOps", "INSTANCE", "Lcom/mojang/serialization/JsonOps;")?;
+    let codec = static_get_named_st(vm, "net/minecraft/tags/TagFile", "CODEC", "Lcom/mojang/serialization/Codec;")?;
+    let ops = static_get_named_st(vm, "com/mojang/serialization/JsonOps", "INSTANCE", "Lcom/mojang/serialization/JsonOps;")?;
     let dyn_idx = vm.resolve_class("com/mojang/serialization/Dynamic").map_err(|_| {
         throw_new(vm, "java/lang/NoClassDefFoundError", Some("Dynamic"))
     })?;
@@ -7613,7 +7646,7 @@ fn tag_parse_tagfile(vm: &mut Vm, json: Ref) -> Result<Value, Throw> {
         "(Lcom/mojang/serialization/Dynamic;)Lcom/mojang/serialization/DataResult;",
         &[codec, Value::Ref(dyn_inst)],
     )?.as_ref();
-    interp::call_virtual_general(vm, dr, "getOrThrow", "()Ljava/lang/Object;", &[Value::Ref(dr)])
+    interp::call_virtual_general_st(vm, dr, "getOrThrow", "()Ljava/lang/Object;", &[Value::Ref(dr)])
 }
 
 /// Log4jLogger.error(...): message to stderr; if the last arg is a
@@ -7755,7 +7788,7 @@ pub(crate) fn msds_create_offline(vm: &mut Vm, args: &[Value]) -> Result<Value, 
 
 fn dbg_map_size(vm: &mut Vm, m: Ref, label: &str) {
     if std::env::var("GGAVA_MR_DBG").ok().as_deref() == Some("1") {
-        let n = interp::call_virtual_general(vm, m, "size", "()I", &[Value::Ref(m)])
+        let n = interp::call_virtual_general_st(vm, m, "size", "()I", &[Value::Ref(m)])
             .map(|v| v.as_int())
             .unwrap_or(-1);
         eprintln!("[tags] {} size={}", label, n);
@@ -7927,7 +7960,7 @@ pub(crate) fn tag_loader_load_3(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
 pub(crate) fn mr_get_or_create_tag(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
     let key = args[1];
-    let frozen = get_field_value_local(vm, this, "frozenTags", "Ljava/util/Map;");
+    let frozen = get_field_value_local_st(vm, this, "frozenTags", "Ljava/util/Map;");
     if std::env::var("GGAVA_MR_DBG").ok().as_deref() == Some("1") {
         eprintln!("[mr] this={} frozen_null={} key={}", this, frozen.is_null(), key);
     }
@@ -8331,7 +8364,7 @@ pub(crate) fn mr_freeze(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     // (real bytecode, table internals) — the Obj::HashMap pattern does
     // NOT match it, which is why the earlier bind loop silently skipped
     // every registry.
-    let bv = get_field_value_local(vm, this, "byValue", "Ljava/util/Map;");
+    let bv = get_field_value_local_st(vm, this, "byValue", "Ljava/util/Map;");
     if let Value::Ref(m) = bv {
         if m != NULL {
             let ents = interp::call_virtual_general(
@@ -8386,7 +8419,7 @@ pub static SHAPES_EMPTY_MODE: std::sync::atomic::AtomicBool = std::sync::atomic:
 /// empty instead of throwing).
 pub(crate) fn hs_named_contents(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
-    let cur = get_field_value_local(vm, this, "contents", "Ljava/util/List;");
+    let cur = get_field_value_local_st(vm, this, "contents", "Ljava/util/List;");
     if !cur.is_null() {
         return Ok(cur);
     }
@@ -8609,7 +8642,7 @@ pub(crate) fn gson_from_json_jsonreader_t(vm: &mut Vm, args: &[Value]) -> Result
     }
     if gson_type_is_json_element(vm, typ) {
         let jr = args[1].as_ref();
-        let in_r = get_field_value_local(vm, jr, "in", "Ljava/io/Reader;").as_ref();
+        let in_r = get_field_value_local_st(vm, jr, "in", "Ljava/io/Reader;").as_ref();
         return strict_json_parse(vm, &[Value::null(), Value::Ref(in_r)]);
     }
     gson_from_json_fallback(vm, args, "(Lcom/google/gson/stream/JsonReader;Ljava/lang/reflect/Type;)Ljava/lang/Object;")
@@ -8988,13 +9021,13 @@ pub(crate) fn jsonops_get_int_stream(vm: &mut Vm, args: &[Value]) -> Result<Valu
         &[Value::Ref(input)],
     )?
     .as_ref();
-    let size = interp::call_virtual_general(vm, arr, "size", "()I", &[Value::Ref(arr)])?.as_int();
+    let size = interp::call_virtual_general_st(vm, arr, "size", "()I", &[Value::Ref(arr)])?.as_int();
     if gist {
         eprintln!("[gist] arr={arr} size={size}");
     }
     let mut vals: Vec<i32> = Vec::with_capacity(size as usize);
     for i in 0..size {
-        let elem = interp::call_virtual_general(vm, arr, "get", "(I)Lcom/google/gson/JsonElement;", &[Value::Ref(arr), Value::Int(i)])?;
+        let elem = interp::call_virtual_general_st(vm, arr, "get", "(I)Lcom/google/gson/JsonElement;", &[Value::Ref(arr), Value::Int(i)])?;
         let num = interp::call_virtual_general(
             vm,
             this,
@@ -9113,11 +9146,11 @@ pub(crate) fn dfu_ap2(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let dr1r = dr1.as_ref();
     let dr2r = dr2.as_ref();
     let dr3r = dr3.as_ref();
-    let o1 = interp::call_virtual_general(vm, dr1r, "result", "()Ljava/util/Optional;", &[Value::Ref(dr1r)])?;
+    let o1 = interp::call_virtual_general_st(vm, dr1r, "result", "()Ljava/util/Optional;", &[Value::Ref(dr1r)])?;
     let p1 = interp::call_virtual_general(vm, o1.as_ref(), "isPresent", "()Z", &[o1.clone()])?;
-    let o2 = interp::call_virtual_general(vm, dr2r, "result", "()Ljava/util/Optional;", &[Value::Ref(dr2r)])?;
+    let o2 = interp::call_virtual_general_st(vm, dr2r, "result", "()Ljava/util/Optional;", &[Value::Ref(dr2r)])?;
     let p2 = interp::call_virtual_general(vm, o2.as_ref(), "isPresent", "()Z", &[o2.clone()])?;
-    let o3 = interp::call_virtual_general(vm, dr3r, "result", "()Ljava/util/Optional;", &[Value::Ref(dr3r)])?;
+    let o3 = interp::call_virtual_general_st(vm, dr3r, "result", "()Ljava/util/Optional;", &[Value::Ref(dr3r)])?;
     let p3 = interp::call_virtual_general(vm, o3.as_ref(), "isPresent", "()Z", &[o3.clone()])?;
     if p1 == Value::Int(1) && p2 == Value::Int(1) && p3 == Value::Int(1) {
         // Success branch: R = bf.apply(v2, v3); new Success(R, l1.add(l2).add(l3))
@@ -9884,7 +9917,7 @@ pub(crate) fn uxexc_init_i(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
             eprintln!("[uxexc]   caller={}.{} pc={}", cn, vm.name_int(f.slot.name_id), f.pc);
         }
     }
-    put_inst_field(vm, r, "errno", "I", Value::Int(args[1].as_int()));
+    put_inst_field_st(vm, r, "errno", "I", Value::Int(args[1].as_int()));
     Ok(Value::null())
 }
 
@@ -9899,17 +9932,17 @@ pub(crate) fn uxexc_init_s(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
     if msg != NULL {
         let s = vm.str_to_string(msg);
         if let Ok(e) = s.trim().parse::<i32>() {
-            put_inst_field(vm, r, "errno", "I", Value::Int(e));
+            put_inst_field_st(vm, r, "errno", "I", Value::Int(e));
             return Ok(Value::null());
         }
     }
-    put_inst_field(vm, r, "msg", "Ljava/lang/String;", Value::Ref(msg));
+    put_inst_field_st(vm, r, "msg", "Ljava/lang/String;", Value::Ref(msg));
     Ok(Value::null())
 }
 
 pub(crate) fn uxexc_errno(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let r = uxexc_obj(vm, args)?;
-    match get_field_value_local(vm, r, "errno", "I") {
+    match get_field_value_local_st(vm, r, "errno", "I") {
         Value::Int(i) => Ok(Value::Int(i)),
         _ => Ok(Value::Int(0)),
     }
@@ -9917,13 +9950,13 @@ pub(crate) fn uxexc_errno(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
 
 pub(crate) fn uxexc_set_error(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let r = uxexc_obj(vm, args)?;
-    put_inst_field(vm, r, "errno", "I", Value::Int(args[1].as_int()));
+    put_inst_field_st(vm, r, "errno", "I", Value::Int(args[1].as_int()));
     Ok(Value::null())
 }
 
 pub(crate) fn uxexc_error_string(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let r = uxexc_obj(vm, args)?;
-    let errno = match get_field_value_local(vm, r, "errno", "I") {
+    let errno = match get_field_value_local_st(vm, r, "errno", "I") {
         Value::Int(i) => i,
         _ => 0,
     };
@@ -9937,7 +9970,7 @@ pub(crate) fn uxexc_error_string(vm: &mut Vm, args: &[Value]) -> Result<Value, T
 
 pub(crate) fn uxexc_get_message(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let r = uxexc_obj(vm, args)?;
-    match get_field_value_local(vm, r, "msg", "Ljava/lang/String;") {
+    match get_field_value_local_st(vm, r, "msg", "Ljava/lang/String;") {
         Value::Ref(m) if m != NULL => Ok(Value::Ref(m)),
         _ => uxexc_error_string(vm, args),
     }
@@ -10064,7 +10097,7 @@ pub(crate) fn thr_fill_trace(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
                 _ => "?".to_string(),
             })
             .unwrap_or_else(|| "?".to_string());
-        let msg = match get_inst_field(vm, this, "detailMessage", "Ljava/lang/String;") {
+        let msg = match get_inst_field_st(vm, this, "detailMessage", "Ljava/lang/String;") {
             Some(Value::Ref(sr)) if sr != ggava_runtime::NULL => vm.str_to_string(sr),
             _ => String::new(),
         };
@@ -10545,7 +10578,7 @@ pub(crate) fn cls_get_ctor_n_args(vm: &mut Vm, args: &[Value]) -> Result<Value, 
 /// Constructor.newInstance: run the target class's real no-arg <init>.
 pub(crate) fn ctor_new_instance(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
-    let cls_r = get_field_value_local(vm, this, "clazz", "Ljava/lang/Class;").as_ref();
+    let cls_r = get_field_value_local_st(vm, this, "clazz", "Ljava/lang/Class;").as_ref();
     let idx = match vm.heap.get(cls_r) {
         Some(Obj::Class(i)) => *i,
         _ => {
@@ -10553,7 +10586,7 @@ pub(crate) fn ctor_new_instance(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
         }
     };
     // Match the <init> by the Constructor's declared parameterTypes.
-    let pt_r = get_field_value_local(vm, this, "parameterTypes", "[Ljava/lang/Class;").as_ref();
+    let pt_r = get_field_value_local_st(vm, this, "parameterTypes", "[Ljava/lang/Class;").as_ref();
     let param_names: Vec<String> = match vm.heap.get(pt_r) {
         Some(Obj::RefArray { elems, .. }) => {
             let mut out = Vec::with_capacity(elems.len());
@@ -10656,7 +10689,7 @@ pub(crate) fn unsafe_ensure_class_initialized(vm: &mut Vm, args: &[Value]) -> Re
 /// java.io.UnixFileSystem natives backed by std::fs. Paths come from the
 /// real java.io.File classfile's `path` field.
 fn unixfs_path(vm: &mut Vm, file: Ref) -> String {
-    let p = get_field_value_local(vm, file, "path", "Ljava/lang/String;");
+    let p = get_field_value_local_st(vm, file, "path", "Ljava/lang/String;");
     match p {
         Value::Ref(r) if r != NULL => vm.str_to_string(r),
         _ => String::new(),
@@ -10693,7 +10726,7 @@ pub(crate) fn log4j_loggers_in_context(vm: &mut Vm, a: &[Value]) -> Result<Value
     // and putIfAbsent in getLogger keeps the outer cache coherent).
     let this = a[0].as_ref();
     let ctx = a[1].as_ref();
-    let map = get_field_value_local(vm, this, "registry", "Ljava/util/Map;");
+    let map = get_field_value_local_st(vm, this, "registry", "Ljava/util/Map;");
     if !map.is_null() {
         let hit = hm_get(vm, &[map, Value::Ref(ctx)])?;
         if !hit.is_null() {
@@ -10843,6 +10876,16 @@ pub(crate) fn unsafe_address_size(_vm: &mut Vm, _args: &[Value]) -> Result<Value
 /// set_field mirror: writes an instance field walking the superclass chain.
 fn put_inst_field(vm: &mut Vm, r: Ref, name: &str, desc: &str, v: Value) {
     let key = (vm.sid(name), vm.sid(desc));
+    put_inst_field_key(vm, r, key, v)
+}
+
+/// Literal-name variant (sid_static memo).
+fn put_inst_field_st(vm: &mut Vm, r: Ref, name: &'static str, desc: &'static str, v: Value) {
+    let key = (vm.sid_static(name), vm.sid_static(desc));
+    put_inst_field_key(vm, r, key, v)
+}
+
+fn put_inst_field_key(vm: &mut Vm, r: Ref, key: (u32, u32), v: Value) {
     let cls_idx = match vm.heap.get(r) {
         Some(Obj::Instance { class, .. }) => *class,
         _ => return,
@@ -10888,6 +10931,16 @@ pub(crate) fn kpg_generate_keypair(vm: &mut Vm, _args: &[Value]) -> Result<Value
 /// put_inst_field).
 pub(crate) fn get_inst_field(vm: &mut Vm, r: Ref, name: &str, desc: &str) -> Option<Value> {
     let key = (vm.sid(name), vm.sid(desc));
+    get_inst_field_key(vm, r, key)
+}
+
+/// Literal-name variant (sid_static memo).
+pub(crate) fn get_inst_field_st(vm: &mut Vm, r: Ref, name: &'static str, desc: &'static str) -> Option<Value> {
+    let key = (vm.sid_static(name), vm.sid_static(desc));
+    get_inst_field_key(vm, r, key)
+}
+
+pub(crate) fn get_inst_field_key(vm: &mut Vm, r: Ref, key: (u32, u32)) -> Option<Value> {
     let cls_idx = match vm.heap.get(r) {
         Some(Obj::Instance { class, .. }) => *class,
         _ => return None,
@@ -10945,7 +10998,7 @@ pub(crate) fn paths_get_uri(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
         eprintln!("[paths-uri] {s}");
     }
     let uri = args[1].as_ref();
-    let full = match get_field_value_local(vm, uri, "string", "Ljava/lang/String;") {
+    let full = match get_field_value_local_st(vm, uri, "string", "Ljava/lang/String;") {
         Value::Ref(r) if r != NULL => vm.str_to_string(r),
         _ => String::new(),
     };
@@ -11010,9 +11063,9 @@ fn make_url(vm: &mut Vm, res: &str) -> Result<Value, Throw> {
     let r = vm.alloc(Obj::Instance { class: idx, fields: vec![Value::null(); nfields] });
     let proto = Value::Ref(vm.jstring_utf8("file"));
     let file = Value::Ref(vm.jstring_utf8(res));
-    put_inst_field(vm, r, "protocol", "Ljava/lang/String;", proto);
-    put_inst_field(vm, r, "file", "Ljava/lang/String;", file);
-    put_inst_field(vm, r, "port", "I", Value::Int(-1));
+    put_inst_field_st(vm, r, "protocol", "Ljava/lang/String;", proto);
+    put_inst_field_st(vm, r, "file", "Ljava/lang/String;", file);
+    put_inst_field_st(vm, r, "port", "I", Value::Int(-1));
     Ok(Value::Ref(r))
 }
 
@@ -11130,28 +11183,28 @@ pub(crate) fn url_open_connection(vm: &mut Vm, args: &[Value]) -> Result<Value, 
     })?;
     let nfields = vm.classes.get(idx).inst_layout.len();
     let r = vm.alloc(Obj::Instance { class: idx, fields: vec![Value::null(); nfields] });
-    put_inst_field(vm, r, "url", "Ljava/net/URL;", Value::Ref(u));
+    put_inst_field_st(vm, r, "url", "Ljava/net/URL;", Value::Ref(u));
     // Primitives the real classfile touches must not read as null refs.
-    put_inst_field(vm, r, "connected", "Z", Value::Int(0));
-    put_inst_field(vm, r, "doInput", "Z", Value::Int(1));
-    put_inst_field(vm, r, "doOutput", "Z", Value::Int(0));
-    put_inst_field(vm, r, "useCaches", "Z", Value::Int(1));
-    put_inst_field(vm, r, "connectTimeout", "I", Value::Int(0));
-    put_inst_field(vm, r, "readTimeout", "I", Value::Int(0));
+    put_inst_field_st(vm, r, "connected", "Z", Value::Int(0));
+    put_inst_field_st(vm, r, "doInput", "Z", Value::Int(1));
+    put_inst_field_st(vm, r, "doOutput", "Z", Value::Int(0));
+    put_inst_field_st(vm, r, "useCaches", "Z", Value::Int(1));
+    put_inst_field_st(vm, r, "connectTimeout", "I", Value::Int(0));
+    put_inst_field_st(vm, r, "readTimeout", "I", Value::Int(0));
     Ok(Value::Ref(r))
 }
 
 pub(crate) fn url_open_stream(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let u = args[0].as_ref();
-    let file = get_field_value_local(vm, u, "file", "Ljava/lang/String;");
+    let file = get_field_value_local_st(vm, u, "file", "Ljava/lang/String;");
     let name = if file.as_ref() != NULL { vm.str_to_string(file.as_ref()) } else { String::new() };
     stream_resource(vm, name)
 }
 
 pub(crate) fn urlconn_get_input_stream(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let c = args[0].as_ref();
-    let u = get_field_value_local(vm, c, "url", "Ljava/net/URL;").as_ref();
-    let file = get_field_value_local(vm, u, "file", "Ljava/lang/String;");
+    let u = get_field_value_local_st(vm, c, "url", "Ljava/net/URL;").as_ref();
+    let file = get_field_value_local_st(vm, u, "file", "Ljava/lang/String;");
     let name = if file.as_ref() != NULL { vm.str_to_string(file.as_ref()) } else { String::new() };
     stream_resource(vm, name)
 }
@@ -11615,7 +11668,7 @@ pub(crate) fn lookup_array_vh(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
             let endian = match args.get(2).and_then(|b| {
                 let br = b.as_ref();
                 if br == NULL { None } else {
-                    Some(get_field_value_local(vm, br, "name", "Ljava/lang/String;"))
+                    Some(get_field_value_local_st(vm, br, "name", "Ljava/lang/String;"))
                 }
             }) {
                 Some(Value::Ref(nr)) if nr != NULL => {
@@ -11793,7 +11846,7 @@ pub(crate) fn jla_unchecked_get_bytes_no_repl(vm: &mut Vm, args: &[Value]) -> Re
 /// Reference.get0: the referent (VM intrinsic for Reference.get()).
 pub(crate) fn ref_get0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
-    let referent = get_field_value_local(vm, this, "referent", "Ljava/lang/Object;");
+    let referent = get_field_value_local_st(vm, this, "referent", "Ljava/lang/Object;");
     Ok(referent)
 }
 
@@ -12554,7 +12607,7 @@ pub(crate) fn simple_log_message(vm: &mut Vm, args: &[Value]) -> Result<Value, T
         }
     }
     out.push(' ');
-    if let Some(Value::Ref(nr)) = get_inst_field(vm, this, "name", "Ljava/lang/String;") {
+    if let Some(Value::Ref(nr)) = get_inst_field_st(vm, this, "name", "Ljava/lang/String;") {
         if nr != NULL {
             out.push_str(&vm.str_to_string(nr));
         }
@@ -12676,7 +12729,7 @@ pub(crate) fn simple_log_message(vm: &mut Vm, args: &[Value]) -> Result<Value, T
                                                 let k = call1(vm, ent, "getKey", "()Ljava/lang/Object;").ok();
                                                 let v = call1(vm, ent, "getValue", "()Ljava/lang/Object;").ok();
                                                 let show = |vm: &mut Vm, r: Ref| -> String {
-                                                    ggava_runtime::interp::call_virtual_general(vm, r, "toString", "()Ljava/lang/String;", &[Value::Ref(r)])
+                                                    ggava_runtime::interp::call_virtual_general_st(vm, r, "toString", "()Ljava/lang/String;", &[Value::Ref(r)])
                                                         .ok()
                                                         .and_then(|v| match v { Value::Ref(sr) if sr != NULL => Some(vm.str_to_string(sr)), _ => None })
                                                         .unwrap_or_else(|| "<unprintable>".to_string())
@@ -13134,7 +13187,7 @@ pub(crate) fn reflection_get_caller_class(vm: &mut Vm, _args: &[Value]) -> Resul
 
 pub(crate) fn reference_refers_to0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
-    let referent = get_field_value_local(vm, this, "referent", "Ljava/lang/Object;");
+    let referent = get_field_value_local_st(vm, this, "referent", "Ljava/lang/Object;");
     let eq = match (&referent, &args[1]) {
         (Value::Ref(a), Value::Ref(b)) => a == b,
         (Value::Ref(_), _) | (_, Value::Ref(_)) => false,
@@ -13171,8 +13224,8 @@ pub(crate) fn unsafe_base_offset(vm: &mut Vm, args: &[Value]) -> Result<Value, T
             _ => return Ok(Value::Long(16)),
         }
     };
-    let name_v = get_field_value_local(vm, fr, "name", "Ljava/lang/String;");
-    let cname_v = get_field_value_local(vm, fr, "clazz", "Ljava/lang/Class;");
+    let name_v = get_field_value_local_st(vm, fr, "name", "Ljava/lang/String;");
+    let cname_v = get_field_value_local_st(vm, fr, "clazz", "Ljava/lang/Class;");
     let fname = match &name_v {
         Value::Ref(r) => match vm.heap.get(*r) {
             Some(Obj::Str(_)) => vm.str_to_string(*r),
@@ -14011,7 +14064,7 @@ pub(crate) fn al_sort(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
             let v = interp::call_slot(vm, slot, &[Value::Ref(a), Value::Ref(b), Value::null()])?;
             return Ok(v.as_int());
         }
-        let v = interp::call_virtual_general(vm, cmp, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I",
+        let v = interp::call_virtual_general_st(vm, cmp, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I",
             &[Value::Ref(cmp), Value::Ref(a), Value::Ref(b)])?;
         Ok(v.as_int())
     };
@@ -14061,7 +14114,7 @@ pub(crate) fn al_for_each(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let consumer = args[1].as_ref();
     let elems = al_elems(vm, this);
     for e in elems {
-        interp::call_virtual_general(vm, consumer, "accept", "(Ljava/lang/Object;)V",
+        interp::call_virtual_general_st(vm, consumer, "accept", "(Ljava/lang/Object;)V",
             &[Value::Ref(consumer), Value::Ref(e)])?;
     }
     Ok(Value::null())
@@ -14074,7 +14127,7 @@ pub(crate) fn al_remove_if(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
     let mut removed = false;
     let mut keep = Vec::with_capacity(elems.len());
     for e in elems {
-        let v = interp::call_virtual_general(vm, pred, "test", "(Ljava/lang/Object;)Z",
+        let v = interp::call_virtual_general_st(vm, pred, "test", "(Ljava/lang/Object;)Z",
             &[Value::Ref(pred), Value::Ref(e)])?;
         if v.as_int() != 0 {
             removed = true;
@@ -14240,7 +14293,7 @@ pub(crate) fn alspl_try_advance(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
     if let Some(Obj::ListSpliterator { next, .. }) = vm.heap.get_mut(this) {
         *next += 1;
     }
-    interp::call_virtual_general(vm, accept, "accept", "(Ljava/lang/Object;)V",
+    interp::call_virtual_general_st(vm, accept, "accept", "(Ljava/lang/Object;)V",
         &[Value::Ref(accept), Value::Ref(v)])?;
     Ok(Value::Int(1))
 }
@@ -14257,7 +14310,7 @@ pub(crate) fn alspl_for_each_remaining(vm: &mut Vm, args: &[Value]) -> Result<Va
     while i < elems.len() {
         let v = elems[i];
         i += 1;
-        interp::call_virtual_general(vm, accept, "accept", "(Ljava/lang/Object;)V",
+        interp::call_virtual_general_st(vm, accept, "accept", "(Ljava/lang/Object;)V",
             &[Value::Ref(accept), Value::Ref(v)])?;
     }
     if let Some(Obj::ListSpliterator { next, .. }) = vm.heap.get_mut(this) {
@@ -14294,15 +14347,15 @@ pub(crate) fn alspl_try_split(vm: &mut Vm, _args: &[Value]) -> Result<Value, Thr
 // iteration order via the map machinery and yields real HashMap$Node entries.
 
 fn view_backing_map(vm: &mut Vm, view: Ref) -> Ref {
-    let mut map = get_field_value_local(vm, view, "this$0", "Ljava/util/HashMap;");
+    let mut map = get_field_value_local_st(vm, view, "this$0", "Ljava/util/HashMap;");
     if matches!(map, Value::Ref(r) if r == NULL) {
-        map = get_field_value_local(vm, view, "this$0", "Ljava/util/LinkedHashMap;");
+        map = get_field_value_local_st(vm, view, "this$0", "Ljava/util/LinkedHashMap;");
     }
     if matches!(map, Value::Ref(r) if r == NULL) {
-        map = get_field_value_local(vm, view, "map", "Ljava/util/HashMap;");
+        map = get_field_value_local_st(vm, view, "map", "Ljava/util/HashMap;");
     }
     if matches!(map, Value::Ref(r) if r == NULL) {
-        map = get_field_value_local(vm, view, "map", "Ljava/util/LinkedHashMap;");
+        map = get_field_value_local_st(vm, view, "map", "Ljava/util/LinkedHashMap;");
     }
     match map {
         Value::Ref(r) => r,
@@ -14382,7 +14435,7 @@ pub(crate) fn mespl_try_advance(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
         *pos += 1;
     }
     let node = mespl_next_node(vm, this, map, k, v)?;
-    interp::call_virtual_general(vm, accept, "accept", "(Ljava/lang/Object;)V",
+    interp::call_virtual_general_st(vm, accept, "accept", "(Ljava/lang/Object;)V",
         &[Value::Ref(accept), Value::Ref(node)])?;
     Ok(Value::Int(1))
 }
@@ -14403,7 +14456,7 @@ pub(crate) fn mespl_for_each_remaining(vm: &mut Vm, args: &[Value]) -> Result<Va
             *pos = i;
         }
         let node = mespl_next_node(vm, this, map, k, v)?;
-        interp::call_virtual_general(vm, accept, "accept", "(Ljava/lang/Object;)V",
+        interp::call_virtual_general_st(vm, accept, "accept", "(Ljava/lang/Object;)V",
             &[Value::Ref(accept), Value::Ref(node)])?;
     }
     Ok(Value::null())
@@ -14642,15 +14695,15 @@ fn hmitr_make(vm: &mut Vm, args: &[Value], mode: u8) -> Result<Value, Throw> {
     // View classes hold their map in the synthetic outer-reference field
     // `this$0` (typed by the enclosing map class); the GGava boot also
     // accepts a plain `map` field for robustness.
-    let mut map = get_field_value_local(vm, view, "this$0", "Ljava/util/HashMap;");
+    let mut map = get_field_value_local_st(vm, view, "this$0", "Ljava/util/HashMap;");
     if matches!(map, Value::Ref(r) if r == NULL) {
-        map = get_field_value_local(vm, view, "this$0", "Ljava/util/LinkedHashMap;");
+        map = get_field_value_local_st(vm, view, "this$0", "Ljava/util/LinkedHashMap;");
     }
     if matches!(map, Value::Ref(r) if r == NULL) {
-        map = get_field_value_local(vm, view, "map", "Ljava/util/HashMap;");
+        map = get_field_value_local_st(vm, view, "map", "Ljava/util/HashMap;");
     }
     if matches!(map, Value::Ref(r) if r == NULL) {
-        map = get_field_value_local(vm, view, "map", "Ljava/util/LinkedHashMap;");
+        map = get_field_value_local_st(vm, view, "map", "Ljava/util/LinkedHashMap;");
     }
     let map = match map {
         Value::Ref(r) => r,
@@ -14667,6 +14720,18 @@ fn hmitr_make(vm: &mut Vm, args: &[Value], mode: u8) -> Result<Value, Throw> {
 
 pub(crate) fn get_field_value_local(vm: &mut Vm, r: Ref, name: &str, desc: &str) -> Value {
     let key = (vm.sid(name), vm.sid(desc));
+    get_field_value_local_key(vm, r, key)
+}
+
+/// Literal-name variant: (name, desc) are 'static, so the intern ids come
+/// from the sid_static pointer memo instead of a hash+probe per call. The
+/// hot natives (voxel shape merging) hit this billions of times per boot.
+pub(crate) fn get_field_value_local_st(vm: &mut Vm, r: Ref, name: &'static str, desc: &'static str) -> Value {
+    let key = (vm.sid_static(name), vm.sid_static(desc));
+    get_field_value_local_key(vm, r, key)
+}
+
+pub(crate) fn get_field_value_local_key(vm: &mut Vm, r: Ref, key: (u32, u32)) -> Value {
     let cls_idx = match vm.heap.get(r) {
         Some(Obj::Instance { class, .. }) => *class,
         _ => return Value::null(),
@@ -14832,7 +14897,7 @@ pub(crate) fn hm_for_each(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let consumer = args[1].as_ref();
     let pairs = hm_iter_order_refs(vm, this);
     for (k, v) in pairs {
-        interp::call_virtual_general(vm, consumer, "accept", "(Ljava/lang/Object;Ljava/lang/Object;)V",
+        interp::call_virtual_general_st(vm, consumer, "accept", "(Ljava/lang/Object;Ljava/lang/Object;)V",
             &[Value::Ref(consumer), Value::Ref(k), Value::Ref(v)])?;
     }
     Ok(Value::null())
@@ -14847,7 +14912,7 @@ pub(crate) fn hm_merge(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let new: Value = if matches!(old, Value::Ref(r) if r == NULL) {
         v
     } else {
-        let raw = interp::call_virtual_general(vm, remap, "apply", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+        let raw = interp::call_virtual_general_st(vm, remap, "apply", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
             &[Value::Ref(remap), old, v])?;
         box_remap_result(vm, raw)?
     };
@@ -14863,7 +14928,7 @@ pub(crate) fn hm_compute_if_absent(vm: &mut Vm, args: &[Value]) -> Result<Value,
     if !matches!(old, Value::Ref(r) if r == NULL) {
         return Ok(old);
     }
-    let v = interp::call_virtual_general(vm, fnobj, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;",
+    let v = interp::call_virtual_general_st(vm, fnobj, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;",
         &[Value::Ref(fnobj), Value::Ref(k)])?;
     hm_put(vm, &[Value::Ref(this), Value::Ref(k), v])?;
     Ok(v)
@@ -14888,7 +14953,7 @@ pub(crate) fn hm_compute(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let k = args[1].as_ref();
     let remap = args[2].as_ref();
     let old = hm_get(vm, &[Value::Ref(this), Value::Ref(k), Value::null()])?;
-    let raw = interp::call_virtual_general(vm, remap, "apply", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+    let raw = interp::call_virtual_general_st(vm, remap, "apply", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
         &[Value::Ref(remap), Value::Ref(k), old])?;
     let new = box_remap_result(vm, raw)?;
     if matches!(new, Value::Ref(r) if r == NULL) {
@@ -14907,7 +14972,7 @@ pub(crate) fn hm_compute_if_present(vm: &mut Vm, args: &[Value]) -> Result<Value
     if matches!(old, Value::Ref(r) if r == NULL) {
         return Ok(Value::null());
     }
-    let raw = interp::call_virtual_general(vm, remap, "apply", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+    let raw = interp::call_virtual_general_st(vm, remap, "apply", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
         &[Value::Ref(remap), Value::Ref(k), old])?;
     let new = box_remap_result(vm, raw)?;
     if matches!(new, Value::Ref(r) if r == NULL) {
@@ -14924,7 +14989,7 @@ pub(crate) fn hm_replace_all(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     // Snapshot entries, then re-put (compute-family semantics).
     let pairs = hm_snapshot(vm, this)?;
     for (k, v) in pairs.iter() {
-        let raw = interp::call_virtual_general(vm, remap, "apply", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+        let raw = interp::call_virtual_general_st(vm, remap, "apply", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
             &[Value::Ref(remap), *k, *v])?;
         let nv = box_remap_result(vm, raw)?;
         if matches!(nv, Value::Ref(r) if r == NULL) {
@@ -15911,7 +15976,7 @@ pub(crate) fn str_format_locale(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
 /// them; bind-on-deref closes that hole for every capture point.
 pub(crate) fn holder_ref_value(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
-    let cur = get_field_value_local(vm, this, "value", "Ljava/lang/Object;");
+    let cur = get_field_value_local_st(vm, this, "value", "Ljava/lang/Object;");
     if !cur.is_null() {
         return Ok(cur);
     }
@@ -15920,11 +15985,11 @@ pub(crate) fn holder_ref_value(vm: &mut Vm, args: &[Value]) -> Result<Value, Thr
     // NOT call getValue — the corpus getValue derefs the very holder we
     // are healing (byKey stores this same unbound instance), which
     // recurses straight into this native and dies on max_frames.
-    let key = get_field_value_local(vm, this, "key", "Lnet/minecraft/resources/ResourceKey;");
-    let owner = get_field_value_local(vm, this, "owner", "Lnet/minecraft/core/HolderOwner;");
+    let key = get_field_value_local_st(vm, this, "key", "Lnet/minecraft/resources/ResourceKey;");
+    let owner = get_field_value_local_st(vm, this, "owner", "Lnet/minecraft/core/HolderOwner;");
     if let Value::Ref(o) = owner {
         if o != NULL {
-            let bv = get_field_value_local(vm, o, "byValue", "Ljava/util/Map;");
+            let bv = get_field_value_local_st(vm, o, "byValue", "Ljava/util/Map;");
             if let Value::Ref(m) = bv {
                 if m != NULL {
                     let found = (|| -> Result<Option<Value>, Throw> {
@@ -16121,7 +16186,7 @@ fn spli_list(vm: &mut Vm, this: Ref) -> Ref {
 }
 
 fn spli_index(vm: &mut Vm, this: Ref) -> usize {
-    match get_field_value_local(vm, this, "index", "I") {
+    match get_field_value_local_st(vm, this, "index", "I") {
         Value::Int(i) => i.max(0) as usize,
         _ => 0,
     }
@@ -16141,7 +16206,7 @@ pub(crate) fn spli_get_fence(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
 
 pub(crate) fn spli_estimate_size(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
-    let fence = match get_field_value_local(vm, this, "fence", "I") {
+    let fence = match get_field_value_local_st(vm, this, "fence", "I") {
         Value::Int(i) if i >= 0 => i as usize,
         _ => {
             let list = spli_list(vm, this);
@@ -16164,7 +16229,7 @@ pub(crate) fn spli_try_advance(vm: &mut Vm, args: &[Value]) -> Result<Value, Thr
     }
     set_inst_field(vm, this, "index", "I", Value::Int((i + 1) as i32));
     if action != NULL {
-        interp::call_virtual_general(vm, action, "accept", "(Ljava/lang/Object;)V",
+        interp::call_virtual_general_st(vm, action, "accept", "(Ljava/lang/Object;)V",
             &[Value::Ref(action), Value::Ref(elems[i])])?;
     }
     Ok(Value::Int(1))
@@ -16179,7 +16244,7 @@ pub(crate) fn spli_for_each_remaining(vm: &mut Vm, args: &[Value]) -> Result<Val
     while i < elems.len() {
         set_inst_field(vm, this, "index", "I", Value::Int((i + 1) as i32));
         if action != NULL {
-            interp::call_virtual_general(vm, action, "accept", "(Ljava/lang/Object;)V",
+            interp::call_virtual_general_st(vm, action, "accept", "(Ljava/lang/Object;)V",
                 &[Value::Ref(action), Value::Ref(elems[i])])?;
         }
         i += 1;
@@ -16469,7 +16534,7 @@ pub(crate) fn rx_string_replace_first(vm: &mut Vm, args: &[Value]) -> Result<Val
 
 fn rx_matcher_pattern_ast(vm: &mut Vm, this: Ref) -> Result<ggava_runtime::regex::Regex, Throw> {
     // The real Matcher stores the pattern in `parentPattern`.
-    let p_r = match get_field_value_local(vm, this, "parentPattern", "Ljava/util/regex/Pattern;") {
+    let p_r = match get_field_value_local_st(vm, this, "parentPattern", "Ljava/util/regex/Pattern;") {
         Value::Ref(r) => r,
         _ => NULL,
     };
@@ -16480,7 +16545,7 @@ fn rx_matcher_pattern_ast(vm: &mut Vm, this: Ref) -> Result<ggava_runtime::regex
 }
 
 fn rx_matcher_text(vm: &mut Vm, this: Ref) -> Result<Vec<char>, Throw> {
-    let t_r = match get_field_value_local(vm, this, "text", "Ljava/lang/CharSequence;") {
+    let t_r = match get_field_value_local_st(vm, this, "text", "Ljava/lang/CharSequence;") {
         Value::Ref(r) => r,
         _ => NULL,
     };
