@@ -183,6 +183,10 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("getResource", "(Ljava/lang/String;)Ljava/net/URL;", cls_get_resource),
         ("toString", "()Ljava/lang/String;", cls_to_string),
         ("isInterface", "()Z", cls_is_interface),
+        // SunRsaSign's Provider$Service.getImplClass checks
+        // Modifier.isPublic(clazz.getModifiers()) before constructing the
+        // keygen impl; the classfile access flags ARE the modifier bits.
+        ("getModifiers", "()I", cls_get_modifiers),
         ("isPrimitive", "()Z", cls_is_primitive),
         ("isEnum", "()Z", cls_is_enum),
         ("isRecord", "()Z", cls_is_record),
@@ -6495,6 +6499,17 @@ fn perf_new_buffer(vm: &mut Vm, bytes: &[u8]) -> Result<Value, Throw> {
         m[i..i + bytes.len()].copy_from_slice(bytes);
     }
     Ok(buf)
+}
+
+/// java.lang.Class.getModifiers: the runtime class's access flags verbatim
+/// (ACC_* bits equal the java.lang.reflect.Modifier bits).
+pub(crate) fn cls_get_modifiers(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let mods = match vm.heap.get(this) {
+        Some(Obj::Class(idx)) => vm.classes.get(*idx).access as i32,
+        _ => 0,
+    };
+    Ok(Value::Int(mods))
 }
 
 pub(crate) fn perf_get_perf(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
