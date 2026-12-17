@@ -1992,6 +1992,12 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("write0", "(Ljava/io/FileDescriptor;JI)I", sock::sockdisp_write0),
         ("writev0", "(Ljava/io/FileDescriptor;JI)J", sock::sockdisp_writev0),
     ]);
+    add(&mut t, "sun/nio/ch/EventFD", &[
+        // EPollSelectorImpl's wakeup channel: eventfd(2) + write(1).
+        ("<init>", "()V", sock::eventfd_ctor),
+        ("efd", "()I", sock::eventfd_efd),
+        ("setEFD", "()V", sock::eventfd_set),
+    ]);
     add(&mut t, "sun/nio/ch/EPoll", &[
         ("eventSize", "()I", sock::epoll_event_size),
         ("eventsOffset", "()I", sock::epoll_events_offset),

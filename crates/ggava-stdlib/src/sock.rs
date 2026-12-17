@@ -55,6 +55,7 @@ struct PollFd {
 
 extern "C" {
     fn socket(domain: i32, ty: i32, proto: i32) -> i32;
+    fn eventfd(init: u32, flags: i32) -> i32;
     fn poll(fds: *mut PollFd, n: u64, timeout: i32) -> i32;
     fn getsockopt(fd: i32, level: i32, opt: i32, val: *mut i32, len: *mut u32) -> i32;
     fn getpeername(fd: i32, addr: *mut SockaddrIn, len: *mut u32) -> i32;
@@ -176,6 +177,50 @@ fn fd_num_ex(vm: &mut Vm, fd_ref: ggava_runtime::Ref) -> i32 {
         Some(Value::Int(x)) => x,
         _ => -1,
     }
+}
+
+// ---- sun.nio.ch.EventFD: Linux eventfd(2) wakeup channel -------------------
+
+const EFD_CLOEXEC: i32 = 0x80000;
+const EFD_NONBLOCK: i32 = 0x800;
+
+pub(crate) fn eventfd_ctor(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = unsafe { eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK) };
+    if fd < 0 {
+        return Err(throw_err(vm, "eventfd(2) failed"));
+    }
+    sock_fds().lock().unwrap().insert(fd);
+    vm.native_fields
+        .insert(args[0].as_ref(), vec![Value::Int(fd)]);
+    Ok(Value::null())
+}
+
+pub(crate) fn eventfd_efd(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = match vm.native_fields.get(&args[0].as_ref()) {
+        Some(f) if !f.is_empty() => match f[0] {
+            Value::Int(x) => x,
+            _ => -1,
+        },
+        _ => -1,
+    };
+    Ok(Value::Int(fd))
+}
+
+pub(crate) fn eventfd_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = match vm.native_fields.get(&args[0].as_ref()) {
+        Some(f) if !f.is_empty() => match f[0] {
+            Value::Int(x) => x,
+            _ => -1,
+        },
+        _ => -1,
+    };
+    if fd >= 0 {
+        let one: u64 = 1;
+        unsafe {
+            write(fd, one.to_ne_bytes().as_ptr(), 8);
+        }
+    }
+    Ok(Value::null())
 }
 
 pub(crate) fn net_socket0(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
