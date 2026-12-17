@@ -9928,43 +9928,81 @@ pub(crate) fn jla_enum_constants(vm: &mut Vm, args: &[Value]) -> Result<Value, T
 /// Class.getDeclaredField: build a real Field instance (name + type) from
 /// the class layout; miss returns null (mirrors NoSuchFieldException paths
 /// that check for null).
+/// Class mirror for a field descriptor: primitives via the same path as
+/// getPrimitiveClass, arrays/classes by slash-form resolve.
+fn field_type_mirror(vm: &mut Vm, desc: &str) -> Result<Ref, Throw> {
+    let name = match desc.as_bytes().first() {
+        Some(b'L') => desc[1..desc.len() - 1].to_string(),
+        Some(b'[') => desc.to_string(),
+        _ => {
+            // primitive: reuse getPrimitiveClass's mapping via its native
+            let cname = match desc {
+                "I" => "int", "J" => "long", "Z" => "bool", "B" => "byte",
+                "S" => "short", "C" => "char", "F" => "float", "D" => "double",
+                _ => "int",
+            };
+            let nr = vm.jstring_utf8(cname);
+            let cr = cls_primitive(vm, &[Value::Int(0), Value::Ref(nr)])?;
+            return Ok(cr.as_ref());
+        }
+    };
+    let idx = rcls(vm, &name)?;
+    Ok(vm.class_object(idx))
+}
+
 pub(crate) fn cls_get_declared_field(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let c = cls_idx_of(vm, args)?;
     let want = vm.str_to_string(args[1].as_ref());
-    let mut has_field = false;
+    // Capture the field's DESCRIPTOR (the real type), not the declaring class.
+    let mut fdesc: Option<String> = None;
     {
         let cls = vm.classes.get(c);
-        for (nid, _did, _desc) in cls.inst_layout.iter() {
+        for (nid, _did, desc) in cls.inst_layout.iter() {
             if vm.name_int(*nid) == want {
-                has_field = true;
+                fdesc = Some(desc.to_string());
                 break;
             }
         }
-        if !has_field {
-            for ((nid, _did), (_ci, _s)) in cls.static_idx.iter() {
+        if fdesc.is_none() {
+            for ((nid, _did), (ci, s)) in cls.static_idx.iter() {
                 if vm.name_int(*nid) == want {
-                    has_field = true;
+                    fdesc = Some(vm.classes.get(*ci).statics[*s as usize].desc.clone());
                     break;
                 }
             }
         }
     }
-    let found: Option<Value> = if has_field {
-        Some(Value::Ref(vm.class_object(c)))
-    } else {
-        None
+    let desc_s = match fdesc {
+        Some(d) => d,
+        None => {
+            return Err(throw_new(
+                vm,
+                "java/lang/NoSuchFieldException",
+                Some(&want),
+            ));
+        }
     };
-    let cls_r = match found {
-        Some(v) => v.as_ref(),
-        None => return Ok(Value::null()),
-    };
+    let type_r = field_type_mirror(vm, &desc_s)?;
     let f_idx = rcls(vm, "java/lang/reflect/Field")?;
     let fields = default_instance(vm, f_idx);
     let fr = vm.alloc(Obj::Instance { class: f_idx, fields });
     let name_r = vm.jstring_utf8(&want);
     set_inst_field(vm, fr, "name", "Ljava/lang/String;", Value::Ref(name_r));
-    set_inst_field(vm, fr, "type", "Ljava/lang/Class;", Value::Ref(cls_r));
-    set_inst_field(vm, fr, "clazz", "Ljava/lang/Class;", Value::Ref(cls_r));
+    set_inst_field(vm, fr, "type", "Ljava/lang/Class;", Value::Ref(type_r));
+    let cc = vm.class_object(c);
+    set_inst_field(vm, fr, "clazz", "Ljava/lang/Class;", Value::Ref(cc));
+    // Field flags live in the classfile, not the merged layout: the ARFU
+    // ctor rejects non-volatile fields, so mirror the real ACC_* bits.
+    let mods = match &vm.classes.get(c).body {
+        ggava_runtime::class::ClassBody::Java(cf) => cf
+            .fields
+            .iter()
+            .find(|f| f.name == want)
+            .map(|f| f.access as i32)
+            .unwrap_or(0),
+        _ => 0,
+    };
+    set_inst_field(vm, fr, "modifiers", "I", Value::Int(mods));
     Ok(Value::Ref(fr))
 }
 
