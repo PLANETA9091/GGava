@@ -1305,6 +1305,25 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     add(&mut t, "java/lang/Character", &[
         ("getName", "(I)Ljava/lang/String;", char_get_name),
     ]);
+    add(&mut t, "java/math/BigInteger", &[
+        // The interpreted JDK-25 hex/decimal parse path drops interior zero
+        // words under GGava (b98: P-256 "…0001 00000000×4 ffffffff…" parsed
+        // as "…0001 0000 ffffffff…" → EllipticCurve.checkValidity rejected
+        // every real curve → SunEC.<clinit> blew up in the boot keypair
+        // step). Parse/normalize in Rust instead; arithmetic stays
+        // interpreted (correct given a correct mag).
+        ("<init>", "(Ljava/lang/String;I)V", bigint_init_str_radix),
+        ("<init>", "(Ljava/lang/String;)V", bigint_init_str_radix10),
+        // compareTo/toString/equals as natives too: the interpreted corpus
+        // bodies mis-execute under GGava on multi-word mags (compareTo
+        // returned 0 for p vs p-3 — the boot's EllipticCurve.checkValidity
+        // "first coefficient is too large" — while a hand-written replica
+        // of the same loop is exact; arithmetic itself stays interpreted).
+        ("compareTo", "(Ljava/math/BigInteger;)I", bigint_compare_to),
+        ("toString", "(I)Ljava/lang/String;", bigint_to_string),
+        ("toString", "()Ljava/lang/String;", bigint_to_string10),
+        ("equals", "(Ljava/lang/Object;)Z", bigint_equals),
+    ]);
     add(&mut t, "java/lang/Runtime", &[
         ("availableProcessors", "()I", rt_available_processors),
         ("maxMemory", "()J", rt_max_memory),
@@ -6312,6 +6331,285 @@ fn fill_random(bytes: &mut [i8]) {
             *b = x as i8;
         }
     }
+}
+
+// ---- java.math.BigInteger string parsing (native) --------------------------
+
+/// Parse sign + digits (radix 2..=36) into little-endian u32 words via
+/// multiply-and-add; returns (words, signum). NumberFormatException on any
+/// invalid digit, mirroring the JDK ctor.
+fn bigint_parse_words(s: &str, radix: u32) -> Result<(Vec<u32>, i32), String> {
+    if !(2..=36).contains(&radix) {
+        return Err(format!("Radix out of range: {}", radix));
+    }
+    let mut chars = s.chars().peekable();
+    let mut sign = 1i32;
+    match chars.peek() {
+        Some('-') => {
+            sign = -1;
+            chars.next();
+        }
+        Some('+') => {
+            chars.next();
+        }
+        _ => {}
+    }
+    let mut words: Vec<u32> = Vec::new(); // little-endian
+    let mut any = false;
+    for c in chars {
+        let d = match c.to_digit(36) {
+            Some(d) if d < radix => d as u64,
+            _ => return Err(format!("Illegal digit {}", c)),
+        };
+        any = true;
+        let mut carry = d;
+        for w in words.iter_mut() {
+            let v = (*w as u64) * radix as u64 + carry;
+            *w = v as u32;
+            carry = v >> 32;
+        }
+        while carry > 0 {
+            words.push(carry as u32);
+            carry >>= 32;
+        }
+    }
+    if !any {
+        return Err("Zero length BigInteger".to_string());
+    }
+    while words.last() == Some(&0) {
+        words.pop();
+    }
+    let signum = if words.is_empty() { 0 } else { sign };
+    Ok((words, signum))
+}
+
+pub(crate) fn bigint_init_str_radix(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let s = match args[1] {
+        Value::Ref(r) if r != NULL => vm.str_to_string(r),
+        _ => String::new(),
+    };
+    let radix = if args.len() > 2 { args[2].as_int().max(0) as u32 } else { 10 };
+    let (words, signum) = match bigint_parse_words(&s, radix) {
+        Ok(v) => v,
+        Err(e) => {
+            return Err(throw_new(
+                vm,
+                "java/lang/NumberFormatException",
+                Some(&format!("For input string: \"{}\" — {}", s, e)),
+            ));
+        }
+    };
+    // Java mag is big-endian: reverse the little-endian words.
+    let mut mag = words;
+    mag.reverse();
+    let mag: Vec<i32> = mag.into_iter().map(|w| w as i32).collect();
+    let arr = vm.alloc(Obj::IntArray(mag));
+    set_inst_field(vm, this, "mag", "[I", Value::Ref(arr));
+    set_inst_field(vm, this, "signum", "I", Value::Int(signum));
+    Ok(Value::null())
+}
+
+pub(crate) fn bigint_init_str_radix10(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    bigint_init_str_radix(vm, args)
+}
+
+/// Read (mag words little-endian, signum) from a BigInteger instance.
+fn bigint_repr(vm: &mut Vm, r: Ref) -> (Vec<u32>, i32) {
+    let mag = match get_inst_field_st(vm, r, "mag", "[I") {
+        Some(Value::Ref(ar)) if ar != NULL => match vm.heap.get(ar) {
+            Some(Obj::IntArray(v)) => {
+                let mut w: Vec<u32> = v.iter().map(|&x| x as u32).collect();
+                w.reverse(); // Java mag big-endian -> little-endian
+                w
+            }
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    let signum = match get_inst_field_st(vm, r, "signum", "I") {
+        Some(Value::Int(s)) => s,
+        _ => 0,
+    };
+    (mag, signum)
+}
+
+pub(crate) fn bigint_compare_to(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let (m1, s1) = bigint_repr(vm, args[0].as_ref());
+    let (m2, s2) = bigint_repr(vm, args[1].as_ref());
+    let mut r = if s1 != s2 {
+        if s1 > s2 { 1 } else { -1 }
+    } else if s1 == 0 {
+        0
+    } else {
+        let (mut c, n1, n2) = (0i32, m1.len(), m2.len());
+        if n1 != n2 {
+            c = if n1 > n2 { 1 } else { -1 };
+        } else {
+            for i in (0..n1).rev() {
+                if m1[i] != m2[i] {
+                    c = if (m1[i] as u64) < (m2[i] as u64) { -1 } else { 1 };
+                    break;
+                }
+            }
+        }
+        if s1 > 0 { c } else { -c }
+    };
+    r = r.clamp(-1, 1);
+    Ok(Value::Int(r))
+}
+
+pub(crate) fn bigint_equals(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let (m1, s1) = bigint_repr(vm, args[0].as_ref());
+    let same = match args[1] {
+        Value::Ref(r) if r != NULL => {
+            let (m2, s2) = bigint_repr(vm, r);
+            s1 == s2 && m1 == m2
+        }
+        _ => false,
+    };
+    Ok(Value::Int(same as i32))
+}
+
+/// magnitude -> string for arbitrary radix: power-of-two radices extract
+/// digits per word; others use repeated div-mod by radix^n groups.
+fn bigint_mag_to_string(mag_le: &[u32], radix: u32) -> String {
+    if mag_le.is_empty() {
+        return "0".to_string();
+    }
+    let k = radix.trailing_zeros();
+    if (1u32 << k) == radix {
+        let bits = k as usize;
+        let mask = (1u32 << bits) - 1;
+        let mut s = String::new();
+        let mut started = false;
+        for w in mag_le.iter().rev() {
+            let mut i = 32 - bits;
+            loop {
+                let d = (w >> i) & mask;
+                if started || d != 0 {
+                    started = true;
+                    s.push(char::from_digit(d, radix).unwrap_or('0'));
+                }
+                if i == 0 {
+                    break;
+                }
+                i -= bits;
+            }
+        }
+        if !started {
+            s.push('0');
+        }
+        return s;
+    }
+    let mut words: Vec<u32> = mag_le.to_vec();
+    let mut groups: Vec<u32> = Vec::new();
+    let mut chunk = radix as u64;
+    let mut per = 1u32;
+    while chunk * (radix as u64) <= u32::MAX as u64 {
+        chunk *= radix as u64;
+        per += 1;
+    }
+    while !words.is_empty() {
+        let mut rem: u64 = 0;
+        for w in words.iter_mut().rev() {
+            let v = (rem << 32) | *w as u64;
+            *w = (v / chunk) as u32;
+            rem = v % chunk;
+        }
+        while words.last() == Some(&0) {
+            words.pop();
+        }
+        groups.push(rem as u32);
+    }
+    let mut s = String::new();
+    for (i, g) in groups.iter().enumerate().rev() {
+        if i == groups.len() - 1 {
+            let mut t = String::new();
+            let mut v = *g;
+            loop {
+                t.push(char::from_digit(v % radix, radix).unwrap_or('0'));
+                v /= radix;
+                if v == 0 {
+                    break;
+                }
+            }
+            s.push_str(t.chars().rev().collect::<String>().as_str());
+        } else {
+            let mut t = String::new();
+            let mut v = *g;
+            for _ in 0..per {
+                t.push(char::from_digit(v % radix, radix).unwrap_or('0'));
+                v /= radix;
+            }
+            s.push_str(t.chars().rev().collect::<String>().as_str());
+        }
+    }
+    s
+}
+
+pub(crate) fn bigint_to_string(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let (mag, signum) = bigint_repr(vm, args[0].as_ref());
+    let radix = args[1].as_int().max(0) as u32;
+    let body = if radix == 10 {
+        bigint_mag_to_string_dec(&mag)
+    } else if radix == 16 {
+        bigint_mag_to_string_hex(&mag)
+    } else {
+        bigint_mag_to_string(&mag, radix.max(2).min(36))
+    };
+    let s = if signum < 0 && body != "0" { format!("-{}", body) } else { body };
+    let r = vm.jstring_utf8(&s);
+    Ok(Value::Ref(r))
+}
+
+pub(crate) fn bigint_to_string10(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    bigint_to_string(vm, args)
+}
+
+/// decimal: repeated div-mod by 1e9 groups.
+fn bigint_mag_to_string_dec(mag_le: &[u32]) -> String {
+    if mag_le.is_empty() {
+        return "0".to_string();
+    }
+    let mut words: Vec<u32> = mag_le.to_vec();
+    let mut groups: Vec<u32> = Vec::new();
+    const RAD_POW: u64 = 1_000_000_000;
+    while !words.is_empty() {
+        let mut rem: u64 = 0;
+        for w in words.iter_mut().rev() {
+            let v = (rem << 32) | *w as u64;
+            *w = (v / RAD_POW) as u32;
+            rem = v % RAD_POW;
+        }
+        while words.last() == Some(&0) {
+            words.pop();
+        }
+        groups.push(rem as u32);
+    }
+    let mut s = String::new();
+    for (i, g) in groups.iter().enumerate().rev() {
+        let gs = if i == groups.len() - 1 {
+            format!("{}", g)
+        } else {
+            format!("{:09}", g)
+        };
+        s.push_str(&gs);
+    }
+    s
+}
+
+/// hex: 8 hex digits per u32 word, high word unpadded.
+fn bigint_mag_to_string_hex(mag_le: &[u32]) -> String {
+    if mag_le.is_empty() {
+        return "0".to_string();
+    }
+    let mut it = mag_le.iter().rev();
+    let mut s = format!("{:x}", *it.next().unwrap());
+    for w in it {
+        s.push_str(&format!("{:08x}", w));
+    }
+    s
 }
 
 pub(crate) fn secrand_init0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {

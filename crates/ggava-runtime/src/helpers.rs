@@ -144,6 +144,25 @@ pub fn alloc_prim_array(vm: &mut Vm, at: u8, n: usize) -> Ref {
 /// invokespecial-style lookup: exact declaration on `class_idx`, else its
 /// merged vtable.
 pub fn lookup_special(vm: &mut Vm, class_idx: u32, name: &str, desc: &str) -> Option<MSlot> {
+    // Native overrides win even for methods the classfile declares: ctors
+    // and private impls are resolved here (not through the vtable), so
+    // without this check replaced ctors like BigInteger.<init>(String,int)
+    // would still run their (broken under GGava) interpreted bodies.
+    if let Some(nk) = vm
+        .native_overrides
+        .get(vm.classes.get(class_idx).name.to_string().as_str())
+        .and_then(|o| o.get(&(name.to_string(), desc.to_string())))
+        .copied()
+    {
+        return Some(MSlot {
+            class_idx: u32::MAX,
+            method_idx: 0,
+            flags: ggava_classfile::acc::PUBLIC,
+            name_id: vm.sid(name),
+            desc_id: vm.sid(desc),
+            kind: nk,
+        });
+    }
     let key = (vm.sid(name), vm.sid(desc));
     let cls = vm.classes.get(class_idx);
     let hit = if let Some(&mi) = cls.method_index.get(&key) {
