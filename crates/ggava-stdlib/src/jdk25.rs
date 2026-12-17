@@ -1314,6 +1314,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         // a static; the ReflectionFactory accessor path is unimplemented, so
         // resolve the field directly from the heap.
         ("get", "(Ljava/lang/Object;)Ljava/lang/Object;", field_get),
+        ("set", "(Ljava/lang/Object;Ljava/lang/Object;)V", field_set),
     ]);
     add(&mut t, "jdk/internal/perf/Perf", &[
         // PerfCounter.<clinit> runs inside the interpreted RSA keygen load
@@ -10025,6 +10026,89 @@ pub(crate) fn cls_get_declared_field(vm: &mut Vm, args: &[Value]) -> Result<Valu
 fn unsafe_singleton() -> &'static std::sync::Mutex<Option<ggava_runtime::Ref>> {
     static M: std::sync::Mutex<Option<ggava_runtime::Ref>> = std::sync::Mutex::new(None);
     &M
+}
+
+/// Unbox a wrapper for primitive fields (Integer.value etc.).
+fn unbox_value(vm: &mut Vm, v: Value, desc: &str) -> Value {
+    if !matches!(desc, "I" | "J" | "Z" | "B" | "S" | "C" | "F" | "D") {
+        return v;
+    }
+    let r = v.as_ref();
+    if r == NULL {
+        return v;
+    }
+    match desc {
+        "I" | "Z" | "B" | "S" | "C" => {
+            let f = desc_to_value_field(vm, r, "I");
+            f.unwrap_or(v)
+        }
+        "J" => desc_to_value_field(vm, r, "J").unwrap_or(v),
+        "F" => desc_to_value_field(vm, r, "F").unwrap_or(v),
+        "D" => desc_to_value_field(vm, r, "D").unwrap_or(v),
+        _ => v,
+    }
+}
+
+fn desc_to_value_field(vm: &mut Vm, r: ggava_runtime::Ref, desc: &str) -> Option<Value> {
+    Some(ggava_runtime::helpers::get_instance_field(vm, r, "value", desc))
+}
+
+/// java.lang.reflect.Field.set: mirror of field_get (statics via static_idx,
+/// instances via the receiver's inst_idx), unboxing wrapper values.
+pub(crate) fn field_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fr = args[0].as_ref();
+    let (c, desc) = match vm.native_fields.get(&fr) {
+        Some(f) if f.len() >= 2 => {
+            let cc = match f[0] {
+                Value::Long(x) => x as u32,
+                _ => 0,
+            };
+            let d = match f[1] {
+                Value::Ref(r) if r != NULL => vm.str_to_string(r),
+                _ => String::new(),
+            };
+            (cc, d)
+        }
+        _ => (0, String::new()),
+    };
+    let name = match get_instance_field(vm, fr, "name", "Ljava/lang/String;") {
+        Value::Ref(r) if r != NULL => vm.str_to_string(r),
+        _ => String::new(),
+    };
+    let key = (vm.sid(&name), vm.sid(&desc));
+    let obj = args[1].as_ref();
+    let v = unbox_value(vm, args[2], &desc);
+    if obj == NULL {
+        let (ci, s) = vm
+            .classes
+            .get(c)
+            .static_idx
+            .get(&key)
+            .copied()
+            .ok_or_else(|| throw_new(vm, "java/lang/NullPointerException", Some(&name)))?;
+        vm.classes.get_mut(ci).statics[s as usize].value = v;
+        return Ok(Value::null());
+    }
+    let rc = vm
+        .heap
+        .class_of(obj)
+        .ok_or_else(|| throw_new(vm, "java/lang/NullPointerException", None))?;
+    let off = vm
+        .classes
+        .get(rc)
+        .inst_idx
+        .get(&key)
+        .copied()
+        .ok_or_else(|| throw_new(vm, "java/lang/IllegalArgumentException", Some(&name)))?;
+    match vm.heap.get_mut(obj) {
+        Some(Obj::Instance { fields, .. }) => {
+            if (off as usize) < fields.len() {
+                fields[off as usize] = v;
+            }
+        }
+        _ => return Err(throw_new(vm, "java/lang/IllegalArgumentException", Some(&name))),
+    }
+    Ok(Value::null())
 }
 
 /// Box a raw statics Value for reflection's Object-returning Field.get.
