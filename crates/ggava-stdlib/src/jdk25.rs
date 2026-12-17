@@ -1291,6 +1291,10 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     add(&mut t, "java/lang/invoke/MethodHandle", &[
         ("invoke", "([Ljava/lang/Object;)Ljava/lang/Object;", mh_unreachable),
         ("invokeExact", "([Ljava/lang/Object;)Ljava/lang/Object;", mh_unreachable),
+        // Signature-polymorphic keys: the interp's itable-miss walk routes
+        // any invoke/invokeExact desc here (stash-driven dispatch).
+        ("invoke", "POLYMORPHIC", mh_invoke_dynamic),
+        ("invokeExact", "POLYMORPHIC", mh_invoke_dynamic),
     ]);
 
     // ---------- jdk.internal misc ----------
@@ -1686,8 +1690,19 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
             e.insert((format!("addAndGet"), format!("([BI{ret}){ret}")), MethodKind::Native(vh_view_get_and_add));
         }
     }
+    add(&mut t, "java/lang/invoke/MethodHandles$Lookup", &[
+        // Netty's JDKAccess builds handles for static fence helpers
+        // (VarHandle.acquireFence / acquireFenceFallback); build a handle
+        // mirror with the target slot stashed in native_fields.
+        ("findStatic", "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;", mh_find_static),
+    ]);
     add(&mut t, "java/lang/invoke/MethodHandleNatives", &[
         ("registerNatives", "()V", obj_register_natives),
+        // MethodHandles.Lookup.findStatic resolves through this. Netty's
+        // ConcurrentSkipListIntObjMultimap.<clinit> wraps the lookup in a
+        // catch of ReflectiveOperationException with a reflective fallback —
+        // refuse as IllegalAccessException so that fallback runs.
+        ("resolve", "(Ljava/lang/invoke/MemberName;Ljava/lang/Class;IZ)Ljava/lang/invoke/MemberName;", mh_resolve_refuse),
     ]);
     add(&mut t, "java/lang/ThreadLocal", &[
         ("get", "()Ljava/lang/Object;", tl_get),
@@ -2060,10 +2075,11 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("getDoubleAt", "(I)D", cp_double_at),
     ]);
     add(&mut t, "sun/nio/ch/EventFD", &[
-        // EPollSelectorImpl's wakeup channel: eventfd(2) + write(1).
-        ("<init>", "()V", sock::eventfd_ctor),
+        // EPollSelectorImpl's wakeup channel: eventfd0 creates the fd, set0
+        // writes the wakeup count; the interpreted ctor stores `efd`.
+        ("eventfd0", "()I", sock::eventfd_create),
+        ("set0", "(I)I", sock::eventfd_set0),
         ("efd", "()I", sock::eventfd_efd),
-        ("setEFD", "()V", sock::eventfd_set),
     ]);
     add(&mut t, "sun/nio/ch/EPoll", &[
         ("eventSize", "()I", sock::epoll_event_size),
@@ -14040,6 +14056,146 @@ pub(crate) fn vh_compare_and_set(vm: &mut Vm, args: &[Value]) -> Result<Value, T
         Ok(Value::Int(1))
     } else {
         Ok(Value::Int(0))
+    }
+}
+
+/// MethodHandles.Lookup.findStatic: build a handle mirror bound to the
+/// target's (class_idx, method_idx); the POLYMORPHIC invoke dispatcher
+/// unwinds it at the call site.
+pub(crate) fn mh_find_static(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let cidx = match vm.heap.get(args[1].as_ref()) {
+        Some(Obj::Class(i)) => *i,
+        _ => {
+            return Err(throw_new(
+                vm,
+                "java/lang/IllegalAccessException",
+                Some("findStatic: not a class"),
+            ))
+        }
+    };
+    let mname = vm.str_to_string(args[2].as_ref());
+    let key = vm.sid(&mname);
+    let slot = {
+        let cls = vm.classes.get(cidx);
+        cls.method_index
+            .iter()
+            .find(|(k, _)| k.0 == key)
+            .map(|(_, &mi)| cls.methods[mi as usize])
+    };
+    let slot = match slot {
+        Some(s) if s.flags & ggava_classfile::acc::STATIC != 0 => s,
+        _ => {
+            return Err(throw_new(
+                vm,
+                "java/lang/NoSuchMethodException",
+                Some(&mname),
+            ))
+        }
+    };
+    let h_idx = rcls(vm, "java/lang/invoke/MethodHandle")?;
+    let inst = alloc_instance(vm, h_idx);
+    vm.native_fields.insert(inst, vec![
+        Value::Long(slot.class_idx as i64),
+        Value::Long(slot.method_idx as i64),
+    ]);
+    Ok(Value::Ref(inst))
+}
+
+/// MethodHandle.invoke/invokeExact (POLYMORPHIC): dispatch to the stashed
+/// static target; the call site's polymorphic desc maps 1:1 to the target's
+/// params, so args[1..] are the real arguments.
+pub(crate) fn mh_invoke_dynamic(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let (ci, mi) = match vm.native_fields.get(&args[0].as_ref()) {
+        Some(f) if f.len() >= 2 => match (f[0], f[1]) {
+            (Value::Long(a), Value::Long(b)) => (a as u32, b as u32),
+            _ => return Err(throw_new(vm, "java/lang/InternalError", Some("handle stash"))),
+        },
+        _ => return Err(throw_new(vm, "java/lang/InternalError", Some("handle stash"))),
+    };
+    let slot = vm.classes.get(ci).methods[mi as usize];
+    let rest: Vec<Value> = args[1..].to_vec();
+    ggava_runtime::interp::call_slot(vm, slot, &rest)
+}
+
+/// MethodHandleNatives.resolve: validate the member exists and hand the
+/// MemberName back so the interpreted Lookup machinery proceeds. Refusal
+/// throws IllegalAccessException (a ReflectiveOperationException — netty's
+/// JDKAccess fallback catches that exact type).
+pub(crate) fn mh_resolve_refuse(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // args: (MemberName m, Class caller, int lookupMode, boolean forbid)
+    let mn = args[1].as_ref();
+    let (cls_idx, mname, mdesc) = {
+        let name = match get_instance_field(vm, mn, "name", "Ljava/lang/String;") {
+            Value::Ref(r) if r != NULL => Some(Value::Ref(r)),
+            _ => None,
+        };
+        let cls = get_instance_field(vm, mn, "clazz", "Ljava/lang/Class;");
+        match (name, cls) {
+            (Some(Value::Ref(n)), Value::Ref(c)) if n != NULL && c != NULL => {
+                let cname = vm.str_to_string(n);
+                let cidx = match vm.heap.get(c) {
+                    Some(Obj::Class(i)) => Some(*i),
+                    _ => None,
+                };
+                (cidx, cname, String::new())
+            }
+            _ => (None, String::new(), String::new()),
+        }
+    };
+    let _ = mdesc;
+    // MemberName flag constants (JDK internal): the low 16 bits are ACC_*
+    // modifier bits, MN_IS_METHOD/… mark the member kind, bits 24-27 the
+    // reference kind (REF_invokeStatic=4, REF_invokeVirtual=5,
+    // REF_getField=1, REF_putStatic=3).
+    const MN_IS_METHOD: i32 = 0x0001_0000;
+    const MN_IS_FIELD: i32 = 0x0004_0000;
+    const REF_KIND_SHIFT: i32 = 24;
+    let acc_static: i32 = 0x0008;
+    match cls_idx {
+        Some(idx) if !mname.is_empty() => {
+            let key = vm.sid(&mname);
+            // Methods first (findStatic path), then static fields.
+            let mslot = {
+                let cls = vm.classes.get(idx);
+                cls.method_index
+                    .iter()
+                    .find(|(k, _)| k.0 == key)
+                    .map(|(_, &mi)| cls.methods[mi as usize])
+            };
+            if let Some(slot) = mslot {
+                let is_static = slot.flags & ggava_classfile::acc::STATIC != 0;
+                let ref_kind = if is_static { 4 } else { 5 };
+                let flags = (slot.flags as i32)
+                    | MN_IS_METHOD
+                    | (ref_kind << REF_KIND_SHIFT);
+                set_inst_field(vm, mn, "flags", "I", Value::Int(flags));
+                return Ok(Value::Ref(mn));
+            }
+            let fs = {
+                let cls = vm.classes.get(idx);
+                cls.static_idx
+                    .iter()
+                    .find(|(k, _)| k.0 == key)
+                    .map(|(_, (ci, s))| (*ci, *s))
+            };
+            if let Some(_) = fs {
+                // StaticSlot carries no access flags; statics are static.
+                let flags = acc_static | MN_IS_FIELD | (1 << REF_KIND_SHIFT);
+                set_inst_field(vm, mn, "flags", "I", Value::Int(flags));
+                return Ok(Value::Ref(mn));
+            }
+            Err(throw_new(
+                vm,
+                "java/lang/NoSuchMethodException",
+                Some(&mname),
+            ))
+        }
+        Some(_) => Ok(Value::Ref(mn)),
+        None => Err(throw_new(
+            vm,
+            "java/lang/IllegalAccessException",
+            Some("GGava: method handle resolve refused"),
+        )),
     }
 }
 

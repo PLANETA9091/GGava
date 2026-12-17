@@ -1338,6 +1338,7 @@ fn virtual_slot_for(vm: &mut Vm, recv: Ref, nid: Sid, did: Sid) -> Result<MSlot,
                 let key_s = (vm.name_int(nid).to_string(), vm.name_int(did).to_string());
                 let mut cur: Option<u32> = Some(class_idx);
                 let mut vh_norm_tried = false;
+                let mut mh_poly_tried = false;
                 while let Some(c) = cur {
                     let cname = vm.classes.get(c).name.to_string();
                     if std::env::var("GGAVA_OVR").ok().as_deref() == Some("2") {
@@ -1356,6 +1357,30 @@ fn virtual_slot_for(vm: &mut Vm, recv: Ref, nid: Sid, did: Sid) -> Result<MSlot,
                                 kind: nk,
                             };
                             return Ok(slot);
+                        }
+                    }
+                    // Signature-polymorphic MethodHandle.invoke sites carry
+                    // an unbounded desc; the POLYMORPHIC key routes them to
+                    // one dynamic dispatcher (stash-driven).
+                    if cname == "java/lang/invoke/MethodHandle" && !mh_poly_tried {
+                        mh_poly_tried = true;
+                        let mname = vm.name_int(nid);
+                        if mname == "invoke" || mname == "invokeExact" {
+                            let poly_key = (mname.to_string(), "POLYMORPHIC".to_string());
+                            if let Some(&nk) = vm
+                                .native_overrides
+                                .get("java/lang/invoke/MethodHandle")
+                                .and_then(|ov| ov.get(&poly_key))
+                            {
+                                return Ok(MSlot {
+                                    class_idx: u32::MAX,
+                                    method_idx: 0,
+                                    flags: ggava_classfile::acc::PUBLIC,
+                                    name_id: nid,
+                                    desc_id: did,
+                                    kind: nk,
+                                });
+                            }
                         }
                     }
                     // Signature-polymorphic VarHandle call sites carry the

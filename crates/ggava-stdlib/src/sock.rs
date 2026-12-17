@@ -184,43 +184,34 @@ fn fd_num_ex(vm: &mut Vm, fd_ref: ggava_runtime::Ref) -> i32 {
 const EFD_CLOEXEC: i32 = 0x80000;
 const EFD_NONBLOCK: i32 = 0x800;
 
-pub(crate) fn eventfd_ctor(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+/// eventfd0(): create the descriptor; the interpreted ctor stores it in the
+/// instance field `efd`.
+pub(crate) fn eventfd_create(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
     let fd = unsafe { eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK) };
     if fd < 0 {
         return Err(throw_err(vm, "eventfd(2) failed"));
     }
     sock_fds().lock().unwrap().insert(fd);
-    vm.native_fields
-        .insert(args[0].as_ref(), vec![Value::Int(fd)]);
-    Ok(Value::null())
-}
-
-pub(crate) fn eventfd_efd(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
-    let fd = match vm.native_fields.get(&args[0].as_ref()) {
-        Some(f) if !f.is_empty() => match f[0] {
-            Value::Int(x) => x,
-            _ => -1,
-        },
-        _ => -1,
-    };
     Ok(Value::Int(fd))
 }
 
-pub(crate) fn eventfd_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
-    let fd = match vm.native_fields.get(&args[0].as_ref()) {
-        Some(f) if !f.is_empty() => match f[0] {
-            Value::Int(x) => x,
-            _ => -1,
-        },
-        _ => -1,
-    };
+/// set0(efd): write 1 (the wakeup count), return the fd.
+pub(crate) fn eventfd_set0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fd = args[1].as_int();
     if fd >= 0 {
         let one: u64 = 1;
         unsafe {
             write(fd, one.to_ne_bytes().as_ptr(), 8);
         }
     }
-    Ok(Value::null())
+    Ok(Value::Int(fd))
+}
+
+pub(crate) fn eventfd_efd(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    match ggava_runtime::helpers::get_instance_field(vm, args[0].as_ref(), "efd", "I") {
+        Value::Int(x) => Ok(Value::Int(x)),
+        _ => Ok(Value::Int(-1)),
+    }
 }
 
 pub(crate) fn net_socket0(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
