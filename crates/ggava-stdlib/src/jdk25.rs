@@ -1305,6 +1305,19 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     add(&mut t, "java/lang/Character", &[
         ("getName", "(I)Ljava/lang/String;", char_get_name),
     ]);
+    add(&mut t, "jdk/internal/perf/Perf", &[
+        // PerfCounter.<clinit> runs inside the interpreted RSA keygen load
+        // path; getPerf + the create* natives back the counters with real
+        // direct ByteBuffers so the interpreted PerfCounter machinery works.
+        ("getPerf", "()Ljdk/internal/perf/Perf;", perf_get_perf),
+        ("registerNatives", "()V", thread_noop),
+        ("createLong", "(Ljava/lang/String;IIJ)Ljava/nio/ByteBuffer;", perf_create_long),
+        ("createByteArray", "(Ljava/lang/String;II[BI)Ljava/nio/ByteBuffer;", perf_create_byte_array),
+        ("createString", "(Ljava/lang/String;IILjava/lang/String;I)Ljava/nio/ByteBuffer;", perf_create_string),
+        ("createString", "(Ljava/lang/String;IILjava/lang/String;)Ljava/nio/ByteBuffer;", perf_create_string),
+        ("highResCounter", "()J", perf_high_res),
+        ("highResFrequency", "()J", perf_high_res),
+    ]);
     add(&mut t, "java/math/BigInteger", &[
         // The interpreted JDK-25 hex/decimal parse path drops interior zero
         // words under GGava (b98: P-256 "…0001 00000000×4 ffffffff…" parsed
@@ -6442,13 +6455,104 @@ pub(crate) fn cl_find_loaded(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     }
 }
 
-/// ClassLoader.findClass: resolve through GGava's authoritative loader and
-/// hand back the class mirror (throws ClassNotFoundException like the JDK).
-pub(crate) fn cl_find_class(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
-    let name = match args[1] {
+// ---- jdk.internal.perf.Perf: counters backed by direct ByteBuffers ---------
+
+/// call a static method through the smap (no generic helper exists).
+fn perf_call_static(vm: &mut Vm, cls: &str, m: &str, d: &str, args: &[Value]) -> Result<Value, Throw> {
+    let idx = vm.resolve_class(cls).map_err(|_| Throw::new(NULL))?;
+    vm.ensure_init(idx)?;
+    let key = (vm.sid(m), vm.sid(d));
+    let slot = vm
+        .classes
+        .get(idx)
+        .smap
+        .get(&key)
+        .copied()
+        .ok_or_else(|| Throw::new(NULL))?;
+    ggava_runtime::interp::call_slot(vm, slot, args)
+}
+
+/// allocateDirect(n) then write `bytes` into its native memory at 0.
+fn perf_new_buffer(vm: &mut Vm, bytes: &[u8]) -> Result<Value, Throw> {
+    let buf = perf_call_static(
+        vm,
+        "java/nio/ByteBuffer",
+        "allocateDirect",
+        "(I)Ljava/nio/ByteBuffer;",
+        &[Value::Int(bytes.len() as i32)],
+    )?;
+    let r = buf.as_ref();
+    let addr = match ggava_runtime::helpers::get_instance_field(vm, r, "address", "J") {
+        Value::Long(a) => a as u64,
+        _ => 0,
+    };
+    if addr != 0 {
+        let mut m = native_mem().lock().unwrap();
+        let i = nm_idx(addr);
+        if i + bytes.len() > m.len() {
+            m.resize(i + bytes.len(), 0);
+        }
+        m[i..i + bytes.len()].copy_from_slice(bytes);
+    }
+    Ok(buf)
+}
+
+pub(crate) fn perf_get_perf(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let idx = vm
+        .resolve_class("jdk/internal/perf/Perf")
+        .map_err(|_| Throw::new(NULL))?;
+    vm.ensure_init(idx)?;
+    let inst = ggava_runtime::helpers::alloc_instance(vm, idx);
+    Ok(Value::Ref(inst))
+}
+
+/// createLong(name, stability, variability, value) -> 8-byte direct buffer.
+pub(crate) fn perf_create_long(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let value = args[4].as_long();
+    perf_new_buffer(vm, &value.to_be_bytes())
+}
+
+/// createByteArray(name, stability, variability, byte[], offset).
+pub(crate) fn perf_create_byte_array(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let bytes = match args[4] {
+        Value::Ref(r) if r != NULL => match vm.heap.get(r) {
+            Some(Obj::ByteArray(a)) => {
+                let off = args[5].as_int().max(0) as usize;
+                a.iter().skip(off).map(|&b| b as u8).collect::<Vec<u8>>()
+            }
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    perf_new_buffer(vm, &bytes)
+}
+
+/// createString(name, stability, variability, String[, offset]) — UTF-8 bytes.
+pub(crate) fn perf_create_string(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let s = match args[4] {
         Value::Ref(r) if r != NULL => vm.str_to_string(r),
         _ => String::new(),
     };
+    perf_new_buffer(vm, s.as_bytes())
+}
+
+pub(crate) fn perf_high_res(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Long(0))
+}
+
+/// ClassLoader.findClass: resolve through GGava's authoritative loader and
+/// hand back the class mirror (throws ClassNotFoundException like the JDK).
+pub(crate) fn cl_find_class(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let mut name = match args[1] {
+        Value::Ref(r) if r != NULL => vm.str_to_string(r),
+        _ => String::new(),
+    };
+    // Interpreted loadClass hands us the DOT-form name; the loader works in
+    // slash-form (Class.forName normalizes on its own, which is why forName
+    // succeeded where this path failed).
+    if name.contains('.') {
+        name = name.replace('.', "/");
+    }
     match vm.resolve_class(&name) {
         Ok(idx) => Ok(Value::Ref(vm.class_object(idx))),
         Err(e) => {
