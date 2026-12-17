@@ -1255,6 +1255,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("blockedOn", "(Lsun/nio/ch/Interruptible;)V", thread_noop),
         // ThreadLocalRandom.localInit binds its seed to the carrier thread.
         ("currentCarrierThread", "()Ljava/lang/Thread;", jla_current_carrier),
+        ("getConstantPool", "(Ljava/lang/Class;)Ljdk/internal/reflect/ConstantPool;", jla_get_constant_pool),
         ("getEnumConstantsShared", "(Ljava/lang/Class;)[Ljava/lang/Enum;", jla_enum_constants),
         ("join", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;I)Ljava/lang/String;", jla_join),
     ]);
@@ -2003,6 +2004,15 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("getNetworkInterfaces", "()Ljava/util/Enumeration;", ni_empty_enum),
         ("getByInetAddress", "(Ljava/net/InetAddress;)Ljava/net/NetworkInterface;", ni_null),
         ("getByName", "(Ljava/lang/String;)Ljava/net/NetworkInterface;", ni_null),
+    ]);
+    add(&mut t, "jdk/internal/reflect/ConstantPool", &[
+        // AnnotationParser.parseAnnotations reads annotation bytes through
+        // these five; the mirror is bound to its class via native_fields.
+        ("getUTF8At", "(I)Ljava/lang/String;", cp_utf8_at),
+        ("getIntAt", "(I)I", cp_int_at),
+        ("getLongAt", "(I)J", cp_long_at),
+        ("getFloatAt", "(I)F", cp_float_at),
+        ("getDoubleAt", "(I)D", cp_double_at),
     ]);
     add(&mut t, "sun/nio/ch/EventFD", &[
         // EPollSelectorImpl's wakeup channel: eventfd(2) + write(1).
@@ -10135,6 +10145,99 @@ pub(crate) fn ni_empty_enum(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw
 
 pub(crate) fn ni_null(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
     Ok(Value::null())
+}
+
+// ---- jdk.internal.reflect.ConstantPool: classfile-backed mirror -----------
+
+/// The declaring-class index stashed in the CP mirror's native_fields.
+fn cp_class_of(vm: &Vm, recv: ggava_runtime::Ref) -> Option<u32> {
+    match vm.native_fields.get(&recv) {
+        Some(f) if !f.is_empty() => match f[0] {
+            Value::Long(x) if x > 0 => Some(x as u32),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub(crate) fn cp_utf8_at(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let i = args[1].as_int() as u16;
+    let c = cp_class_of(vm, args[0].as_ref())
+        .ok_or_else(|| throw_new(vm, "java/lang/IllegalArgumentException", None))?;
+    let s = match &vm.classes.get(c).body {
+        ggava_runtime::class::ClassBody::Java(cf) => cf.cp.utf8(i).map(|s| s.to_string()).ok(),
+        _ => None,
+    };
+    match s {
+        Some(s) => {
+            let r = vm.jstring_utf8(&s);
+            Ok(Value::Ref(r))
+        }
+        None => Err(throw_new(vm, "java/lang/IllegalArgumentException", None)),
+    }
+}
+
+pub(crate) fn cp_int_at(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let i = args[1].as_int() as u16;
+    let c = cp_class_of(vm, args[0].as_ref())
+        .ok_or_else(|| throw_new(vm, "java/lang/IllegalArgumentException", None))?;
+    match &vm.classes.get(c).body {
+        ggava_runtime::class::ClassBody::Java(cf) => {
+            Ok(Value::Int(cf.cp.integer(i).map_err(|_| Throw::new(NULL))?))
+        }
+        _ => Err(Throw::new(NULL)),
+    }
+}
+
+pub(crate) fn cp_long_at(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let i = args[1].as_int() as u16;
+    let c = cp_class_of(vm, args[0].as_ref())
+        .ok_or_else(|| throw_new(vm, "java/lang/IllegalArgumentException", None))?;
+    match &vm.classes.get(c).body {
+        ggava_runtime::class::ClassBody::Java(cf) => {
+            Ok(Value::Long(cf.cp.long(i).map_err(|_| Throw::new(NULL))?))
+        }
+        _ => Err(Throw::new(NULL)),
+    }
+}
+
+pub(crate) fn cp_float_at(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let i = args[1].as_int() as u16;
+    let c = cp_class_of(vm, args[0].as_ref())
+        .ok_or_else(|| throw_new(vm, "java/lang/IllegalArgumentException", None))?;
+    match &vm.classes.get(c).body {
+        ggava_runtime::class::ClassBody::Java(cf) => {
+            Ok(Value::Float(cf.cp.float(i).map_err(|_| Throw::new(NULL))?))
+        }
+        _ => Err(Throw::new(NULL)),
+    }
+}
+
+pub(crate) fn cp_double_at(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let i = args[1].as_int() as u16;
+    let c = cp_class_of(vm, args[0].as_ref())
+        .ok_or_else(|| throw_new(vm, "java/lang/IllegalArgumentException", None))?;
+    match &vm.classes.get(c).body {
+        ggava_runtime::class::ClassBody::Java(cf) => {
+            Ok(Value::Double(cf.cp.double(i).map_err(|_| Throw::new(NULL))?))
+        }
+        _ => Err(Throw::new(NULL)),
+    }
+}
+
+/// JavaLangAccess.getConstantPool: a ConstantPool mirror bound to the
+/// declaring class's parsed pool (Executable.declaredAnnotations → netty's
+/// ChannelHandlerMask annotation scan during bind).
+pub(crate) fn jla_get_constant_pool(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let idx = match vm.heap.get(args[1].as_ref()) {
+        Some(Obj::Class(i)) => *i,
+        _ => return Ok(Value::null()),
+    };
+    let cp_idx = rcls(vm, "jdk/internal/reflect/ConstantPool")?;
+    let inst = alloc_instance(vm, cp_idx);
+    vm.native_fields
+        .insert(inst, vec![Value::Long(idx as i64)]);
+    Ok(Value::Ref(inst))
 }
 
 /// JavaLangAccess.currentCarrierThread: the VM's single tracked thread.
