@@ -6424,8 +6424,11 @@ pub(crate) fn bigint_init_str_radix(vm: &mut Vm, args: &[Value]) -> Result<Value
 /// ClassLoader.findLoadedClass family: mirror for an ALREADY-LOADED class
 /// (never triggers a load — a linear scan of the loaded list), else null.
 pub(crate) fn cl_find_loaded(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
-    let name = match args[1] {
-        Value::Ref(r) if r != NULL => vm.str_to_string(r),
+    // findLoadedClass is invoked as an instance method (args=[this, name])
+    // but findBootstrapClassOrNull as a STATIC (args=[name]): take the last
+    // argument to fit both shapes.
+    let name = match args.last() {
+        Some(Value::Ref(r)) if *r != NULL => vm.str_to_string(*r),
         _ => String::new(),
     };
     if name.is_empty() {
@@ -6448,11 +6451,16 @@ pub(crate) fn cl_find_class(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
     };
     match vm.resolve_class(&name) {
         Ok(idx) => Ok(Value::Ref(vm.class_object(idx))),
-        Err(_) => Err(throw_new(
-            vm,
-            "java/lang/ClassNotFoundException",
-            Some(&name),
-        )),
+        Err(e) => {
+            if std::env::var("GGAVA_CL_DBG").ok().as_deref() == Some("1") {
+                eprintln!("[cl-find] resolve '{}' failed: {}", name, e);
+            }
+            Err(throw_new(
+                vm,
+                "java/lang/ClassNotFoundException",
+                Some(&name),
+            ))
+        }
     }
 }
 
