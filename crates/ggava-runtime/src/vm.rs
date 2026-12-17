@@ -1448,6 +1448,12 @@ impl Vm {
             // JLS 12.4.2: a class whose clinit failed is erroneous; every
             // later attempt fails with NoClassDefFoundError.
             InitState::Erroneous => {
+                if std::env::var("GGAVA_CL_DBG").ok().as_deref() == Some("1") {
+                    eprintln!(
+                        "[clinit-erroneous] {} (later init attempt)",
+                        self.classes.get(class_idx).name
+                    );
+                }
                 return Err(crate::helpers::throw_new(
                     self,
                     "java/lang/NoClassDefFoundError",

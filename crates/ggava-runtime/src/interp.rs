@@ -1383,10 +1383,14 @@ fn virtual_slot_for(vm: &mut Vm, recv: Ref, nid: Sid, did: Sid) -> Result<MSlot,
                     cur = vm.classes.get(c).super_idx;
                 }
             }
+            let caller = vm.frames.last().map(|f| {
+                let cn = vm.classes.get(f.slot.class_idx).name.to_string();
+                format!("{}#{}", cn, vm.name_int(f.slot.name_id))
+            }).unwrap_or_default();
             Err(throw_new(
                 vm,
                 "java/lang/NoSuchMethodError",
-                Some(&format!("{}/{}", vm.name_int(nid), vm.name_int(did))),
+                Some(&format!("{}/{} (caller {})", vm.name_int(nid), vm.name_int(did), caller)),
             ))
         }
     }

@@ -1625,6 +1625,51 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
             e.insert((m.to_string(), "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_compare_and_exchange));
             e.insert((m.to_string(), "([Ljava/lang/Object;ILjava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_compare_and_exchange));
         }
+        // PRIMITIVE instance-field shapes: signature-polymorphic call sites
+        // with primitive field types emit exact primitive descs (e.g.
+        // AbstractSelector.close's compareAndSet(Ljava/nio/channels/spi/
+        // AbstractSelector;ZZ)Z). The vh natives pass raw values through.
+        for m in vh_get_modes {
+            for v in ["Z", "I", "J", "F", "D"] {
+                e.insert((m.to_string(), format!("(Ljava/lang/Object;){v}")), MethodKind::Native(vh_get));
+            }
+        }
+        for m in vh_set_modes {
+            for v in ["Z", "I", "J", "F", "D"] {
+                e.insert((m.to_string(), format!("(Ljava/lang/Object;{v})V")), MethodKind::Native(vh_set));
+            }
+        }
+        for m in vh_gas_modes {
+            for v in ["Z", "I", "J", "F", "D"] {
+                e.insert((m.to_string(), format!("(Ljava/lang/Object;{v}){v}")), MethodKind::Native(vh_get_and_set));
+            }
+        }
+        for m in vh_cas_modes {
+            for v in ["Z", "I", "J", "F", "D"] {
+                e.insert((m.to_string(), format!("(Ljava/lang/Object;{v}{v})Z")), MethodKind::Native(vh_compare_and_set));
+            }
+        }
+        // PRIMITIVE array-element shapes (AtomicLongArray.lazySet([JIJ)V).
+        for m in vh_get_modes {
+            e.insert((m.to_string(), "([JI)J".to_string()), MethodKind::Native(vh_get));
+            e.insert((m.to_string(), "([II)I".to_string()), MethodKind::Native(vh_get));
+        }
+        for m in vh_set_modes {
+            e.insert((m.to_string(), "([JIJ)V".to_string()), MethodKind::Native(vh_set));
+            e.insert((m.to_string(), "([III)V".to_string()), MethodKind::Native(vh_set));
+        }
+        for m in vh_gas_modes {
+            e.insert((m.to_string(), "([JIJ)J".to_string()), MethodKind::Native(vh_get_and_set));
+            e.insert((m.to_string(), "([III)I".to_string()), MethodKind::Native(vh_get_and_set));
+        }
+        for m in vh_cas_modes {
+            e.insert((m.to_string(), "([JIJJ)Z".to_string()), MethodKind::Native(vh_compare_and_set));
+            e.insert((m.to_string(), "([IIII)Z".to_string()), MethodKind::Native(vh_compare_and_set));
+        }
+        e.insert(("getAndAdd".to_string(), "(Ljava/lang/Object;I)I".to_string()), MethodKind::Native(vh_view_get_and_add));
+        e.insert(("getAndAdd".to_string(), "(Ljava/lang/Object;J)J".to_string()), MethodKind::Native(vh_view_get_and_add));
+        e.insert(("getAndAdd".to_string(), "([JIJ)J".to_string()), MethodKind::Native(vh_view_get_and_add));
+        e.insert(("getAndAdd".to_string(), "([III)I".to_string()), MethodKind::Native(vh_view_get_and_add));
         // Typed byte-view shapes (signature-polymorphic call sites resolve
         // by exact desc; width/endian live on the handle, not the shape).
         for ret in ["B", "C", "S", "I", "F", "J"] {
@@ -13965,11 +14010,7 @@ pub(crate) fn vh_compare_and_exchange(vm: &mut Vm, args: &[Value]) -> Result<Val
         vh_get(vm, args)?
     };
     let expected = if is_array { args[3] } else { args[2] };
-    let same = match (old.as_ref(), expected.as_ref()) {
-        (NULL, NULL) => true,
-        (a, b) if a == b => true,
-        _ => false,
-    };
+    let same = vh_val_same(&old, &expected);
     if same {
         if is_array {
             vh_array_write(vm, args[1].as_ref(), args[2].as_int(), args[4]);
@@ -13989,11 +14030,7 @@ pub(crate) fn vh_compare_and_set(vm: &mut Vm, args: &[Value]) -> Result<Value, T
         vh_get(vm, args)?
     };
     let expected = if is_array { args[3] } else { args[2] };
-    let same = match (old.as_ref(), expected.as_ref()) {
-        (NULL, NULL) => true,
-        (a, b) if a == b => true,
-        _ => false,
-    };
+    let same = vh_val_same(&old, &expected);
     if same {
         if is_array {
             vh_array_write(vm, args[1].as_ref(), args[2].as_int(), args[4]);
@@ -14003,6 +14040,18 @@ pub(crate) fn vh_compare_and_set(vm: &mut Vm, args: &[Value]) -> Result<Value, T
         Ok(Value::Int(1))
     } else {
         Ok(Value::Int(0))
+    }
+}
+
+/// Compare for VarHandle CAS: raw primitives compare by value (the
+/// signature-polymorphic shapes pass Int/Long directly), refs by identity.
+fn vh_val_same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => x == y,
+        (Value::Long(x), Value::Long(y)) => x == y,
+        (Value::Float(x), Value::Float(y)) => x == y,
+        (Value::Double(x), Value::Double(y)) => x == y,
+        _ => a.as_ref() == b.as_ref(),
     }
 }
 
