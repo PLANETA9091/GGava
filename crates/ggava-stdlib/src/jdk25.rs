@@ -187,6 +187,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         // Modifier.isPublic(clazz.getModifiers()) before constructing the
         // keygen impl; the classfile access flags ARE the modifier bits.
         ("getModifiers", "()I", cls_get_modifiers),
+        ("getRawAnnotations", "()[B", cls_get_raw_annotations),
+        // createAnnotationData parses the raw bytes through the pool.
+        ("getConstantPool", "()Ljdk/internal/reflect/ConstantPool;", cls_get_constant_pool),
         ("isPrimitive", "()Z", cls_is_primitive),
         ("isEnum", "()Z", cls_is_enum),
         ("isRecord", "()Z", cls_is_record),
@@ -10225,8 +10228,15 @@ pub(crate) fn cp_utf8_at(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let i = args[1].as_int() as u16;
     let c = cp_class_of(vm, args[0].as_ref())
         .ok_or_else(|| throw_new(vm, "java/lang/IllegalArgumentException", None))?;
+    // HotSpot's getUTF8At dereferences CONSTANT_Class entries to their name
+    // index too — annotation type_index points at a Class entry.
     let s = match &vm.classes.get(c).body {
-        ggava_runtime::class::ClassBody::Java(cf) => cf.cp.utf8(i).map(|s| s.to_string()).ok(),
+        ggava_runtime::class::ClassBody::Java(cf) => {
+            cf.cp.utf8(i)
+                .ok()
+                .map(|s| s.to_string())
+                .or_else(|| cf.cp.class_name(i).ok().map(|s| s.to_string()))
+        }
         _ => None,
     };
     match s {
@@ -14057,6 +14067,33 @@ pub(crate) fn vh_compare_and_set(vm: &mut Vm, args: &[Value]) -> Result<Value, T
     } else {
         Ok(Value::Int(0))
     }
+}
+
+/// Class.getRawAnnotations: the class-level RuntimeVisibleAnnotations body
+/// (verbatim bytes) for the ConstantPool-backed annotation parser — netty's
+/// ChannelHandlerAdapter.isSharable reads @Sharable off the handler class.
+pub(crate) fn cls_get_raw_annotations(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let idx = match vm.heap.get(args[0].as_ref()) {
+        Some(Obj::Class(i)) => *i,
+        _ => return Ok(Value::Ref(vm.alloc(Obj::ByteArray(Vec::new())))),
+    };
+    let bytes = match &vm.classes.get(idx).body {
+        ggava_runtime::class::ClassBody::Java(cf) => cf.raw_annotations.clone(),
+        _ => Vec::new(),
+    };
+    // HotSpot returns NULL when the class has no RuntimeVisibleAnnotations;
+    // a non-empty empty array underflows the parser into AnnotationFormatError.
+    if bytes.is_empty() {
+        return Ok(Value::null());
+    }
+    Ok(Value::Ref(vm.alloc(Obj::ByteArray(bytes.iter().map(|&b| b as i8).collect()))))
+}
+
+/// Class.getConstantPool: same class-backed ConstantPool mirror as
+/// JavaLangAccess.getConstantPool (instance form).
+pub(crate) fn cls_get_constant_pool(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let c = args[0].clone();
+    jla_get_constant_pool(vm, &[c.clone(), c])
 }
 
 /// MethodHandles.Lookup.findStatic: build a handle mirror bound to the

@@ -106,6 +106,9 @@ pub struct ClassFile {
     pub bootstrap_methods: Vec<BootstrapMethod>,
     /// SourceFile attribute, for stack-trace rendering.
     pub source_file: Option<String>,
+    /// Class-level RuntimeVisibleAnnotations body (verbatim; the
+    /// ConstantPool-backed annotation parser reads these raw bytes).
+    pub raw_annotations: Vec<u8>,
 }
 
 /// Parses a full classfile from bytes.
@@ -156,6 +159,7 @@ pub fn parse(bytes: &[u8]) -> Result<ClassFile> {
     let attr_count = r.u16()? as usize;
     let mut bootstrap_methods = Vec::new();
     let mut source_file = None;
+    let mut raw_annotations: Vec<u8> = Vec::new();
     for _ in 0..attr_count {
         let (name, body) = read_attribute(&mut r, &cp)?;
         match name.as_str() {
@@ -177,7 +181,10 @@ pub fn parse(bytes: &[u8]) -> Result<ClassFile> {
                 let idx = br.u16()?;
                 source_file = Some(cp.utf8(idx)?.to_string());
             }
-            _ => {} // skipped: verification data, annotations, records, etc.
+            "RuntimeVisibleAnnotations" => {
+                raw_annotations = body;
+            }
+            _ => {} // skipped: verification data, records, etc.
         }
     }
 
@@ -193,6 +200,7 @@ pub fn parse(bytes: &[u8]) -> Result<ClassFile> {
         methods,
         bootstrap_methods,
         source_file,
+        raw_annotations,
     })
 }
 
