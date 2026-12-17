@@ -6426,7 +6426,8 @@ pub(crate) fn cl_find_loaded(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     if name.is_empty() {
         return Ok(Value::null());
     }
-    let idx = (0..vm.classes.list.len()).find(|&i| vm.classes.list[i].name == name.as_str());
+    let idx = (0..vm.classes.list.len())
+        .find(|&i| vm.classes.list[i].name.as_ref() == name.as_str());
     match idx {
         Some(i) => Ok(Value::Ref(vm.class_object(i))),
         None => Ok(Value::null()),
