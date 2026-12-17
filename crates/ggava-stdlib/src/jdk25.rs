@@ -1309,6 +1309,12 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     add(&mut t, "java/lang/Character", &[
         ("getName", "(I)Ljava/lang/String;", char_get_name),
     ]);
+    add(&mut t, "java/lang/reflect/Field", &[
+        // Netty's PlatformDependent0 reads Unsafe.theUnsafe via Field.get on
+        // a static; the ReflectionFactory accessor path is unimplemented, so
+        // resolve the field directly from the heap.
+        ("get", "(Ljava/lang/Object;)Ljava/lang/Object;", field_get),
+    ]);
     add(&mut t, "jdk/internal/perf/Perf", &[
         // PerfCounter.<clinit> runs inside the interpreted RSA keygen load
         // path; getPerf + the create* natives back the counters with real
@@ -6462,7 +6468,7 @@ pub(crate) fn cl_find_loaded(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
 // ---- jdk.internal.perf.Perf: counters backed by direct ByteBuffers ---------
 
 /// call a static method through the smap (no generic helper exists).
-fn perf_call_static(vm: &mut Vm, cls: &str, m: &str, d: &str, args: &[Value]) -> Result<Value, Throw> {
+fn call_static(vm: &mut Vm, cls: &str, m: &str, d: &str, args: &[Value]) -> Result<Value, Throw> {
     let idx = vm.resolve_class(cls).map_err(|_| Throw::new(NULL))?;
     vm.ensure_init(idx)?;
     let key = (vm.sid(m), vm.sid(d));
@@ -6478,7 +6484,7 @@ fn perf_call_static(vm: &mut Vm, cls: &str, m: &str, d: &str, args: &[Value]) ->
 
 /// allocateDirect(n) then write `bytes` into its native memory at 0.
 fn perf_new_buffer(vm: &mut Vm, bytes: &[u8]) -> Result<Value, Throw> {
-    let buf = perf_call_static(
+    let buf = call_static(
         vm,
         "java/nio/ByteBuffer",
         "allocateDirect",
@@ -10003,7 +10009,112 @@ pub(crate) fn cls_get_declared_field(vm: &mut Vm, args: &[Value]) -> Result<Valu
         _ => 0,
     };
     set_inst_field(vm, fr, "modifiers", "I", Value::Int(mods));
+    // Field.get machinery: keep (declaring class, desc) in native_fields.
+    let dr = vm.jstring_utf8(&desc_s);
+    vm.native_fields
+        .insert(fr, vec![Value::Long(c as i64), Value::Ref(dr)]);
     Ok(Value::Ref(fr))
+}
+
+fn unsafe_singleton() -> &'static std::sync::Mutex<Option<ggava_runtime::Ref>> {
+    static M: std::sync::Mutex<Option<ggava_runtime::Ref>> = std::sync::Mutex::new(None);
+    &M
+}
+
+/// Box a raw statics Value for reflection's Object-returning Field.get.
+fn box_value(vm: &mut Vm, v: Value, desc: &str) -> Result<Value, Throw> {
+    match desc {
+        "I" => call_static(vm, "java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", &[v]),
+        "J" => call_static(vm, "java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", &[v]),
+        "Z" => call_static(vm, "java/lang/Boolean", "valueOf", "(Z)Ljava/lang/Boolean;", &[v]),
+        "B" => call_static(vm, "java/lang/Byte", "valueOf", "(B)Ljava/lang/Byte;", &[v]),
+        "S" => call_static(vm, "java/lang/Short", "valueOf", "(S)Ljava/lang/Short;", &[v]),
+        "C" => call_static(vm, "java/lang/Character", "valueOf", "(C)Ljava/lang/Character;", &[v]),
+        "F" => call_static(vm, "java/lang/Float", "valueOf", "(F)Ljava/lang/Float;", &[v]),
+        "D" => call_static(vm, "java/lang/Double", "valueOf", "(D)Ljava/lang/Double;", &[v]),
+        _ => Ok(v),
+    }
+}
+
+/// java.lang.reflect.Field.get: read by (declaring class, name, desc) —
+/// statics via static_idx when obj==NULL, instance fields via the receiver's
+/// inst_idx. Bypasses the (unimplemented) ReflectionFactory accessor path.
+pub(crate) fn field_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let fr = args[0].as_ref();
+    let (c, desc) = match vm.native_fields.get(&fr) {
+        Some(f) if f.len() >= 2 => {
+            let cc = match f[0] {
+                Value::Long(x) => x as u32,
+                _ => 0,
+            };
+            let d = match f[1] {
+                Value::Ref(r) if r != NULL => vm.str_to_string(r),
+                _ => String::new(),
+            };
+            (cc, d)
+        }
+        _ => (0, String::new()),
+    };
+    let name = match get_instance_field(vm, fr, "name", "Ljava/lang/String;") {
+        Value::Ref(r) if r != NULL => vm.str_to_string(r),
+        _ => String::new(),
+    };
+    let key = (vm.sid(&name), vm.sid(&desc));
+    let obj = args[1].as_ref();
+    if obj == NULL && name == "theUnsafe" {
+        // Unsafe.<clinit> (reflective in the JDK corpus) never populated the
+        // singleton under GGava. Create it on first access and back-fill the
+        // static so later direct static reads see the same instance.
+        let mut g = unsafe_singleton().lock().unwrap();
+        if let Some(r) = *g {
+            if vm.heap.get(r).is_some() {
+                return Ok(Value::Ref(r));
+            }
+        }
+        let idx = if c != 0 {
+            c
+        } else {
+            vm.resolve_class("sun/misc/Unsafe")
+                .map_err(|_| Throw::new(NULL))?
+        };
+        vm.ensure_init(idx)?;
+        let inst = alloc_instance(vm, idx);
+        if let Some((ci, s)) = vm.classes.get(idx).static_idx.get(&key).copied() {
+            vm.classes.get_mut(ci).statics[s as usize].value = Value::Ref(inst);
+        }
+        *g = Some(inst);
+        return Ok(Value::Ref(inst));
+    }
+    if obj == NULL {
+        let (ci, s) = vm
+            .classes
+            .get(c)
+            .static_idx
+            .get(&key)
+            .copied()
+            .ok_or_else(|| throw_new(vm, "java/lang/NullPointerException", Some(&name)))?;
+        let v = vm.classes.get(ci).statics[s as usize].value;
+        return box_value(vm, v, &desc);
+    }
+    let rc = vm
+        .heap
+        .class_of(obj)
+        .ok_or_else(|| throw_new(vm, "java/lang/NullPointerException", None))?;
+    let off = vm
+        .classes
+        .get(rc)
+        .inst_idx
+        .get(&key)
+        .copied()
+        .ok_or_else(|| throw_new(vm, "java/lang/IllegalArgumentException", Some(&name)))?;
+    let v = match vm.heap.get(obj) {
+        Some(Obj::Instance { fields, .. }) => fields
+            .get(off as usize)
+            .copied()
+            .ok_or_else(|| Throw::new(NULL))?,
+        _ => return Err(throw_new(vm, "java/lang/IllegalArgumentException", Some(&name))),
+    };
+    box_value(vm, v, &desc)
 }
 
 pub(crate) fn cls_enum_constants(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
