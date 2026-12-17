@@ -1253,6 +1253,8 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         // hook on the current thread; FileChannelImpl needs it to exist.
         // We have no async close, so a no-op is the correct semantics.
         ("blockedOn", "(Lsun/nio/ch/Interruptible;)V", thread_noop),
+        // ThreadLocalRandom.localInit binds its seed to the carrier thread.
+        ("currentCarrierThread", "()Ljava/lang/Thread;", jla_current_carrier),
         ("getEnumConstantsShared", "(Ljava/lang/Class;)[Ljava/lang/Enum;", jla_enum_constants),
         ("join", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;I)Ljava/lang/String;", jla_join),
     ]);
@@ -1484,6 +1486,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         // Loader-private value map (AbstractClassLoaderValue backing store).
         ("createOrGetClassLoaderValueMap", "(Ljava/lang/ClassLoader;)Ljava/util/concurrent/ConcurrentHashMap;", jla_create_or_get_clvm),
         ("uncheckedDecodeASCII", "([BI[CII)I", jla_unchecked_decode_ascii),
+        ("currentCarrierThread", "()Ljava/lang/Thread;", jla_current_carrier),
         ("getCarrierThreadLocal", "(Ljdk/internal/misc/CarrierThreadLocal;)Ljava/lang/Object;", jla_ctl_get),
         ("setCarrierThreadLocal", "(Ljdk/internal/misc/CarrierThreadLocal;Ljava/lang/Object;)V", jla_ctl_set),
         ("isCarrierThreadLocalSet", "(Ljdk/internal/misc/CarrierThreadLocal;)Z", jla_ctl_isset),
@@ -1992,6 +1995,14 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("readv0", "(Ljava/io/FileDescriptor;JI)J", sock::sockdisp_readv0),
         ("write0", "(Ljava/io/FileDescriptor;JI)I", sock::sockdisp_write0),
         ("writev0", "(Ljava/io/FileDescriptor;JI)J", sock::sockdisp_writev0),
+    ]);
+    add(&mut t, "java/net/NetworkInterface", &[
+        // DefaultChannelId (netty) enumerates interfaces for a MAC id; an
+        // empty enumeration makes it fall back to its random id gracefully.
+        ("init", "()V", thread_noop),
+        ("getNetworkInterfaces", "()Ljava/util/Enumeration;", ni_empty_enum),
+        ("getByInetAddress", "(Ljava/net/InetAddress;)Ljava/net/NetworkInterface;", ni_null),
+        ("getByName", "(Ljava/lang/String;)Ljava/net/NetworkInterface;", ni_null),
     ]);
     add(&mut t, "sun/nio/ch/EventFD", &[
         // EPollSelectorImpl's wakeup channel: eventfd(2) + write(1).
@@ -10109,6 +10120,26 @@ pub(crate) fn field_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
         _ => return Err(throw_new(vm, "java/lang/IllegalArgumentException", Some(&name))),
     }
     Ok(Value::null())
+}
+
+/// NetworkInterface.getNetworkInterfaces: empty enumeration (no NICs).
+pub(crate) fn ni_empty_enum(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    call_static(
+        vm,
+        "java/util/Collections",
+        "emptyEnumeration",
+        "()Ljava/util/Enumeration;",
+        &[],
+    )
+}
+
+pub(crate) fn ni_null(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::null())
+}
+
+/// JavaLangAccess.currentCarrierThread: the VM's single tracked thread.
+pub(crate) fn jla_current_carrier(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Ref(vm.current_thread))
 }
 
 /// Box a raw statics Value for reflection's Object-returning Field.get.
