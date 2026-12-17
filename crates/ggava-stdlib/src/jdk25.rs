@@ -1489,6 +1489,11 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("findLoadedClass", "(Ljava/lang/String;)Ljava/lang/Class;", cl_find_loaded),
         ("findBootstrapClassOrNull", "(Ljava/lang/String;)Ljava/lang/Class;", cl_find_loaded),
         ("findBootstrapClass", "(Ljava/lang/String;)Ljava/lang/Class;", cl_find_loaded),
+        // findClass must resolve through GGava's real loader: the synthetic
+        // ClassLoader instance's runtime class IS java/lang/ClassLoader, so
+        // virtual dispatch landed on the base findClass (throws CNFE) and
+        // SunRsaSign's impl classes were "not found".
+        ("findClass", "(Ljava/lang/String;)Ljava/lang/Class;", cl_find_class),
     ]);
     add(&mut t, "java/io/UnixFileSystem", &[
         ("initIDs", "()V", unixfs_init_ids),
@@ -6431,6 +6436,23 @@ pub(crate) fn cl_find_loaded(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     match idx {
         Some(i) => Ok(Value::Ref(vm.class_object(i as u32))),
         None => Ok(Value::null()),
+    }
+}
+
+/// ClassLoader.findClass: resolve through GGava's authoritative loader and
+/// hand back the class mirror (throws ClassNotFoundException like the JDK).
+pub(crate) fn cl_find_class(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let name = match args[1] {
+        Value::Ref(r) if r != NULL => vm.str_to_string(r),
+        _ => String::new(),
+    };
+    match vm.resolve_class(&name) {
+        Ok(idx) => Ok(Value::Ref(vm.class_object(idx))),
+        Err(_) => Err(throw_new(
+            vm,
+            "java/lang/ClassNotFoundException",
+            Some(&name),
+        )),
     }
 }
 
