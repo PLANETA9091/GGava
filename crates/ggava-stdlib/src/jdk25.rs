@@ -1483,6 +1483,12 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     ]);
     add(&mut t, "java/lang/ClassLoader", &[
         ("registerNatives", "()V", thread_noop),
+        // RSA keygen (SunRsaSign provider init) goes through the interpreted
+        // loadClass machinery, which calls these native ClassLoader hooks —
+        // they used to hit the generic "does not implement" throw.
+        ("findLoadedClass", "(Ljava/lang/String;)Ljava/lang/Class;", cl_find_loaded),
+        ("findBootstrapClassOrNull", "(Ljava/lang/String;)Ljava/lang/Class;", cl_find_loaded),
+        ("findBootstrapClass", "(Ljava/lang/String;)Ljava/lang/Class;", cl_find_loaded),
     ]);
     add(&mut t, "java/io/UnixFileSystem", &[
         ("initIDs", "()V", unixfs_init_ids),
@@ -6408,6 +6414,23 @@ pub(crate) fn bigint_init_str_radix(vm: &mut Vm, args: &[Value]) -> Result<Value
     set_inst_field(vm, this, "mag", "[I", Value::Ref(arr));
     set_inst_field(vm, this, "signum", "I", Value::Int(signum));
     Ok(Value::null())
+}
+
+/// ClassLoader.findLoadedClass family: mirror for an ALREADY-LOADED class
+/// (never triggers a load — a linear scan of the loaded list), else null.
+pub(crate) fn cl_find_loaded(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let name = match args[1] {
+        Value::Ref(r) if r != NULL => vm.str_to_string(r),
+        _ => String::new(),
+    };
+    if name.is_empty() {
+        return Ok(Value::null());
+    }
+    let idx = (0..vm.classes.list.len()).find(|&i| vm.classes.list[i].name == name.as_str());
+    match idx {
+        Some(i) => Ok(Value::Ref(vm.class_object(i))),
+        None => Ok(Value::null()),
+    }
 }
 
 pub(crate) fn bigint_init_str_radix10(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
