@@ -1205,6 +1205,17 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("nextBytes", "([B)V", secrand_next_bytes),
         ("generateSeed", "(I)[B", secrand_gen_seed),
         ("setSeed", "(J)V", thread_noop),
+        // SecureRandom instances are Obj::Instance, so the java/util/Random
+        // LCG natives (Obj::Random storage) return 0 for them — and
+        // inherited Random.nextLong() produced a CONSTANT 0 seed for
+        // Files.createTempFile, whose retry loop then threw ~7.2M
+        // FileAlreadyExistsExceptions on the same name (the MC boot storm).
+        // Stateful LCG is pointless for SecureRandom: return real urandom.
+        ("nextLong", "()J", secrand_next_long),
+        ("nextInt", "()I", secrand_next_int),
+        ("nextInt", "(I)I", secrand_next_bound),
+        ("nextDouble", "()D", secrand_next_double),
+        ("nextBoolean", "()Z", secrand_next_boolean),
     ]);
     // generateKeyPair on every class in the engine chain: ggava's virtual
     // dispatch consults the table by receiver/resolved class, and MC may
@@ -6307,6 +6318,17 @@ pub(crate) fn secrand_init0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
     let this = args[0].as_ref();
     let algo = vm.jstring_utf8("NativePRNG");
     set_inst_field(vm, this, "algorithm", "Ljava/lang/String;", Value::Ref(algo));
+    // Seed the subclass LCG (random_next's native_fields fallback state)
+    // with real urandom so inherited nextLong/nextInt are nondeterministic
+    // from the first draw instead of walking up from 0.
+    let s = secrand_urandom_u64s(8) as i64;
+    match vm.native_fields.get_mut(&this) {
+        Some(f) if !f.is_empty() => f[0] = Value::Long(s),
+        Some(f) => f.push(Value::Long(s)),
+        None => {
+            vm.native_fields.insert(this, vec![Value::Long(s)]);
+        }
+    }
     Ok(Value::null())
 }
 
@@ -6319,6 +6341,58 @@ pub(crate) fn secrand_next_bytes(vm: &mut Vm, args: &[Value]) -> Result<Value, T
         }
     }
     Ok(Value::null())
+}
+
+/// Draw `n` fresh urandom bytes as little-endian u64 chunks (fallback:
+/// nanotime-seeded xorshift, same as fill_random).
+fn secrand_urandom_u64s(n: usize) -> u64 {
+    let mut buf = vec![0i8; n];
+    fill_random(&mut buf);
+    let mut v: u64 = 0;
+    for (i, b) in buf.iter().enumerate() {
+        v |= (*b as u8 as u64) << (8 * i);
+    }
+    v
+}
+
+pub(crate) fn secrand_next_long(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Long(secrand_urandom_u64s(8) as i64))
+}
+
+pub(crate) fn secrand_next_int(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int(secrand_urandom_u64s(4) as i32))
+}
+
+/// Java Random.nextInt(bound) with the exact power-of-two and rejection
+/// logic over fresh urandom ints.
+pub(crate) fn secrand_next_bound(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let bound = args[1].as_int();
+    if bound <= 0 {
+        return Err(throw_illegal_arg(vm, &format!("bound must be positive: {}", bound)));
+    }
+    let raw = || secrand_urandom_u64s(4) as i32;
+    let r = if (bound & -bound) == bound {
+        ((bound as i64 * (raw() as i64 & 0xFFFF_FFFF).wrapping_shr(1)) >> 31) as i32
+    } else {
+        loop {
+            let bits = raw() & 0x7FFF_FFFF;
+            let val = bits % bound;
+            if bits.wrapping_sub(val).wrapping_add(bound.wrapping_sub(1)) >= 0 {
+                break val;
+            }
+        }
+    };
+    Ok(Value::Int(r))
+}
+
+pub(crate) fn secrand_next_double(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let v = (secrand_urandom_u64s(8) & ((1u64 << 53) - 1)) as f64
+        * (1.0 / (1u64 << 53) as f64);
+    Ok(Value::Double(v))
+}
+
+pub(crate) fn secrand_next_boolean(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Int((secrand_urandom_u64s(1) & 1) as i32))
 }
 
 pub(crate) fn secrand_gen_seed(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {

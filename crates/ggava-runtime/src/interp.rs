@@ -4653,13 +4653,51 @@ fn exec_insn(vm: &mut Vm, q: &QuickMethod, insn: Insn, pc: &mut usize) -> Result
                 };
                 if hit {
                     let n = FAE_THROWN.fetch_add(1, Ordering::Relaxed);
+                    // Caller histogram keyed by the frame 10 levels up from
+                    // the athrow (the driver loop that keeps retrying
+                    // Files.createFile — b89's 6-frame samples never reached
+                    // it). Dump top callers every 50K throws.
+                    {
+                        use std::collections::HashMap as IHM;
+                        use std::sync::Mutex;
+                        static FAE_HISTO: Mutex<Option<IHM<String, u64>>> = Mutex::new(None);
+                        let key = vm
+                            .frames
+                            .iter()
+                            .rev()
+                            .nth(10)
+                            .map(|f| {
+                                let cls = vm.classes.get(f.slot.class_idx).name.to_string();
+                                let mi = f.slot.method_idx as usize;
+                                let mname = match &vm.classes.get(f.slot.class_idx).body {
+                                    crate::interp::ClassBody::Java(cf) => cf.methods[mi].name.clone(),
+                                    _ => "<native>".to_string(),
+                                };
+                                format!("{}.{}", cls.replace('/', "."), mname)
+                            })
+                            .unwrap_or_else(|| "<noframe10>".to_string());
+                        let mut g = FAE_HISTO.lock().unwrap();
+                        *g.get_or_insert_with(IHM::new).entry(key).or_insert(0) += 1;
+                        if n > 0 && n % 50_000 == 0 {
+                            let mut v: Vec<(u64, &String)> =
+                                g.as_ref().unwrap().iter().map(|(k, c)| (*c, k)).collect();
+                            v.sort_unstable();
+                            let top: Vec<String> = v
+                                .iter()
+                                .rev()
+                                .take(5)
+                                .map(|(c, k)| format!("{}x {}", c, k))
+                                .collect();
+                            eprintln!("[fae-caller] n={} top: {}", n, top.join(" | "));
+                        }
+                    }
                     if n == 0 || n == 1000 || n == 50_000 || n == 199_999 {
                         if FAE_SAMPLED.fetch_add(1, Ordering::Relaxed) < 8 {
                             let frames: Vec<String> = vm
                                 .frames
                                 .iter()
                                 .rev()
-                                .take(6)
+                                .take(16)
                                 .map(|f| {
                                     let cls =
                                         vm.classes.get(f.slot.class_idx).name.to_string();

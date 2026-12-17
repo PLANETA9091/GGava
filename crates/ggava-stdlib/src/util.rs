@@ -1102,8 +1102,27 @@ pub(crate) fn random_next(vm: &mut Vm, this: ggava_runtime::Ref, bits: u32) -> i
     }
     match vm.heap.get(this) {
         Some(Obj::Random { seed, .. }) => ((seed >> (48 - bits)) as i32),
-        // Stale ref after GC recycling: Java semantics degrade to 0.
-        _ => 0,
+        // Subclass instances whose corpus object is Obj::Instance (e.g.
+        // SecureRandom — its nextLong inherits this LCG but the Obj::Random
+        // storage never existed there, so every draw returned 0 and
+        // Files.createTempFile's retry loop threw ~7.2M exceptions on the
+        // same name during the MC boot). Keep the LCG state in
+        // native_fields slot 0 instead of degrading to 0.
+        _ => {
+            let cur = match vm.native_fields.get(&this).and_then(|f| f.first()) {
+                Some(Value::Long(s)) => *s as u64,
+                _ => 0,
+            };
+            let s = cur.wrapping_mul(RANDOM_MULT).wrapping_add(RANDOM_ADD) & RANDOM_MASK;
+            match vm.native_fields.get_mut(&this) {
+                Some(f) if !f.is_empty() => f[0] = Value::Long(s as i64),
+                Some(f) => f.push(Value::Long(s as i64)),
+                None => {
+                    vm.native_fields.insert(this, vec![Value::Long(s as i64)]);
+                }
+            }
+            (s >> (48 - bits)) as i32
+        }
     }
 }
 
