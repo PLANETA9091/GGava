@@ -6429,7 +6429,7 @@ pub(crate) fn cl_find_loaded(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     let idx = (0..vm.classes.list.len())
         .find(|&i| vm.classes.list[i].name.as_ref() == name.as_str());
     match idx {
-        Some(i) => Ok(Value::Ref(vm.class_object(i))),
+        Some(i) => Ok(Value::Ref(vm.class_object(i as u32))),
         None => Ok(Value::null()),
     }
 }
