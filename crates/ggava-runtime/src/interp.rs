@@ -175,6 +175,10 @@ pub fn call_slot(vm: &mut Vm, slot: MSlot, args: &[Value]) -> Result<Value, Thro
                 vm.dispatch_args.extend_from_slice(args);
                 crate::gc::gc_run(vm);
             }
+            // Name/desc hints for catch-all synthetic dispatches: this
+            // direct path bypasses dispatch_call, which sets them too.
+            vm.native_name_hint = Some(slot.name_id);
+            vm.native_desc_hint = Some(slot.desc_id);
             f(vm, args)
         }
         MethodKind::Abstract => {
@@ -1320,6 +1324,47 @@ fn slot_want(vm: &Vm, slot: MSlot) -> usize {
 fn virtual_slot_for(vm: &mut Vm, recv: Ref, nid: Sid, did: Sid) -> Result<MSlot, Throw> {
     if let Some(slot) = native_spliterator_override(vm, recv, nid, did) {
         return Ok(slot);
+    }
+    // Annotation proxy Object-methods (toString/hashCode/equals): the
+    // vtable inherits Object's, which would print the default; route them
+    // to the CATCHALL member-map dispatch instead.
+    if std::env::var("GGAVA_DBG").ok().as_deref() == Some("1") {
+        eprintln!(
+            "[vh-ann] nid={} recv_class={:?}",
+            vm.name_int(nid),
+            match vm.heap.get(recv) {
+                Some(Obj::Instance { class, .. }) => vm.classes.get(*class).name.to_string(),
+                o => format!("{o:?}"),
+            }
+        );
+    }
+    if matches!(
+        vm.name_int(nid),
+        "toString" | "hashCode" | "equals"
+    ) {
+        if let Some(Obj::Instance { class, .. }) = vm.heap.get(recv) {
+            if vm.classes.get(*class).name.as_ref() == "ggava/AnnotationImpl"
+                && vm
+                    .native_overrides
+                    .get("ggava/AnnotationImpl")
+                    .map(|ov| ov.contains_key(&("CATCHALL".to_string(), String::new())))
+                    .unwrap_or(false)
+            {
+                return Ok(MSlot {
+                    class_idx: u32::MAX,
+                    method_idx: 0,
+                    flags: ggava_classfile::acc::PUBLIC,
+                    name_id: nid,
+                    desc_id: did,
+                    kind: vm
+                        .native_overrides
+                        .get("ggava/AnnotationImpl")
+                        .and_then(|ov| ov.get(&("CATCHALL".to_string(), String::new())))
+                        .copied()
+                        .unwrap_or(MethodKind::Abstract),
+                });
+            }
+        }
     }
     let key = (nid, did);
     let class_idx = runtime_class_of_ref(vm, recv)?;

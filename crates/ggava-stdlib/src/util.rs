@@ -541,9 +541,22 @@ pub mod hm {
     ) -> Vec<(usize, i32, ggava_runtime::Ref)> {
         let mut out = Vec::new();
         if let Some(Obj::HashMap { entries, buckets, cap, .. }) = vm.heap.get(this) {
-            let mut idx = buckets[bin(spread(hash), *cap)];
+            let b = bin(spread(hash), *cap);
+            if std::env::var("GGAVA_PUTPROBE").ok().as_deref() == Some("1") {
+                eprintln!(
+                    "[chain] map={} bin={} cap={} head={} want_hash={}",
+                    this, b, cap, buckets[b], hash
+                );
+            }
+            let mut idx = buckets[b];
             while idx != u32::MAX {
                 let e = &entries[idx as usize];
+                if std::env::var("GGAVA_PUTPROBE").ok().as_deref() == Some("1") {
+                    eprintln!(
+                        "[chain] walk idx={} hash={} dead={} key={}",
+                        idx, e.hash, e.dead, e.key
+                    );
+                }
                 if e.hash == hash && !e.dead {
                     out.push((idx as usize, e.hash, e.key));
                 }
@@ -784,9 +797,9 @@ pub(crate) fn hm_put(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
             v => format!("prim {:?}", v),
         };
         eprintln!(
-            "[hm-put] map={} key={kdesc} val={vdesc} hash={}",
+            "[hm-put] map={} key={kdesc} keyref={} val={vdesc}",
             args[0].as_ref(),
-            vm.identity_hash(args[1].as_ref())
+            args[1].as_ref()
         );
     }
     let this = args[0].as_ref();
@@ -797,6 +810,9 @@ pub(crate) fn hm_put(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     } else {
         call_hash_code(vm, key)?
     };
+    if std::env::var("GGAVA_PUTPROBE").ok().as_deref() == Some("1") {
+        eprintln!("[hm-put-real] map={} hash={}", this, hash);
+    }
     let old = hm::put(vm, this, hash, key, val)?;
     Ok(Value::Ref(old))
 }
@@ -877,10 +893,18 @@ pub(crate) fn hm_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
             _ => "prim-key".to_string(),
         };
         eprintln!(
-            "[hm-get] map={} key={kdesc} hash={}",
+            "[hm-get] map={} key={kdesc} keyref={}",
             args[0].as_ref(),
-            vm.identity_hash(key)
+            key
         );
+    }
+    let dbg_real_hash = if std::env::var("GGAVA_PUTPROBE").ok().as_deref() == Some("1") {
+        Some(call_hash_code(vm, key)?)
+    } else {
+        None
+    };
+    if let Some(h) = dbg_real_hash {
+        eprintln!("[hm-get-real] map={} hash={}", args[0].as_ref(), h);
     }
     let hash = if key == ggava_runtime::NULL {
         0
@@ -888,7 +912,18 @@ pub(crate) fn hm_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
         call_hash_code(vm, key)?
     };
     match hm::find(vm, args[0].as_ref(), hash, key)? {
-        Some(i) => Ok(Value::Ref(hm_entries(vm, args[0].as_ref())[i].val)),
+        Some(i) => {
+            let v = hm_entries(vm, args[0].as_ref())[i].val;
+            if std::env::var("GGAVA_PUTPROBE").ok().as_deref() == Some("1") {
+                eprintln!(
+                    "[hm-get-hit] map={} idx={} val_ref={}",
+                    args[0].as_ref(),
+                    i,
+                    v
+                );
+            }
+            Ok(Value::Ref(v))
+        }
         None => Ok(Value::null()),
     }
 }

@@ -274,6 +274,41 @@ pub fn lookup_virtual(vm: &mut Vm, recv: Ref, name: &str, desc: &str) -> Result<
         return Err(throw_npe(vm, None));
     }
     let class_idx = crate::interp::runtime_class_of_ref(vm, recv)?;
+    if std::env::var("GGAVA_PUTPROBE").ok().as_deref() == Some("1") {
+        if let Some(Obj::Instance { class, .. }) = vm.heap.get(recv) {
+            if vm.classes.get(*class).name.as_ref() == "ggava/AnnotationImpl" {
+                eprintln!("[impl-lookup] name={} desc={}", name, desc);
+            }
+        }
+    }
+    // Annotation proxy Object-methods must NOT hit the vcall cache
+    // (Object.toString gets cached before the proxy class exists).
+    if matches!(name, "toString" | "hashCode" | "equals")
+        && vm
+            .native_overrides
+            .get("ggava/AnnotationImpl")
+            .map(|ov| ov.contains_key(&("CATCHALL".to_string(), String::new())))
+            .unwrap_or(false)
+    {
+        if let Some(Obj::Instance { class, .. }) = vm.heap.get(recv) {
+            if vm.classes.get(*class).name.as_ref() == "ggava/AnnotationImpl" {
+                let kind = vm
+                    .native_overrides
+                    .get("ggava/AnnotationImpl")
+                    .and_then(|ov| ov.get(&("CATCHALL".to_string(), String::new())))
+                    .copied()
+                    .unwrap_or(MethodKind::Abstract);
+                return Ok(MSlot {
+                    class_idx: u32::MAX,
+                    method_idx: 0,
+                    flags: ggava_classfile::acc::PUBLIC,
+                    name_id: vm.sid(name),
+                    desc_id: vm.sid(desc),
+                    kind,
+                });
+            }
+        }
+    }
     let key = (vm.sid(name), vm.sid(desc));
     // Resolved-slot cache: vtable/itable resolution is deterministic per
     // (class, method), and MSlot is Copy — one FxHash lookup replaces the

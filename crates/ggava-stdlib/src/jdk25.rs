@@ -2691,7 +2691,11 @@ pub(crate) fn cls_is_instance(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
     let c = cls_idx_of(vm, args)?;
     let name = vm.classes.get(c).name.to_string();
     let obj = args[1].as_ref();
-    Ok(Value::Int(interp::is_instance_of_name(vm, obj, &name) as i32))
+    let r = interp::is_instance_of_name(vm, obj, &name);
+    if std::env::var("GGAVA_PUTPROBE").ok().as_deref() == Some("1") {
+        eprintln!("[is-instance] target={} obj={} -> {}", name, obj, r);
+    }
+    Ok(Value::Int(r as i32))
 }
 
 pub(crate) fn cls_is_assignable(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
@@ -10724,8 +10728,16 @@ pub(crate) fn cls_real_methods(vm: &mut Vm, args: &[Value]) -> Result<Value, Thr
         elems: Vec::new(),
         comp: "[Ljava/lang/Class;".to_string(),
     });
+    // Per-method RuntimeVisibleAnnotations bodies feed the corpus
+    // Method.annotations field; looked up by (name, desc) since the
+    // runtime method list is not guaranteed index-aligned with the
+    // classfile's.
+    let cf_rc = match &vm.classes.get(idx).body {
+        ggava_runtime::class::ClassBody::Java(cf) => Some(cf.clone()),
+        _ => None,
+    };
     let mut elems = Vec::with_capacity(methods.len());
-    for (mname, _nid, flags, desc_id) in methods {
+    for (mi, (mname, _nid, flags, desc_id)) in methods.into_iter().enumerate() {
         let desc = vm.name_int(desc_id).to_string();
         let d = Descriptor::parse(&desc);
         let fields = default_instance(vm, method_cls);
@@ -10745,7 +10757,23 @@ pub(crate) fn cls_real_methods(vm: &mut Vm, args: &[Value]) -> Result<Value, Thr
         set_inst_field(vm, r, "exceptionTypes", "[Ljava/lang/Class;", Value::Ref(empty_class_arr));
         set_inst_field(vm, r, "modifiers", "I", Value::Int(flags as i32));
         set_inst_field(vm, r, "signature", "Ljava/lang/String;", Value::null());
-        set_inst_field(vm, r, "annotations", "[B", Value::null());
+        let ann_bytes: Vec<u8> = cf_rc
+            .as_ref()
+            .and_then(|cf| {
+                cf.methods
+                    .iter()
+                    .find(|m| m.name == mname && m.desc == desc)
+                    .map(|m| m.raw_annotations.clone())
+            })
+            .unwrap_or_default();
+        let ann_val = if ann_bytes.is_empty() {
+            Value::null()
+        } else {
+            Value::Ref(vm.alloc(Obj::ByteArray(
+                ann_bytes.iter().map(|&b| b as i8).collect(),
+            )))
+        };
+        set_inst_field(vm, r, "annotations", "[B", ann_val);
         set_inst_field(vm, r, "parameterAnnotations", "[B", Value::null());
         set_inst_field(vm, r, "annotationDefault", "[B", Value::null());
         set_inst_field(vm, r, "root", "Ljava/lang/reflect/Method;", Value::null());
@@ -14525,6 +14553,90 @@ pub(crate) fn ann_member_dispatch(vm: &mut Vm, args: &[Value]) -> Result<Value, 
     let did = vm.native_desc_hint.take();
     let name = nid.map(|n| vm.name_int(n).to_string());
     let desc = did.map(|d| vm.name_int(d).to_string());
+    if std::env::var("GGAVA_PUTPROBE").ok().as_deref() == Some("1") {
+        eprintln!(
+            "[ann-dispatch] recv={} name={:?} desc={:?}",
+            args[0].as_ref(),
+            name,
+            desc
+        );
+    }
+    // Object-method overrides on the proxy: toString renders
+    // `@SimpleName(k=v, ...)` in member declaration order (HotSpot's
+    // annotation format); hashCode/equals stay identity-based.
+    if name.as_deref() == Some("toString") {
+        let mut s = String::from("@");
+        let mut members: Vec<(String, String)> = Vec::new();
+        if let Some(Value::Ref(cr)) = vm
+            .native_fields
+            .get(&args[0].as_ref())
+            .and_then(|f| f.first().cloned())
+        {
+            if let Some(Obj::Class(ci)) = vm.heap.get(cr) {
+                let cf = match &vm.classes.get(*ci).body {
+                    ggava_runtime::class::ClassBody::Java(cf) => Some(cf.clone()),
+                    _ => None,
+                };
+                if let Some(cname) = vm
+                    .classes
+                    .get(*ci)
+                    .name
+                    .as_ref()
+                    .to_string()
+                    .rsplit('/')
+                    .next()
+                {
+                    s.push_str(cname);
+                }
+                let map_ref: Option<ggava_runtime::Ref> = vm
+                    .native_fields
+                    .get(&args[0].as_ref())
+                    .and_then(|f| f.get(1))
+                    .and_then(|v| match v {
+                        Value::Ref(r) => Some(*r),
+                        _ => None,
+                    });
+                if let Some(cf) = cf {
+                    for m in &cf.methods {
+                        if (m.access & 0x0008) != 0 || m.name == "<init>" || m.name == "<clinit>"
+                        {
+                            continue;
+                        }
+                        if let Some(map) = map_ref {
+                            let key = vm.jstring_utf8(&m.name);
+                            let v = hm_get(vm, &[Value::Ref(map), Value::Ref(key)])?;
+                            let vs = match v {
+                                Value::Ref(vr) => vm.str_to_string(vr),
+                                Value::Int(i) => i.to_string(),
+                                Value::Long(l) => format!("{l}"),
+                                Value::Double(d) => format!("{d}"),
+                                Value::Float(f2) => format!("{f2}"),
+                                _ => String::new(),
+                            };
+                            members.push((m.name.clone(), vs));
+                        }
+                    }
+                }
+            }
+        }
+        s.push('(');
+        s.push_str(
+            &members
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        s.push(')');
+        return Ok(Value::Ref(vm.jstring_utf8(&s)));
+    }
+    if name.as_deref() == Some("hashCode") {
+        let r = args[0].as_ref();
+        return Ok(Value::Int(vm.identity_hash(r)));
+    }
+    if name.as_deref() == Some("equals") {
+        return Ok(Value::Int((args[0].as_ref() == args[1].as_ref()) as i32));
+    }
     let mref = match vm.native_fields.get(&args[0].as_ref()).and_then(|f| f.get(1)) {
         Some(Value::Ref(m)) => *m,
         _ => ggava_runtime::NULL,

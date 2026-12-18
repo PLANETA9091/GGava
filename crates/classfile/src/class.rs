@@ -80,6 +80,10 @@ pub struct Method {
     pub code: Option<Code>,
     /// Exceptions attribute: list of thrown class names (informational).
     pub throws: Vec<String>,
+    /// Method-level RuntimeVisibleAnnotations body (verbatim; feeds the
+    /// reflection Method mirrors the same way raw_annotations feeds the
+    /// class-level parser).
+    pub raw_annotations: Vec<u8>,
 }
 
 /// A bootstrap method from the BootstrapMethods class attribute —
@@ -253,6 +257,7 @@ fn parse_method(r: &mut Reader<'_>, cp: &ConstantPool) -> Result<Method> {
     let attr_count = r.u16()? as usize;
     let mut code = None;
     let mut throws = Vec::new();
+    let mut raw_annotations = Vec::new();
     for _ in 0..attr_count {
         let (aname, body) = read_attribute(r, cp)?;
         match aname.as_str() {
@@ -265,10 +270,11 @@ fn parse_method(r: &mut Reader<'_>, cp: &ConstantPool) -> Result<Method> {
                     throws.push(cp.class_name(idx)?.to_string());
                 }
             }
+            "RuntimeVisibleAnnotations" => raw_annotations = body,
             _ => {}
         }
     }
-    Ok(Method { access, name, desc, code, throws })
+    Ok(Method { access, name, desc, code, throws, raw_annotations })
 }
 
 fn parse_code(body: &[u8], cp: &ConstantPool) -> Result<Code> {
