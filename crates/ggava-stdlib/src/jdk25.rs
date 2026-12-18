@@ -2559,12 +2559,42 @@ pub(crate) fn obj_clone(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
 }
 
 pub(crate) fn obj_notify(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
-    let _ = args;
+    // Monitors are no-ops in this runtime; wake any waiters parked on the
+    // object's condvar (bumping the generation ends their bounded wait).
+    if let Some(p) = wait_table().lock().unwrap().get(&args[0].as_ref()) {
+        let (g, c) = (&p.0, &p.1);
+        let mut guard = g.lock().unwrap();
+        *guard += 1;
+        c.notify_all();
+    }
     Ok(Value::null())
 }
 
-pub(crate) fn obj_wait(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
-    Err(throw_new(vm, "java/lang/IllegalMonitorStateException", Some("wait without owning monitor")))
+/// Per-object (generation, condvar) for the monitor-free wait/notify.
+fn wait_table() -> &'static std::sync::Mutex<HashMap<u32, std::sync::Arc<(std::sync::Mutex<u64>, std::sync::Condvar)>>> {
+    static T: std::sync::OnceLock<std::sync::Mutex<HashMap<u32, std::sync::Arc<(std::sync::Mutex<u64>, std::sync::Condvar)>>>> = std::sync::OnceLock::new();
+    T.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn obj_wait(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // Monitors are no-ops (single VM lock), so ownership cannot be checked.
+    // Block on the object's condvar for a bounded slice: callers loop on
+    // their condition (netty's await* all do), so this is a spurious-wake.
+    // A bounded wait also self-heals the notify-vs-wait TOCTOU race that a
+    // no-op monitor leaves open.
+    if args[0].as_ref() == NULL {
+        return Err(throw_npe(vm, None));
+    }
+    let entry = wait_table()
+        .lock()
+        .unwrap()
+        .entry(args[0].as_ref())
+        .or_insert_with(|| std::sync::Arc::new((std::sync::Mutex::new(0u64), std::sync::Condvar::new())))
+        .clone();
+    let (g, c) = (&entry.0, &entry.1);
+    let guard = g.lock().unwrap();
+    let _ = c.wait_timeout(guard, std::time::Duration::from_millis(250));
+    Ok(Value::null())
 }
 
 pub(crate) fn obj_identity_equals(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
