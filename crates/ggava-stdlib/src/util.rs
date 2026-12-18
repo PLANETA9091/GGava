@@ -753,6 +753,32 @@ pub(crate) fn hm_init(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
 }
 
 pub(crate) fn hm_put(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    if std::env::var("GGAVA_DBG").ok().as_deref() == Some("1") {
+        let kdesc = match args[1] {
+            Value::Ref(r) => match vm.heap.get(r) {
+                Some(Obj::Str(_)) => "Str".to_string(),
+                Some(Obj::Instance { class, .. }) => {
+                    vm.classes.get(*class).name.to_string()
+                }
+                _ => "other".to_string(),
+            },
+            _ => "prim-key".to_string(),
+        };
+        let vdesc = match args[2] {
+            Value::Ref(r) => match vm.heap.get(r) {
+                Some(Obj::Instance { class, .. }) => {
+                    vm.classes.get(*class).name.to_string()
+                }
+                _ => "other-ref".to_string(),
+            },
+            v => format!("prim {:?}", v),
+        };
+        eprintln!(
+            "[hm-put] map={} key={kdesc} val={vdesc} hash={}",
+            args[0].as_ref(),
+            vm.identity_hash(args[1].as_ref())
+        );
+    }
     let this = args[0].as_ref();
     let key = args[1].as_ref();
     let val = args[2].as_ref();
@@ -826,6 +852,26 @@ pub(crate) fn chm_put_val(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
 
 pub(crate) fn hm_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let key = args[1].as_ref();
+    if std::env::var("GGAVA_DBG").ok().as_deref() == Some("1") {
+        let kdesc = match args[1] {
+            Value::Ref(r) => match vm.heap.get(r) {
+                Some(Obj::Str(_)) => "Str".to_string(),
+                Some(Obj::Instance { class, .. }) => {
+                    vm.classes.get(*class).name.to_string()
+                }
+                Some(Obj::Class(i)) => {
+                    format!("Class({})", vm.classes.get(*i).name)
+                }
+                _ => "other".to_string(),
+            },
+            _ => "prim-key".to_string(),
+        };
+        eprintln!(
+            "[hm-get] map={} key={kdesc} hash={}",
+            args[0].as_ref(),
+            vm.identity_hash(key)
+        );
+    }
     let hash = if key == ggava_runtime::NULL {
         0
     } else {

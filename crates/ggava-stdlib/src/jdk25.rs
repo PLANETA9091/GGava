@@ -14368,6 +14368,11 @@ pub(crate) fn ann_type_get_instance(vm: &mut Vm, args: &[Value]) -> Result<Value
         ordered: false,
         ins_order: Box::new(Vec::new()),
     });
+    // Bind the corpus HashMap class: raw Obj::HashMap objects without the
+    // map_class side-table return null from entrySet, and hm_init_map (the
+    // corpus LinkedHashMap(Map) copy ctor) then NPEs on lookup_virtual(NULL).
+    let hm_cls = rcls(vm, "java/util/HashMap")?;
+    vm.map_class.insert(map, hm_cls);
     let methods: Vec<(String, u32)> = {
         let cls = vm.classes.get(cidx);
         cls.methods
@@ -14388,14 +14393,28 @@ pub(crate) fn ann_type_get_instance(vm: &mut Vm, args: &[Value]) -> Result<Value
     }
     // retention(): RetentionPolicy.RUNTIME.
     let rp_cls = rcls(vm, "java/lang/annotation/RetentionPolicy")?;
+    vm.ensure_init(rp_cls)?;
     let key = (vm.sid("RUNTIME"), vm.sid("Ljava/lang/annotation/RetentionPolicy;"));
+    let mut rt_dbg = String::new();
     let rt = match vm.classes.get(rp_cls).static_idx.get(&key) {
         Some((ci, s)) => match &vm.classes.get(*ci).statics[*s as usize].value {
-            Value::Ref(r) => Value::Ref(*r),
-            _ => Value::null(),
+            Value::Ref(r) => {
+                rt_dbg = format!("Ref({})", *r);
+                Value::Ref(*r)
+            }
+            v => {
+                rt_dbg = format!("other {:?}", v);
+                Value::null()
+            }
         },
-        _ => Value::null(),
+        None => {
+            rt_dbg = "KEY-MISS".to_string();
+            Value::null()
+        }
     };
+    if std::env::var("GGAVA_DBG").ok().as_deref() == Some("1") {
+        eprintln!("[ann-type] rt lookup: {}", rt_dbg);
+    }
     // memberMethods(): name -> Method mirror (the parse reflects on them).
     let mm_map = vm.alloc(Obj::HashMap {
         entries: Box::new(Vec::new()),
@@ -14405,6 +14424,7 @@ pub(crate) fn ann_type_get_instance(vm: &mut Vm, args: &[Value]) -> Result<Value
         ordered: false,
         ins_order: Box::new(Vec::new()),
     });
+    vm.map_class.insert(mm_map, hm_cls);
     let marr = cls_real_methods(vm, &[cls_ref.clone()])?;
     if let Value::Ref(mr) = marr {
         if let Some(Obj::RefArray { elems, .. }) = vm.heap.get(mr).cloned() {
@@ -14424,11 +14444,33 @@ pub(crate) fn ann_type_get_instance(vm: &mut Vm, args: &[Value]) -> Result<Value
         ordered: false,
         ins_order: Box::new(Vec::new()),
     });
+    vm.map_class.insert(empty_map, hm_cls);
     set_inst_field(vm, inst, "memberTypes", "Ljava/util/Map;", Value::Ref(map));
     set_inst_field(vm, inst, "memberDefaults", "Ljava/util/Map;", Value::Ref(empty_map));
     set_inst_field(vm, inst, "memberMethods", "Ljava/util/Map;", Value::Ref(mm_map));
     set_inst_field(vm, inst, "retention", "Ljava/lang/annotation/RetentionPolicy;", rt);
     set_inst_field(vm, inst, "inherited", "Z", Value::Int(0));
+    if std::env::var("GGAVA_DBG").ok().as_deref() == Some("1") {
+        let back = get_inst_field(vm, inst, "memberDefaults", "Ljava/util/Map;");
+        // Dispatch the corpus memberDefaults() through the vtable exactly
+        // as parseAnnotation2's invokevirtual would.
+        let nid = vm.sid("memberDefaults");
+        let did = vm.sid("()Ljava/util/Map;");
+        let vt = {
+            let cls = vm.classes.get(at_cls);
+            cls.vtable.get(&(nid, did)).copied()
+        };
+        let via_vt = match vt {
+            Some(s) => ggava_runtime::interp::call_slot(vm, s, &[Value::Ref(inst)])
+                .ok()
+                .map(|v| format!("{:?}", v)),
+            None => Some("NO-VTABLE-SLOT".to_string()),
+        };
+        eprintln!(
+            "[ann-type] built — field readback {:?} corpus-call {:?}",
+            back, via_vt
+        );
+    }
     vm.native_fields
         .insert(args[1].as_ref(), vec![Value::Ref(inst)]);
     Ok(Value::Ref(inst))
@@ -14963,6 +15005,14 @@ fn unsafe_array_get(vm: &Vm, o: ggava_runtime::Ref, off: i64, sz: usize) -> Opti
     match vm.heap.get(o) {
         Some(Obj::ByteArray(a)) => {
             let i = off as usize - 16;
+            if std::env::var("GGAVA_DBG").ok().as_deref() == Some("1") && sz == 2 {
+                eprintln!(
+                    "[ba-get2] off={} i={} bytes={:02x?}",
+                    off,
+                    i,
+                    &a[i..(i + 2).min(a.len())]
+                );
+            }
             if i + sz > a.len() {
                 return None;
             }
@@ -16061,8 +16111,14 @@ pub(crate) fn hm_init_map(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     // iterate other.entrySet via its iterator and put all
     let es_slot = lookup_virtual(vm, other, "entrySet", "()Ljava/util/Set;")?;
     let es = interp::call_slot(vm, es_slot, &[Value::Ref(other)])?.as_ref();
+    if std::env::var("GGAVA_DBG").ok().as_deref() == Some("1") {
+        eprintln!("[hm-init-map] other={} es_slot_kind_ok es={}", other, es);
+    }
     let it_slot = lookup_virtual(vm, es, "iterator", "()Ljava/util/Iterator;")?;
     let it = interp::call_slot(vm, it_slot, &[Value::Ref(es)])?.as_ref();
+    if std::env::var("GGAVA_DBG").ok().as_deref() == Some("1") {
+        eprintln!("[hm-init-map] it={}", it);
+    }
     let hn_slot = lookup_virtual(vm, it, "hasNext", "()Z")?;
     let nx_slot = lookup_virtual(vm, it, "next", "()Ljava/lang/Object;")?;
     let gk_slot = lookup_virtual(vm, NULL, "getKey", "()Ljava/lang/Object;");

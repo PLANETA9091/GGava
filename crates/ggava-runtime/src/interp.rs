@@ -1214,6 +1214,14 @@ fn resolve_call(vm: &mut Vm, q: &QuickMethod, cache: u32, cp_idx: u32, op: Op) -
                 s[s.len() - recv_pos].as_ref()
             };
             if recv == NULL {
+                if npe_dbg() {
+                    eprintln!(
+                        "[npe-dbg] null receiver for iface {}::{} in {}",
+                        vm.name_int(nid),
+                        vm.name_int(did),
+                        vm.classes.get(vm.frames.last().unwrap().slot.class_idx).name
+                    );
+                }
                 return Err(throw_npe(vm, None));
             }
             let s = itable_lookup_for(vm, recv, nid, did)?;
@@ -4961,6 +4969,29 @@ pub fn alloc_special(vm: &mut Vm, class_idx: u32) -> Ref {
 
 /// Full instanceof logic for refs against an internal class name.
 pub fn is_instance_of_name(vm: &mut Vm, r: Ref, target: &str) -> bool {
+    // HotSpot's Class.isInstance/isAssignableFrom special-cases primitives:
+    // int.class.isInstance(anInteger) is TRUE (unboxing compatibility). The
+    // corpus annotation parser relies on this (memberType.isInstance(value)
+    // with a primitive member type); returning false built mismatch proxies
+    // for every primitive annotation element.
+    const PRIM_WRAP: &[(&str, &str)] = &[
+        ("int", "java/lang/Integer"),
+        ("long", "java/lang/Long"),
+        ("double", "java/lang/Double"),
+        ("float", "java/lang/Float"),
+        ("boolean", "java/lang/Boolean"),
+        ("char", "java/lang/Character"),
+        ("byte", "java/lang/Byte"),
+        ("short", "java/lang/Short"),
+    ];
+    if let Some((_, wrap)) = PRIM_WRAP.iter().find(|(p, _)| *p == target) {
+        return match vm.heap.get(r) {
+            Some(Obj::Instance { class, .. }) => {
+                vm.classes.get(*class).name.as_ref() == *wrap
+            }
+            _ => false,
+        };
+    }
     // Native map objects back CHM semantics: accept ConcurrentMap/CHM casts
     // on any Obj::HashMap (DetectedVersion `Map -> ConcurrentMap`).
     if (target == "java/util/concurrent/ConcurrentMap"
