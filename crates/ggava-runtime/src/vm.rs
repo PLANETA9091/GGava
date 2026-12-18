@@ -153,6 +153,11 @@ pub struct Vm {
     /// Side-store for interpreted field access on native-backed objects
     /// (e.g. Obj::HashMap standing in for ConcurrentHashMap): ref -> fields.
     pub native_fields: HashMap<u32, Vec<Value>>,
+    // Side channel for catch-all synthetic dispatches (annotation proxy
+    // accessors): the call site's method name/desc ids, set by the native
+    // dispatcher right before invoking a Native MSlot, consumed via take().
+    pub native_name_hint: Option<u32>,
+    pub native_desc_hint: Option<u32>,
     /// Pending exit requested by System.exit.
     pub exit_code: Option<i32>,
     /// stdout buffer (flushed on newline + exit).
@@ -290,6 +295,8 @@ impl Vm {
             str_table: HashMap::new(),
             args: Vec::new(),
             max_frames: 32768,
+            native_name_hint: None,
+            native_desc_hint: None,
             native_fields: HashMap::new(),
             exit_code: None,
             out: Vec::with_capacity(8192),

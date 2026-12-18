@@ -672,6 +672,16 @@ pub mod hm {
             }
         }
         let _ = (chain, new_idx);
+        if std::env::var("GGAVA_PUTPROBE").ok().as_deref() == Some("1") {
+            let refound = find(vm, this, hash, key)?;
+            eprintln!(
+                "[put-probe] hash={} bin={} cap={} refound={:?}",
+                hash,
+                b,
+                cap_now(vm, this),
+                refound
+            );
+        }
         Ok(ggava_runtime::NULL)
     }
 

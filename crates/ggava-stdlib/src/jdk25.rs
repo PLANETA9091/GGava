@@ -1718,6 +1718,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("set", "(IJ)V", ala_set),
         ("lazySet", "(IJ)V", ala_set),
     ]);
+    // Catch-all slot for annotation proxy accessors: the runtime's
+    // itable_lookup_for consults this entry for ggava/AnnotationImpl.
+    add(&mut t, "ggava/AnnotationImpl", &[("CATCHALL", "", ann_member_dispatch)]);
     add(&mut t, "sun/reflect/annotation/AnnotationParser", &[
         // annotationForMap needs the full Proxy machinery; the boot only
         // null-checks annotations, so hand back a synthetic instance that
@@ -14511,6 +14514,77 @@ pub(crate) fn ann_annotation_type(vm: &mut Vm, args: &[Value]) -> Result<Value, 
     match vm.native_fields.get(&args[0].as_ref()) {
         Some(f) if !f.is_empty() => Ok(f[0].clone()),
         _ => Ok(Value::null()),
+    }
+}
+
+/// Annotation proxy accessor catch-all: the call site's method name rides
+/// the native_name_hint side channel; the member value comes from the
+/// stash's member map (slot 1). Primitive-return descs unbox the value.
+pub(crate) fn ann_member_dispatch(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let nid = vm.native_name_hint.take();
+    let did = vm.native_desc_hint.take();
+    let name = nid.map(|n| vm.name_int(n).to_string());
+    let desc = did.map(|d| vm.name_int(d).to_string());
+    let mref = match vm.native_fields.get(&args[0].as_ref()).and_then(|f| f.get(1)) {
+        Some(Value::Ref(m)) => *m,
+        _ => ggava_runtime::NULL,
+    };
+    let val = if mref != ggava_runtime::NULL {
+        let key = vm.jstring_utf8(name.as_deref().unwrap_or(""));
+        let args2 = [Value::Ref(mref), Value::Ref(key)];
+        hm_get(vm, &args2)?
+    } else {
+        Value::null()
+    };
+    // Primitive returns need the unboxed value on the operand stack.
+    if let Some(d) = desc.as_deref() {
+        if d.ends_with(")I") || d.ends_with(")Z") || d.ends_with(")B") || d.ends_with(")S") {
+            return Ok(match val {
+                Value::Int(i) => Value::Int(i),
+                Value::Ref(r) => Value::Int(unbox_int(vm, r)),
+                _ => Value::Int(0),
+            });
+        }
+        if d.ends_with(")J") {
+            return Ok(match val {
+                Value::Long(l) => Value::Long(l),
+                Value::Ref(r) => Value::Long(unbox_long(vm, r)),
+                _ => Value::Long(0),
+            });
+        }
+        if d.ends_with(")F") || d.ends_with(")D") {
+            return Ok(match val {
+                v @ (Value::Float(_) | Value::Double(_)) => v,
+                _ => Value::Double(0.0),
+            });
+        }
+    }
+    Ok(val)
+}
+
+fn unbox_int(vm: &mut Vm, r: ggava_runtime::Ref) -> i32 {
+    match vm.heap.get(r) {
+        Some(ggava_runtime::Obj::Instance { fields, .. }) => fields
+            .iter()
+            .find_map(|f| match f {
+                Value::Int(i) => Some(*i),
+                _ => None,
+            })
+            .unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn unbox_long(vm: &mut Vm, r: ggava_runtime::Ref) -> i64 {
+    match vm.heap.get(r) {
+        Some(ggava_runtime::Obj::Instance { fields, .. }) => fields
+            .iter()
+            .find_map(|f| match f {
+                Value::Long(l) => Some(*l),
+                _ => None,
+            })
+            .unwrap_or(0),
+        _ => 0,
     }
 }
 

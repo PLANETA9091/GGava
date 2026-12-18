@@ -1625,6 +1625,36 @@ pub fn itable_lookup_for(vm: &mut Vm, recv: Ref, nid: Sid, did: Sid) -> Result<M
     if let Some(s) = cls.vtable.get(&key).copied() {
         return Ok(s);
     }
+    // Annotation proxy accessors (ggava/AnnotationImpl implements only
+    // Annotation/annotationType): any annotation-interface accessor call
+    // (Marker.id()I, Marker.name()Ljava/lang/String;) routes to the
+    // catch-all member-map dispatch; the method identity rides the
+    // native_name_hint side channel.
+    if let Some(Obj::Instance { class, .. }) = vm.heap.get(recv) {
+        if vm.classes.get(*class).name.as_ref() == "ggava/AnnotationImpl"
+            && vm
+                .native_overrides
+                .get("ggava/AnnotationImpl")
+                .map(|ov| ov.contains_key(&("CATCHALL".to_string(), String::new())))
+                .unwrap_or(false)
+        {
+            let slot = MSlot {
+                class_idx: u32::MAX,
+                method_idx: 0,
+                flags: ggava_classfile::acc::PUBLIC,
+                name_id: nid,
+                desc_id: did,
+                kind: vm
+                .native_overrides
+                .get("ggava/AnnotationImpl")
+                .and_then(|ov| ov.get(&("CATCHALL".to_string(), String::new())))
+                .copied()
+                .unwrap_or(MethodKind::Abstract),
+            };
+            return Ok(slot);
+        }
+    }
+
     Err(throw_new(
         vm,
         "java/lang/IncompatibleClassChangeError",
@@ -1635,6 +1665,7 @@ pub fn itable_lookup_for(vm: &mut Vm, recv: Ref, nid: Sid, did: Sid) -> Result<M
             cls.name
         )),
     ))
+
 }
 
 /// AbstractStringBuilder reads value/coder/count on our Obj::StrBuilder.
@@ -2657,6 +2688,8 @@ fn dispatch_call(
                 vm.dispatch_args.extend_from_slice(&full);
                 crate::gc::gc_run(vm);
             }
+            vm.native_name_hint = Some(slot.name_id);
+            vm.native_desc_hint = Some(slot.desc_id);
             let v = f(vm, &full)?;
             // Void methods leave nothing on the operand stack.
             if !vm.name_int(slot.desc_id).ends_with(")V") {
@@ -2728,6 +2761,7 @@ fn dispatch_call(
             ))
         }
     }
+
 }
 
 /// Executes record equals/hashCode/toString semantics with `args`
@@ -2841,12 +2875,7 @@ fn exec_record_method(
     };
     let _ = call_desc;
     Ok(v)
-}
-
-/// Public helper for natives: invokes `name/desc` virtually on `recv`,
-/// routing Lambda receivers through the SAM dispatch. `args` includes the
-/// receiver as element 0 (call_slot convention for instance natives).
-pub fn call_virtual_general(
+}pub fn call_virtual_general(
     vm: &mut Vm,
     recv: Ref,
     name: &str,
@@ -4984,6 +5013,27 @@ pub fn is_instance_of_name(vm: &mut Vm, r: Ref, target: &str) -> bool {
         ("byte", "java/lang/Byte"),
         ("short", "java/lang/Short"),
     ];
+    // Synthetic annotation proxies (ggava/AnnotationImpl) carry their
+    // annotation interface in native_fields[0]; the class chain itself does
+    // not list it, so casts like (Marker) proxy would CCE.
+    if let Some(Obj::Instance { class, .. }) = vm.heap.get(r) {
+        if vm.classes.get(*class).name.as_ref() == "ggava/AnnotationImpl" {
+            if let Some(Value::Ref(cr)) = vm
+                .native_fields
+                .get(&r)
+                .and_then(|f| f.first().cloned())
+            {
+                if let Some(Obj::Class(ci)) = vm.heap.get(cr) {
+                    let cname = vm.classes.get(*ci).name.clone();
+                    if cname.as_ref() == target
+                        || target == "java/lang/annotation/Annotation"
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
     if let Some((_, wrap)) = PRIM_WRAP.iter().find(|(p, _)| *p == target) {
         return match vm.heap.get(r) {
             Some(Obj::Instance { class, .. }) => {
