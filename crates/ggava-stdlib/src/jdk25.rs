@@ -12377,7 +12377,15 @@ pub(crate) fn cls_get_method_n_args(vm: &mut Vm, args: &[Value]) -> Result<Value
     };
     let slot = match hit {
         Some(s) => s,
-        None => return Ok(Value::null()),
+        // JLS: Class.getMethod throws NoSuchMethodException when there is no
+        // match; returning null made netty's isSkippable NPE on the probe.
+        None => {
+            return Err(throw_new(
+                vm,
+                "java/lang/NoSuchMethodException",
+                None,
+            ))
+        }
     };
     let method_idx = rcls(vm, "java/lang/reflect/Method")?;
     let fields = default_instance(vm, method_idx);
