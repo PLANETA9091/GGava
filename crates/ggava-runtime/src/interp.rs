@@ -1569,7 +1569,12 @@ pub fn itable_lookup_for(vm: &mut Vm, recv: Ref, nid: Sid, did: Sid) -> Result<M
     Err(throw_new(
         vm,
         "java/lang/IncompatibleClassChangeError",
-        Some(&format!("{}/{}", vm.name_int(nid), vm.name_int(did))),
+        Some(&format!(
+            "{}/{} (recv {})",
+            vm.name_int(nid),
+            vm.name_int(did),
+            cls.name
+        )),
     ))
 }
 
@@ -4914,16 +4919,17 @@ pub fn is_instance_of_name(vm: &mut Vm, r: Ref, target: &str) -> bool {
         return true;
     }
     // java.lang.Class implements java.lang.reflect.Type (and friends) on
-    // the JVM; GGava's mirror objects satisfy the same casts.
+    // the JVM; GGava's mirror objects satisfy the same casts. ONLY the
+    // interfaces Class actually implements — the concrete Type subtypes
+    // (ParameterizedType/TypeVariable/GenericArrayType/WildcardType) are
+    // built by the corpus generics machinery as real instances, and claiming
+    // them for a Class mirror broke AnnotationParser.toClass's instanceof.
     if matches!(vm.heap.get(r), Some(Obj::Class(_)))
         && matches!(
             target,
             "java/lang/reflect/Type"
-                | "java/lang/reflect/ParameterizedType"
-                | "java/lang/reflect/TypeVariable"
-                | "java/lang/reflect/GenericArrayType"
-                | "java/lang/reflect/WildcardType"
                 | "java/lang/reflect/AnnotatedElement"
+                | "java/lang/reflect/GenericDeclaration"
                 | "java/lang/constant/ConstantDesc"
         )
     {

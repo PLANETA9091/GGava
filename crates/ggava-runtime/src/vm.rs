@@ -983,7 +983,9 @@ impl Vm {
             use std::sync::atomic::{AtomicU64, Ordering};
             static NCL: AtomicU64 = AtomicU64::new(0);
             let n = NCL.fetch_add(1, Ordering::Relaxed) + 1;
-            if n % 500 == 0 {
+            if n % 500 == 0
+                && std::env::var("GGAVA_CLSTAT").ok().as_deref() == Some("1")
+            {
                 let rss = std::fs::read_to_string("/proc/self/status")
                     .ok()
                     .and_then(|s| s.lines().find(|l| l.starts_with("VmRSS:")).map(|l| l.split_whitespace().nth(1).unwrap_or("?").to_string()))

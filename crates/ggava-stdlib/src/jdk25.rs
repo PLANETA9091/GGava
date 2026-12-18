@@ -1259,6 +1259,12 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         // ThreadLocalRandom.localInit binds its seed to the carrier thread.
         ("currentCarrierThread", "()Ljava/lang/Thread;", jla_current_carrier),
         ("getConstantPool", "(Ljava/lang/Class;)Ljdk/internal/reflect/ConstantPool;", jla_get_constant_pool),
+        ("getAnnotationType", "(Ljava/lang/Class;)Lsun/reflect/annotation/AnnotationType;", jla_get_annotation_type),
+        // AnnotationType.<init> fetches the same raw bytes as
+        // Class.getRawAnnotations, through JLA.
+        ("getRawClassAnnotations", "(Ljava/lang/Class;)[B", cls_get_raw_annotations),
+        ("getRawClassTypeAnnotations", "(Ljava/lang/Class;)[B", cls_get_raw_annotations),
+        ("setAnnotationType", "(Ljava/lang/Class;Lsun/reflect/annotation/AnnotationType;)V", jla_set_annotation_type),
         ("getEnumConstantsShared", "(Ljava/lang/Class;)[Ljava/lang/Enum;", jla_enum_constants),
         ("join", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;I)Ljava/lang/String;", jla_join),
     ]);
@@ -10241,10 +10247,18 @@ pub(crate) fn cp_utf8_at(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     };
     match s {
         Some(s) => {
+            if std::env::var("GGAVA_DBG").ok().as_deref() == Some("1") {
+                eprintln!("[cp-utf8] idx={} -> {:?}", i, s);
+            }
             let r = vm.jstring_utf8(&s);
             Ok(Value::Ref(r))
         }
-        None => Err(throw_new(vm, "java/lang/IllegalArgumentException", None)),
+        None => {
+            if std::env::var("GGAVA_DBG").ok().as_deref() == Some("1") {
+                eprintln!("[cp-utf8] idx={} MISS", i);
+            }
+            Err(throw_new(vm, "java/lang/IllegalArgumentException", None))
+        }
     }
 }
 
@@ -10252,10 +10266,22 @@ pub(crate) fn cp_int_at(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let i = args[1].as_int() as u16;
     let c = cp_class_of(vm, args[0].as_ref())
         .ok_or_else(|| throw_new(vm, "java/lang/IllegalArgumentException", None))?;
+    let dbg = std::env::var("GGAVA_DBG").ok().as_deref() == Some("1");
     match &vm.classes.get(c).body {
-        ggava_runtime::class::ClassBody::Java(cf) => {
-            Ok(Value::Int(cf.cp.integer(i).map_err(|_| Throw::new(NULL))?))
-        }
+        ggava_runtime::class::ClassBody::Java(cf) => match cf.cp.integer(i) {
+            Ok(v) => {
+                if dbg {
+                    eprintln!("[cp-int] idx={} -> {}", i, v);
+                }
+                Ok(Value::Int(v))
+            }
+            Err(e) => {
+                if dbg {
+                    eprintln!("[cp-int] idx={} MISS {:?}", i, e);
+                }
+                Err(Throw::new(NULL))
+            }
+        },
         _ => Err(Throw::new(NULL)),
     }
 }
@@ -10294,6 +10320,22 @@ pub(crate) fn cp_double_at(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
         }
         _ => Err(Throw::new(NULL)),
     }
+}
+
+/// JavaLangAccess.getAnnotationType: per-Class AnnotationType cache
+/// (JDK 25 moved the cache from AnnotationType's statics into JLA).
+pub(crate) fn jla_get_annotation_type(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    match vm.native_fields.get(&args[1].as_ref()) {
+        Some(f) if !f.is_empty() => Ok(f[0].clone()),
+        _ => Ok(Value::null()),
+    }
+}
+
+/// JavaLangAccess.setAnnotationType.
+pub(crate) fn jla_set_annotation_type(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    vm.native_fields
+        .insert(args[1].as_ref(), vec![args[2].clone()]);
+    Ok(Value::null())
 }
 
 /// JavaLangAccess.getConstantPool: a ConstantPool mirror bound to the
@@ -14085,6 +14127,31 @@ pub(crate) fn cls_get_raw_annotations(vm: &mut Vm, args: &[Value]) -> Result<Val
     // a non-empty empty array underflows the parser into AnnotationFormatError.
     if bytes.is_empty() {
         return Ok(Value::null());
+    }
+    if std::env::var("GGAVA_DBG").ok().as_deref() == Some("1") {
+        let n = u16::from_be_bytes([bytes[0], bytes[1]]);
+        let ti = if bytes.len() >= 4 {
+            u16::from_be_bytes([bytes[2], bytes[3]])
+        } else {
+            0
+        };
+        let tname = match &vm.classes.get(idx).body {
+            ggava_runtime::class::ClassBody::Java(cf) => cf
+                .cp
+                .class_name(ti)
+                .ok()
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        eprintln!(
+            "[raw-ann] {} len={} num={} type={} ({:02x?}...)",
+            vm.classes.get(idx).name,
+            bytes.len(),
+            n,
+            tname,
+            &bytes[..bytes.len().min(12)]
+        );
     }
     Ok(Value::Ref(vm.alloc(Obj::ByteArray(bytes.iter().map(|&b| b as i8).collect()))))
 }
