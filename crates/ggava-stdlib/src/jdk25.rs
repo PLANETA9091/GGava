@@ -14274,7 +14274,12 @@ pub(crate) fn ann_for_map(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
             "java/lang/annotation/Annotation".to_string(),
             "java/io/Serializable".to_string(),
         ],
-        methods: Vec::new(),
+        methods: vec![(
+            "annotationType".to_string(),
+            "()Ljava/lang/Class;".to_string(),
+            ggava_classfile::acc::PUBLIC,
+            MethodKind::Native(ann_annotation_type),
+        )],
         static_fields: Vec::new(),
         instance_fields: Vec::new(),
         access: ggava_classfile::acc::PUBLIC,
@@ -14283,9 +14288,18 @@ pub(crate) fn ann_for_map(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
         Err(_) => return Err(throw_new(vm, "java/lang/InternalError", Some("AnnotationImpl"))),
     };
     let inst = alloc_instance(vm, cls_idx);
+    // stash: [annotation class, member map] — annotationType() reads [0].
     vm.native_fields
-        .insert(inst, vec![args[2].clone()]);
+        .insert(inst, vec![args[1].clone(), args[2].clone()]);
     Ok(Value::Ref(inst))
+}
+
+/// AnnotationImpl.annotationType: the stash's slot 0.
+pub(crate) fn ann_annotation_type(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    match vm.native_fields.get(&args[0].as_ref()) {
+        Some(f) if !f.is_empty() => Ok(f[0].clone()),
+        _ => Ok(Value::null()),
+    }
 }
 
 /// MethodHandles.Lookup.findStatic: build a handle mirror bound to the
