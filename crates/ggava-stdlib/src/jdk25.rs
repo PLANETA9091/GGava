@@ -1705,6 +1705,15 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         // mirror with the target slot stashed in native_fields.
         ("findStatic", "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;", mh_find_static),
     ]);
+    add(&mut t, "sun/reflect/annotation/AnnotationType", &[
+        ("getInstance", "(Ljava/lang/Class;)Lsun/reflect/annotation/AnnotationType;", ann_type_get_instance),
+    ]);
+    add(&mut t, "sun/reflect/annotation/AnnotationParser", &[
+        // annotationForMap needs the full Proxy machinery; the boot only
+        // null-checks annotations, so hand back a synthetic instance that
+        // carries the member map (full method dispatch: later seam).
+        ("annotationForMap", "(Ljava/lang/Class;Ljava/util/Map;)Ljava/lang/annotation/Annotation;", ann_for_map),
+    ]);
     add(&mut t, "java/lang/invoke/MethodHandleNatives", &[
         ("registerNatives", "()V", obj_register_natives),
         // MethodHandles.Lookup.findStatic resolves through this. Netty's
@@ -14161,6 +14170,122 @@ pub(crate) fn cls_get_raw_annotations(vm: &mut Vm, args: &[Value]) -> Result<Val
 pub(crate) fn cls_get_constant_pool(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let c = args[0].clone();
     jla_get_constant_pool(vm, &[c.clone(), c])
+}
+
+/// AnnotationType.getInstance: build the AnnotationType mirror directly
+/// from the annotation class's declared methods. The corpus ctor parses the
+/// class's own meta-annotations recursively (@Retention self-annotates!)
+/// and only publishes the cache after that parse — an unbreakable cycle
+/// under our in-flight-less cache. members()/retention() readers need:
+/// members (name -> return Class), retention (RUNTIME), annotationClass.
+pub(crate) fn ann_type_get_instance(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let cls_ref = args[1].clone();
+    let cidx = match vm.heap.get(args[1].as_ref()) {
+        Some(Obj::Class(i)) => *i,
+        _ => return Ok(Value::null()),
+    };
+    if let Some(f) = vm.native_fields.get(&args[1].as_ref()) {
+        if !f.is_empty() {
+            return Ok(f[0].clone());
+        }
+    }
+    // members(): name -> return-type Class for every declared method.
+    let map = vm.alloc(Obj::HashMap {
+        entries: Box::new(Vec::new()),
+        buckets: Box::new(vec![u32::MAX; 16]),
+        cap: 16,
+        live: 0,
+        ordered: false,
+        ins_order: Box::new(Vec::new()),
+    });
+    let methods: Vec<(String, u32)> = {
+        let cls = vm.classes.get(cidx);
+        cls.methods
+            .iter()
+            .filter(|m| {
+                let n = vm.name_int(m.name_id);
+                n != "<init>" && n != "<clinit>"
+            })
+            .map(|m| (vm.name_int(m.name_id).to_string(), m.desc_id))
+            .collect()
+    };
+    for (mname, did) in methods {
+        let desc = vm.name_int(did).to_string();
+        let d = Descriptor::parse(&desc);
+        let ret = class_obj_for_desc(vm, &d.ret)?;
+        let key = vm.jstring_utf8(&mname);
+        let _ = hm_put(vm, &[Value::Ref(map), Value::Ref(key), ret]);
+    }
+    // retention(): RetentionPolicy.RUNTIME.
+    let rp_cls = rcls(vm, "java/lang/annotation/RetentionPolicy")?;
+    let key = (vm.sid("RUNTIME"), vm.sid("Ljava/lang/annotation/RetentionPolicy;"));
+    let rt = match vm.classes.get(rp_cls).static_idx.get(&key) {
+        Some((ci, s)) => match &vm.classes.get(*ci).statics[*s as usize].value {
+            Value::Ref(r) => Value::Ref(*r),
+            _ => Value::null(),
+        },
+        _ => Value::null(),
+    };
+    // memberMethods(): name -> Method mirror (the parse reflects on them).
+    let mm_map = vm.alloc(Obj::HashMap {
+        entries: Box::new(Vec::new()),
+        buckets: Box::new(vec![u32::MAX; 16]),
+        cap: 16,
+        live: 0,
+        ordered: false,
+        ins_order: Box::new(Vec::new()),
+    });
+    let marr = cls_real_methods(vm, &[cls_ref.clone()])?;
+    if let Value::Ref(mr) = marr {
+        if let Some(Obj::RefArray { elems, .. }) = vm.heap.get(mr).cloned() {
+            for m in elems {
+                let nm = get_instance_field(vm, m, "name", "Ljava/lang/String;");
+                let _ = hm_put(vm, &[Value::Ref(mm_map), nm, Value::Ref(m)]);
+            }
+        }
+    }
+    let at_cls = rcls(vm, "sun/reflect/annotation/AnnotationType")?;
+    let inst = alloc_instance(vm, at_cls);
+    let empty_map = vm.alloc(Obj::HashMap {
+        entries: Box::new(Vec::new()),
+        buckets: Box::new(vec![u32::MAX; 16]),
+        cap: 16,
+        live: 0,
+        ordered: false,
+        ins_order: Box::new(Vec::new()),
+    });
+    set_inst_field(vm, inst, "memberTypes", "Ljava/util/Map;", Value::Ref(map));
+    set_inst_field(vm, inst, "memberDefaults", "Ljava/util/Map;", Value::Ref(empty_map));
+    set_inst_field(vm, inst, "memberMethods", "Ljava/util/Map;", Value::Ref(mm_map));
+    set_inst_field(vm, inst, "retention", "Ljava/lang/annotation/RetentionPolicy;", rt);
+    set_inst_field(vm, inst, "inherited", "Z", Value::Int(0));
+    vm.native_fields
+        .insert(args[1].as_ref(), vec![Value::Ref(inst)]);
+    Ok(Value::Ref(inst))
+}
+
+/// AnnotationParser.annotationForMap: synthetic Annotation instance bound
+/// to its member map via native_fields (Proxy-free stand-in).
+pub(crate) fn ann_for_map(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let cls_idx = match vm.define_synthetic(ggava_runtime::class::SyntheticDef {
+        name: "ggava/AnnotationImpl".to_string(),
+        super_name: Some("java/lang/Object".to_string()),
+        interfaces: vec![
+            "java/lang/annotation/Annotation".to_string(),
+            "java/io/Serializable".to_string(),
+        ],
+        methods: Vec::new(),
+        static_fields: Vec::new(),
+        instance_fields: Vec::new(),
+        access: ggava_classfile::acc::PUBLIC,
+    }) {
+        Ok(i) => i,
+        Err(_) => return Err(throw_new(vm, "java/lang/InternalError", Some("AnnotationImpl"))),
+    };
+    let inst = alloc_instance(vm, cls_idx);
+    vm.native_fields
+        .insert(inst, vec![args[2].clone()]);
+    Ok(Value::Ref(inst))
 }
 
 /// MethodHandles.Lookup.findStatic: build a handle mirror bound to the

@@ -1137,6 +1137,26 @@ fn resolve_call(vm: &mut Vm, q: &QuickMethod, cache: u32, cp_idx: u32, op: Op) -
     let (instance, slot) = match op {
         Op::InvokeStatic(_) => {
             let key = (nid, did);
+            // Native overrides beat the corpus body (stdlib replaces
+            // selected static methods, e.g. AnnotationParser.annotationForMap).
+            let tname = vm.classes.get(target).name.to_string();
+            if let Some(ov) = vm.native_overrides.get(&tname) {
+                let okey = (vm.name_int(nid).to_string(), vm.name_int(did).to_string());
+                if let Some(&nk) = ov.get(&okey) {
+                    // Real class idx: the call path ensure_inits the target.
+                    return Ok((
+                        MSlot {
+                            class_idx: target,
+                            method_idx: 0,
+                            flags: ggava_classfile::acc::PUBLIC | ggava_classfile::acc::STATIC,
+                            name_id: nid,
+                            desc_id: did,
+                            kind: nk,
+                        },
+                        0,
+                    ));
+                }
+            }
             let s = vm.classes.get(target).smap.get(&key).copied();
             (
                 false,
