@@ -1711,6 +1711,13 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     add(&mut t, "sun/reflect/annotation/AnnotationType", &[
         ("getInstance", "(Ljava/lang/Class;)Lsun/reflect/annotation/AnnotationType;", ann_type_get_instance),
     ]);
+    add(&mut t, "java/util/concurrent/atomic/AtomicLongArray", &[
+        ("<init>", "([J)V", ala_init_arr),
+        ("<init>", "(I)V", ala_init_len),
+        ("get", "(I)J", ala_get),
+        ("set", "(IJ)V", ala_set),
+        ("lazySet", "(IJ)V", ala_set),
+    ]);
     add(&mut t, "sun/reflect/annotation/AnnotationParser", &[
         // annotationForMap needs the full Proxy machinery; the boot only
         // null-checks annotations, so hand back a synthetic instance that
@@ -12949,6 +12956,64 @@ pub(crate) fn vh_get_and_add(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     let nv = vh_add_vals(&old, &args[2]);
     vh_write(vm, recv, args[1].as_ref(), nv);
     Ok(old)
+}
+
+/// AtomicLongArray: ctor stashes the backing long[] in native_fields;
+/// get/set/lazySet operate on it (the corpus path runs interpreted Unsafe
+/// with array offsets that this runtime does not model).
+fn ala_array(vm: &mut Vm, inst: Ref) -> Option<Vec<i64>> {
+    match vm.native_fields.get(&inst).and_then(|f| f.first()) {
+        Some(Value::Ref(r)) => match vm.heap.get(*r) {
+            Some(Obj::LongArray(a)) => Some(a.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub(crate) fn ala_init_arr(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let inst = args[0].as_ref();
+    // AtomicLongArray(long[]) COPIES the source (Javadoc); the backing
+    // array must not alias the argument.
+    let copy: Vec<i64> = match vm.heap.get(args[1].as_ref()) {
+        Some(Obj::LongArray(a)) => a.clone(),
+        _ => Vec::new(),
+    };
+    let r = vm.alloc(Obj::LongArray(copy));
+    vm.native_fields.insert(inst, vec![Value::Ref(r)]);
+    Ok(Value::null())
+}
+
+pub(crate) fn ala_init_len(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let inst = args[0].as_ref();
+    let n = args[1].as_int().max(0) as usize;
+    let r = vm.alloc(Obj::LongArray(vec![0i64; n]));
+    vm.native_fields.insert(inst, vec![Value::Ref(r)]);
+    Ok(Value::null())
+}
+
+pub(crate) fn ala_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let a = ala_array(vm, args[0].as_ref()).unwrap_or_default();
+    let i = args[1].as_int();
+    Ok(if i >= 0 && (i as usize) < a.len() {
+        Value::Long(a[i as usize])
+    } else {
+        Value::Long(0)
+    })
+}
+
+pub(crate) fn ala_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let inst = args[0].as_ref();
+    let i = args[1].as_int() as usize;
+    let v = args[2].as_long();
+    if let Some(Value::Ref(r)) = vm.native_fields.get(&inst).and_then(|f| f.first()) {
+        if let Some(Obj::LongArray(a)) = vm.heap.get_mut(*r) {
+            if i < a.len() {
+                a[i] = v;
+            }
+        }
+    }
+    Ok(Value::null())
 }
 
 /// JavaLangAccess.uncheckedNewStringNoRepl([B, Charset): decode bytes.
