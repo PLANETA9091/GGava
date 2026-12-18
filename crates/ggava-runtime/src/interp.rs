@@ -1414,6 +1414,37 @@ fn virtual_slot_for(vm: &mut Vm, recv: Ref, nid: Sid, did: Sid) -> Result<MSlot,
                             let hit = vh_ov.map(|ov| ov.contains_key(&norm_key)).unwrap_or(false);
                             eprintln!("[vh-norm] norm_key={:?} entries={} hit={}", norm_key, vh_ov.map(|ov| ov.len()).unwrap_or(0), hit);
                         }
+                        // Void-return discard sites (javac emits V for a
+                        // dropped polymorphic result, e.g. a bare
+                        // `vh.getAndAdd(t, 1);` statement) must match the
+                        // gas/get shapes whose return IS the old value: try
+                        // each primitive-return candidate before giving up.
+                        if vh_ov
+                            .map(|ov| !ov.contains_key(&norm_key))
+                            .unwrap_or(false)
+                            && vm.name_int(did).ends_with(")V")
+                        {
+                            for ret_c in ["I", "J", "Z", "F", "D", "Ljava/lang/Object;"] {
+                                // Build candidates from the NORMALIZED desc
+                                // (the raw desc keeps the typed receiver).
+                                let norm_s = normalize_vh_desc(&vm.name_int(did).to_string());
+                                let base = &norm_s[..norm_s.len() - 1];
+                                let cand = (
+                                    vm.name_int(nid).to_string(),
+                                    format!("{}{}", base, ret_c),
+                                );
+                                if let Some(&nk) = vh_ov.and_then(|ov| ov.get(&cand)) {
+                                    return Ok(MSlot {
+                                        class_idx: u32::MAX,
+                                        method_idx: 0,
+                                        flags: ggava_classfile::acc::PUBLIC,
+                                        name_id: nid,
+                                        desc_id: did,
+                                        kind: nk,
+                                    });
+                                }
+                            }
+                        }
                         if let Some(&nk) = vh_ov.and_then(|ov| ov.get(&norm_key)) {
                             return Ok(MSlot {
                                 class_idx: u32::MAX,

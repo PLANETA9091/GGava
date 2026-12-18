@@ -1681,10 +1681,11 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
             e.insert((m.to_string(), "([JIJJ)Z".to_string()), MethodKind::Native(vh_compare_and_set));
             e.insert((m.to_string(), "([IIII)Z".to_string()), MethodKind::Native(vh_compare_and_set));
         }
-        e.insert(("getAndAdd".to_string(), "(Ljava/lang/Object;I)I".to_string()), MethodKind::Native(vh_view_get_and_add));
-        e.insert(("getAndAdd".to_string(), "(Ljava/lang/Object;J)J".to_string()), MethodKind::Native(vh_view_get_and_add));
-        e.insert(("getAndAdd".to_string(), "([JIJ)J".to_string()), MethodKind::Native(vh_view_get_and_add));
-        e.insert(("getAndAdd".to_string(), "([III)I".to_string()), MethodKind::Native(vh_view_get_and_add));
+        e.insert(("getAndAdd".to_string(), "(Ljava/lang/Object;I)I".to_string()), MethodKind::Native(vh_get_and_add));
+        e.insert(("getAndAdd".to_string(), "(Ljava/lang/Object;J)J".to_string()), MethodKind::Native(vh_get_and_add));
+        e.insert(("getAndAdd".to_string(), "([JIJ)J".to_string()), MethodKind::Native(vh_get_and_add));
+        e.insert(("getAndAdd".to_string(), "([III)I".to_string()), MethodKind::Native(vh_get_and_add));
+        e.insert(("getAndAdd".to_string(), "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get_and_add));
         // Typed byte-view shapes (signature-polymorphic call sites resolve
         // by exact desc; width/endian live on the handle, not the shape).
         for ret in ["B", "C", "S", "I", "F", "J"] {
@@ -12915,6 +12916,38 @@ pub(crate) fn vh_view_get_and_add(vm: &mut Vm, args: &[Value]) -> Result<Value, 
         (a, _) => a,
     };
     vh_view_write(vm, args[1].as_ref(), args[2].as_int(), width, be, nv);
+    Ok(old)
+}
+
+/// VarHandle.getAndAdd: read old, add delta, write, return old. The
+/// explicit getAndAdd entries pointed at vh_view_get_and_add, which is
+/// byte-view-only and silently no-ops on plain instance-field/array
+/// handles (returns 0 without writing).
+pub(crate) fn vh_add_vals(a: &Value, d: &Value) -> Value {
+    match (a, d) {
+        (Value::Long(x), Value::Long(y)) => Value::Long(x.wrapping_add(*y)),
+        (Value::Int(x), Value::Int(y)) => Value::Int(x.wrapping_add(*y)),
+        (Value::Float(x), Value::Float(y)) => Value::Float(x + y),
+        (Value::Double(x), Value::Double(y)) => Value::Double(x + y),
+        (a, _) => a.clone(),
+    }
+}
+
+pub(crate) fn vh_get_and_add(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let is_array = vh_target(vm, recv).map(|(_, f)| f == "[]").unwrap_or(false);
+    if is_array {
+        // (VH, array, index, delta)
+        let idx = args[2].as_int();
+        let old = vh_array_read(vm, args[1].as_ref(), idx);
+        let nv = vh_add_vals(&old, &args[3]);
+        vh_array_write(vm, args[1].as_ref(), idx, nv);
+        return Ok(old);
+    }
+    // (VH, owner, delta)
+    let old = vh_get(vm, args)?;
+    let nv = vh_add_vals(&old, &args[2]);
+    vh_write(vm, recv, args[1].as_ref(), nv);
     Ok(old)
 }
 
