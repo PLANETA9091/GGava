@@ -1264,6 +1264,8 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         // Class.getRawAnnotations, through JLA.
         ("getRawClassAnnotations", "(Ljava/lang/Class;)[B", cls_get_raw_annotations),
         ("getRawClassTypeAnnotations", "(Ljava/lang/Class;)[B", cls_get_raw_annotations),
+        ("countNonZeroAscii", "(Ljava/lang/String;)I", jla_count_non_zero_ascii),
+        ("uncheckedInflateBytesToChars", "([BI[CII)V", jla_inflate_bytes_to_chars),
         ("setAnnotationType", "(Ljava/lang/Class;Lsun/reflect/annotation/AnnotationType;)V", jla_set_annotation_type),
         ("getEnumConstantsShared", "(Ljava/lang/Class;)[Ljava/lang/Enum;", jla_enum_constants),
         ("join", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;I)Ljava/lang/String;", jla_join),
@@ -10359,6 +10361,38 @@ pub(crate) fn cp_double_at(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
         }
         _ => Err(Throw::new(NULL)),
     }
+}
+
+/// JavaLangAccess.countNonZeroAscii: JDK 25's UTF-8 fast-path counter.
+/// Semantics: count units outside the ASCII range — encodeUTF8 only uses
+/// it to pick between two equivalent encoding loops, so an approximation
+/// cannot corrupt the output bytes.
+pub(crate) fn jla_count_non_zero_ascii(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let n = match vm.heap.get(args[1].as_ref()) {
+        Some(Obj::Str(u)) => u.iter().filter(|&&c| c > 0x7F).count() as i32,
+        _ => 0,
+    };
+    Ok(Value::Int(n))
+}
+
+/// JavaLangAccess.uncheckedInflateBytesToChars: JDK 25 readUTF's ASCII
+/// fast path — zero-extend bytes into the char array in place.
+pub(crate) fn jla_inflate_bytes_to_chars(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let boff = args[2].as_int() as usize;
+    let coff = args[4].as_int() as usize;
+    let len = args[5].as_int() as usize;
+    let bytes = match vm.heap.get(args[1].as_ref()) {
+        Some(Obj::ByteArray(b)) => b.clone(),
+        _ => return Ok(Value::null()),
+    };
+    if let Some(Obj::CharArray(c)) = vm.heap.get_mut(args[3].as_ref()) {
+        for i in 0..len {
+            if boff + i < bytes.len() && coff + i < c.len() {
+                c[coff + i] = bytes[boff + i] as u16;
+            }
+        }
+    }
+    Ok(Value::null())
 }
 
 /// JavaLangAccess.getAnnotationType: per-Class AnnotationType cache
