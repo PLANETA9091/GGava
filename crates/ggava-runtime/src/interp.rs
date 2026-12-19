@@ -966,6 +966,21 @@ pub fn run_until(vm: &mut Vm, base: usize) -> Result<Value, Throw> {
 /// Exception dispatch: walk frames from the top; the first handler whose
 /// range covers the throwing bc pc and whose catch type matches wins.
 pub fn dispatch_throw(vm: &mut Vm, base: usize, exc: Ref) -> Result<(), Throw> {
+    // Natives that throw Throw::new(NULL) (call_static fallbacks etc.)
+    // deliver a NULL exception object; materialize a real Throwable so catch
+    // handlers see an actual java.lang.Throwable instance — netty's PD0
+    // clinit calls t.getMessage() on every caught probe failure and NPEs on
+    // a null one, killing the whole boot.
+    let exc = if exc == NULL {
+        let t = throw_new(vm, "java/lang/RuntimeException", Some("null-throw materialized"));
+        if npe_dbg() {
+            let cn = vm.frames.last().map(|f| vm.classes.get(f.slot.class_idx).name.to_string()).unwrap_or_default();
+            eprintln!("[null-throw] materialized RuntimeException in {} (frames up to base {})", cn, base);
+        }
+        t.exc
+    } else {
+        exc
+    };
     loop {
         if vm.frames.len() <= base {
             return Err(Throw { exc });
@@ -1204,7 +1219,12 @@ fn resolve_call(vm: &mut Vm, q: &QuickMethod, cache: u32, cp_idx: u32, op: Op) -
             };
             if recv == NULL {
                 if npe_dbg() {
-                    eprintln!("[npe-dbg] null receiver for {}::{} in {}", vm.name_int(nid), vm.name_int(did), vm.classes.get(vm.frames.last().unwrap().slot.class_idx).name);
+                    let fl = vm.frames.last().unwrap();
+                    let tops: Vec<String> = fl.stack.iter().rev().take(6).map(|v| match v {
+                        Value::Ref(r) => format!("ref{}", r),
+                        _ => format!("{:?}", v),
+                    }).collect();
+                    eprintln!("[npe-dbg] null receiver for {}::{} in {} qpc={} bc={} stack={}", vm.name_int(nid), vm.name_int(did), vm.classes.get(fl.slot.class_idx).name, fl.pc, fl.ex_bc_pc, tops.join(","));
                 }
                 return Err(throw_npe(vm, None));
             }

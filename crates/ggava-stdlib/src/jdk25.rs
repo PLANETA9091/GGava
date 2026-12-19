@@ -191,6 +191,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         // createAnnotationData parses the raw bytes through the pool.
         ("getConstantPool", "()Ljdk/internal/reflect/ConstantPool;", cls_get_constant_pool),
         ("isPrimitive", "()Z", cls_is_primitive),
+        // JDK25 memory-access warning path (sun.misc.Unsafe.objectFieldOffset
+        // → theInternalUnsafe check) — no GGava class is a hidden class.
+        ("isHidden", "()Z", cls_false),
         ("isEnum", "()Z", cls_is_enum),
         ("isRecord", "()Z", cls_is_record),
         ("isInstance", "(Ljava/lang/Object;)Z", cls_is_instance),
@@ -1497,6 +1500,10 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("putByte", "(JB)V", unsafe_put_byte_addr),
         ("putLong", "(JJ)V", unsafe_put_long_addr),
         ("getObjectVolatile", "(Ljava/lang/Object;J)Ljava/lang/Object;", unsafe_get_obj_volatile),
+        // sun.misc.Unsafe's memory-access warning machinery reads/writes the
+        // boolean memoryAccessWarned field through these.
+        ("getBooleanVolatile", "(Ljava/lang/Object;J)Z", unsafe_get_byte),
+        ("putBooleanVolatile", "(Ljava/lang/Object;JZ)V", unsafe_put_byte),
         ("getReference", "(Ljava/lang/Object;J)Ljava/lang/Object;", unsafe_get_obj_volatile),
         ("putReference", "(Ljava/lang/Object;JLjava/lang/Object;)V", unsafe_put_obj_volatile),
         ("getReferenceVolatile", "(Ljava/lang/Object;J)Ljava/lang/Object;", unsafe_get_obj_volatile),
@@ -1751,6 +1758,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         // mirror with the target slot stashed in native_fields.
         ("findStatic", "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;", mh_find_static),
     ("findVirtual", "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;", mh_find_virtual),
+    ("findConstructor", "(Ljava/lang/Class;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;", mh_find_constructor),
     ]);
     // insertArguments is STATIC on the OUTER MethodHandles class, not $Lookup.
     add(&mut t, "java/lang/invoke/MethodHandles", &[
@@ -2312,6 +2320,13 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     ]);
     add(&mut t, "java/lang/StackStreamFactory", &[
         ("checkStackWalkModes", "()Z", stackwalk_check_modes),
+    ]);
+    // sun.misc.Unsafe's JDK25 memory-access warning: beforeMemoryAccessSlow
+    // walks the caller stack (StackWalker/continuations) to log a one-time
+    // warning — out of scope. No-op: the warned flag stays false and the
+    // memory-access fast path proceeds on every call.
+    add(&mut t, "sun/misc/Unsafe", &[
+        ("beforeMemoryAccessSlow", "()V", thread_noop),
     ]);
     add(&mut t, "jdk/internal/misc/ScopedMemoryAccess", &[
         ("registerNatives", "()V", obj_register_natives),
@@ -10152,7 +10167,7 @@ fn field_type_mirror(vm: &mut Vm, desc: &str) -> Result<Ref, Throw> {
         _ => {
             // primitive: reuse getPrimitiveClass's mapping via its native
             let cname = match desc {
-                "I" => "int", "J" => "long", "Z" => "bool", "B" => "byte",
+                "I" => "int", "J" => "long", "Z" => "boolean", "B" => "byte",
                 "S" => "short", "C" => "char", "F" => "float", "D" => "double",
                 _ => "int",
             };
@@ -10503,15 +10518,17 @@ pub(crate) fn jla_current_carrier(vm: &mut Vm, _args: &[Value]) -> Result<Value,
 
 /// Box a raw statics Value for reflection's Object-returning Field.get.
 fn box_value(vm: &mut Vm, v: Value, desc: &str) -> Result<Value, Throw> {
+    // call_slot does NOT prepend the static placeholder (see its NOTE) — the
+    // boxed valueOf natives read args[1], so pack [null, value] here.
     match desc {
-        "I" => call_static(vm, "java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", &[v]),
-        "J" => call_static(vm, "java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", &[v]),
-        "Z" => call_static(vm, "java/lang/Boolean", "valueOf", "(Z)Ljava/lang/Boolean;", &[v]),
-        "B" => call_static(vm, "java/lang/Byte", "valueOf", "(B)Ljava/lang/Byte;", &[v]),
-        "S" => call_static(vm, "java/lang/Short", "valueOf", "(S)Ljava/lang/Short;", &[v]),
-        "C" => call_static(vm, "java/lang/Character", "valueOf", "(C)Ljava/lang/Character;", &[v]),
-        "F" => call_static(vm, "java/lang/Float", "valueOf", "(F)Ljava/lang/Float;", &[v]),
-        "D" => call_static(vm, "java/lang/Double", "valueOf", "(D)Ljava/lang/Double;", &[v]),
+        "I" => call_static(vm, "java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", &[Value::null(), v]),
+        "J" => call_static(vm, "java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", &[Value::null(), v]),
+        "Z" => call_static(vm, "java/lang/Boolean", "valueOf", "(Z)Ljava/lang/Boolean;", &[Value::null(), v]),
+        "B" => call_static(vm, "java/lang/Byte", "valueOf", "(B)Ljava/lang/Byte;", &[Value::null(), v]),
+        "S" => call_static(vm, "java/lang/Short", "valueOf", "(S)Ljava/lang/Short;", &[Value::null(), v]),
+        "C" => call_static(vm, "java/lang/Character", "valueOf", "(C)Ljava/lang/Character;", &[Value::null(), v]),
+        "F" => call_static(vm, "java/lang/Float", "valueOf", "(F)Ljava/lang/Float;", &[Value::null(), v]),
+        "D" => call_static(vm, "java/lang/Double", "valueOf", "(D)Ljava/lang/Double;", &[Value::null(), v]),
         _ => Ok(v),
     }
 }
@@ -10720,7 +10737,7 @@ pub(crate) fn cls_real_ctors(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     };
     let empty_class_arr = vm.alloc(Obj::RefArray {
         elems: Vec::new(),
-        comp: "[Ljava/lang/Class;".to_string(),
+        comp: "Ljava/lang/Class;".to_string(),
     });
     let mut elems = Vec::with_capacity(inits.len());
     for (name_id, desc_id, flags, m_idx) in inits {
@@ -10735,7 +10752,7 @@ pub(crate) fn cls_real_ctors(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
         }
         let pt_arr = vm.alloc(Obj::RefArray {
             elems: pt,
-            comp: "[Ljava/lang/Class;".to_string(),
+            comp: "Ljava/lang/Class;".to_string(),
         });
         set_inst_field(vm, r, "clazz", "Ljava/lang/Class;", class_obj.clone());
         set_inst_field(vm, r, "slot", "I", Value::Int(m_idx as i32));
@@ -10781,7 +10798,7 @@ pub(crate) fn cls_real_methods(vm: &mut Vm, args: &[Value]) -> Result<Value, Thr
     };
     let empty_class_arr = vm.alloc(Obj::RefArray {
         elems: Vec::new(),
-        comp: "[Ljava/lang/Class;".to_string(),
+        comp: "Ljava/lang/Class;".to_string(),
     });
     // Per-method RuntimeVisibleAnnotations bodies feed the corpus
     // Method.annotations field; looked up by (name, desc) since the
@@ -10801,7 +10818,7 @@ pub(crate) fn cls_real_methods(vm: &mut Vm, args: &[Value]) -> Result<Value, Thr
         for pm in &d.params {
             pt.push(class_obj_for_desc(vm, pm)?.as_ref());
         }
-        let pt_arr = vm.alloc(Obj::RefArray { elems: pt, comp: "[Ljava/lang/Class;".to_string() });
+        let pt_arr = vm.alloc(Obj::RefArray { elems: pt, comp: "Ljava/lang/Class;".to_string() });
         let ret = class_obj_for_desc(vm, &d.ret)?;
         let name_ref = vm.jstring_utf8(&mname);
         set_inst_field(vm, r, "clazz", "Ljava/lang/Class;", class_obj.clone());
@@ -12230,15 +12247,30 @@ pub(crate) fn promise_is_done(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
         }
     }
     if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1")
-        && TRACE_N.fetch_add(1, Ordering::SeqCst) < 2
+        && {
+            let n = TRACE_N.fetch_add(1, Ordering::SeqCst);
+            n < 2 || n % 200 == 0
+        }
     {
         let callers: Vec<String> = vm
             .capture_frames_structured()
             .into_iter()
-            .take(8)
+            .take(5)
             .map(|(c, m, _, _, _)| format!("{c}.{m}"))
             .collect();
-        eprintln!("[promise] isDone not-done callers={}", callers.join("<-"));
+        let res = get_inst_field_st(vm, recv, "result", "Ljava/lang/Object;");
+        let rid = match res {
+            Some(Value::Ref(r)) => format!("result=ref{r}"),
+            Some(_) => "result=nonref".to_string(),
+            None => "result=nofield".to_string(),
+        };
+        eprintln!(
+            "[promise] n={} recv={:?} {} not-done callers={}",
+            TRACE_N.load(Ordering::SeqCst),
+            recv,
+            rid,
+            callers.join("<-")
+        );
     }
     if IN_ISDONE_DRAIN.swap(true, Ordering::SeqCst) {
         return Ok(Value::Int(0));
@@ -12276,6 +12308,30 @@ pub(crate) fn promise_is_done(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
                 "Lio/netty/util/concurrent/EventExecutor;",
             ) {
                 if exec != ggava_runtime::NULL {
+                    static PASS_N: std::sync::atomic::AtomicUsize =
+                        std::sync::atomic::AtomicUsize::new(0);
+                    let pn = PASS_N.fetch_add(1, Ordering::SeqCst);
+                    let qsz = {
+                        let q = get_inst_field_st(vm, exec, "taskQueue", "Ljava/util/Queue;");
+                        match q {
+                            Some(Value::Ref(qr)) if qr != ggava_runtime::NULL => {
+                                match interp::call_virtual_general_st(
+                                    vm,
+                                    qr,
+                                    "size",
+                                    "()I",
+                                    &[Value::Ref(qr)],
+                                ) {
+                                    Ok(v) => v.as_int(),
+                                    Err(_) => -1,
+                                }
+                            }
+                            _ => -2,
+                        }
+                    };
+                    if pn % 50 == 0 {
+                        eprintln!("[pass] n={pn} exec={exec} qsize={qsz}");
+                    }
                     stee_reset_shut(vm, exec);
                     let r = interp::call_virtual_general_st(
                         vm,
@@ -12284,6 +12340,12 @@ pub(crate) fn promise_is_done(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
                         "()V",
                         &[Value::Ref(exec)],
                     );
+                    if pn % 50 == 0 {
+                        eprintln!(
+                            "[pass] n={pn} exec={exec} run done ok={}",
+                            r.is_ok()
+                        );
+                    }
                     if let Err(th) = r {
                         let (header, trace) =
                             ggava_runtime::helpers::jdk25_throwable_report(vm, th.exc);
@@ -12871,7 +12933,24 @@ pub(crate) fn method_invoke(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
     let slot = METHOD_SLOTS().lock().unwrap().get(&(m as u64)).copied();
     let slot = match slot {
         Some(s) => s,
-        None => return Ok(Value::null()),
+        None => {
+            // Method mirrors built outside cls_real_methods don't register
+            // METHOD_SLOTS; resolve on demand from the mirror's own fields
+            // (clazz + name + parameterTypes) and register for next time.
+            let resolved = method_resolve_slot(vm, m);
+            match resolved {
+                Some(s) => {
+                    METHOD_SLOTS().lock().unwrap().insert(m as u64, s);
+                    s
+                }
+                None => {
+                    if std::env::var("GGAVA_NPE_DBG").ok().as_deref() == Some("1") {
+                        eprintln!("[mi] slot-miss m={:?}", m);
+                    }
+                    return Ok(Value::null());
+                }
+            }
+        }
     };
     let target = args[1].as_ref();
     let rest: Vec<Value> = args[2..].to_vec();
@@ -12914,8 +12993,86 @@ pub(crate) fn method_invoke(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
             let b = alloc_box(vm, "java/lang/Float", Value::Float(v))?;
             Ok(Value::Ref(b))
         }
-        other => Ok(other),
+        // Boolean/Byte/Short/Character returns box too — PD0$5's
+        // Bits.unaligned()Z reflection path otherwise leaks a raw Int into
+        // Object slots (value.rs unreachable panic).
+        Value::Int(v) if ret_desc == "Z" => {
+            let b = alloc_box(vm, "java/lang/Boolean", Value::Int(v))?;
+            Ok(Value::Ref(b))
+        }
+        Value::Int(v) if ret_desc == "B" => {
+            let b = alloc_box(vm, "java/lang/Byte", Value::Int(v))?;
+            Ok(Value::Ref(b))
+        }
+        Value::Int(v) if ret_desc == "S" => {
+            let b = alloc_box(vm, "java/lang/Short", Value::Int(v))?;
+            Ok(Value::Ref(b))
+        }
+        Value::Int(v) if ret_desc == "C" => {
+            let b = alloc_box(vm, "java/lang/Character", Value::Int(v))?;
+            Ok(Value::Ref(b))
+        }
+        other => {
+            if std::env::var("GGAVA_NPE_DBG").ok().as_deref() == Some("1") {
+                eprintln!("[mi] ret={:?} ret_desc={}", other, ret_desc);
+            }
+            Ok(other)
+        }
     }
+}
+
+/// Resolve a reflect Method mirror's dispatch slot from its clazz/name/
+/// parameterTypes fields (on-demand METHOD_SLOTS backfill).
+fn method_resolve_slot(vm: &mut Vm, m: ggava_runtime::Ref) -> Option<ggava_runtime::MSlot> {
+    let cls_m = get_field_value_local_st(vm, m, "clazz", "Ljava/lang/Class;");
+    let idx = match cls_m {
+        Value::Ref(r) => match vm.heap.get(r) {
+            Some(Obj::Class(i)) => *i,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let name_v = get_field_value_local_st(vm, m, "name", "Ljava/lang/String;");
+    let mname = match name_v {
+        Value::Ref(r) => vm.str_to_string(r),
+        _ => return None,
+    };
+    let pts: Vec<ggava_runtime::Ref> = match get_field_value_local_st(vm, m, "parameterTypes", "[Ljava/lang/Class;") {
+        Value::Ref(r) => match vm.heap.get(r) {
+            Some(Obj::RefArray { elems, .. }) => elems.clone(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    const LETTERS: [(&str, &str); 8] = [
+        ("boolean", "Z"), ("byte", "B"), ("char", "C"), ("short", "S"),
+        ("int", "I"), ("long", "J"), ("float", "F"), ("double", "D"),
+    ];
+    let mut params_d = String::new();
+    for p in &pts {
+        match vm.heap.get(*p) {
+            Some(Obj::Class(ci)) => {
+                let n = vm.classes.get(*ci).name.to_string();
+                match LETTERS.iter().find(|(nm, _)| *nm == n) {
+                    Some((_, l)) => params_d.push_str(l),
+                    None => params_d.push_str(&n),
+                }
+            }
+            _ => params_d.push_str("Ljava/lang/Object;"),
+        }
+    }
+    let want_prefix = format!("({})", params_d);
+    let key = vm.sid(&mname);
+    let slot = {
+        let cls = vm.classes.get(idx);
+        cls.method_index
+            .iter()
+            .find(|(k, _)| {
+                k.0 == key && vm.name_int(k.1).starts_with(&want_prefix)
+            })
+            .map(|(_, &mi)| cls.methods[mi as usize])
+    };
+    slot
 }
 
 /// Registry of Method mirrors -> dispatch slots.
@@ -15054,7 +15211,7 @@ pub(crate) fn mh_find_virtual(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
     }
     let pts_arr = vm.alloc(Obj::RefArray {
         elems: pts,
-        comp: "[Ljava/lang/Class;".to_string(),
+        comp: "Ljava/lang/Class;".to_string(),
     });
     let mt = alloc_instance(vm, mt_cls);
     set_inst_field(vm, mt, "rtype", "Ljava/lang/Class;", rtype);
@@ -15145,7 +15302,7 @@ pub(crate) fn mh_insert_arguments(vm: &mut Vm, args: &[Value]) -> Result<Value, 
     }
     let pts_arr = vm.alloc(Obj::RefArray {
         elems: pts,
-        comp: "[Ljava/lang/Class;".to_string(),
+        comp: "Ljava/lang/Class;".to_string(),
     });
     let mt = alloc_instance(vm, mt_cls);
     set_inst_field(vm, mt, "rtype", "Ljava/lang/Class;", rtype);
@@ -15154,6 +15311,74 @@ pub(crate) fn mh_insert_arguments(vm: &mut Vm, args: &[Value]) -> Result<Value, 
     let inst = alloc_instance(vm, h_idx);
     vm.native_fields.insert(inst, new_stash);
     set_inst_field(vm, inst, "type", "Ljava/lang/invoke/MethodType;", Value::Ref(mt));
+    Ok(Value::Ref(inst))
+}
+
+/// MethodHandles.Lookup.findConstructor: stash [class_idx, <init> method_idx,
+/// kind=3]; the polymorphic invoke allocates the instance, runs the ctor,
+/// and returns it. The handle's type mirror stays the given (params)void.
+pub(crate) fn mh_find_constructor(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let cidx = match vm.heap.get(args[1].as_ref()) {
+        Some(Obj::Class(i)) => *i,
+        _ => {
+            return Err(throw_new(
+                vm,
+                "java/lang/IllegalAccessException",
+                Some("findConstructor: not a class"),
+            ))
+        }
+    };
+    vm.ensure_init(cidx)?;
+    let given = args[3].as_ref();
+    let pts: Vec<ggava_runtime::Ref> =
+        match get_instance_field(vm, given, "ptypes", "[Ljava/lang/Class;") {
+            Value::Ref(r) => match vm.heap.get(r) {
+                Some(Obj::RefArray { elems, .. }) => elems.clone(),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+    const LETTERS: [(&str, &str); 8] = [
+        ("boolean", "Z"),
+        ("byte", "B"),
+        ("char", "C"),
+        ("short", "S"),
+        ("int", "I"),
+        ("long", "J"),
+        ("float", "F"),
+        ("double", "D"),
+    ];
+    let mut d = String::from("(");
+    for p in &pts {
+        match vm.heap.get(*p) {
+            Some(Obj::Class(ci)) => {
+                let n = vm.classes.get(*ci).name.to_string();
+                match LETTERS.iter().find(|(nm, _)| *nm == n) {
+                    Some((_, l)) => d.push_str(l),
+                    None => d.push_str(&n),
+                }
+            }
+            _ => d.push_str("Ljava/lang/Object;"),
+        }
+    }
+    d.push_str(")V");
+    let key = (vm.sid("<init>"), vm.sid(&d));
+    let slot = {
+        let cls = vm.classes.get(cidx);
+        cls.method_index.get(&key).map(|&mi| cls.methods[mi as usize])
+    };
+    let slot = match slot {
+        Some(s) => s,
+        None => return Err(throw_new(vm, "java/lang/NoSuchMethodException", Some(&d))),
+    };
+    let h_idx = rcls(vm, "java/lang/invoke/MethodHandle")?;
+    let inst = alloc_instance(vm, h_idx);
+    vm.native_fields.insert(inst, vec![
+        Value::Long(cidx as i64),
+        Value::Long(slot.method_idx as i64),
+        Value::Long(3),
+    ]);
+    set_inst_field(vm, inst, "type", "Ljava/lang/invoke/MethodType;", Value::Ref(given));
     Ok(Value::Ref(inst))
 }
 
@@ -15166,11 +15391,11 @@ pub(crate) fn mh_invoke_dynamic(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
         .get(&args[0].as_ref())
         .cloned()
         .unwrap_or_default();
-    let (ci, mi, is_virtual) = match stash.as_slice() {
+    let (ci, mi, kind) = match stash.as_slice() {
         [Value::Long(a), Value::Long(b), Value::Long(k), ..] => {
-            (*a as u32, *b as u32, *k != 0)
+            (*a as u32, *b as u32, *k as u32)
         }
-        [Value::Long(a), Value::Long(b)] => (*a as u32, *b as u32, false),
+        [Value::Long(a), Value::Long(b)] => (*a as u32, *b as u32, 0u32),
         _ => {
             return Err(throw_new(
                 vm,
@@ -15181,6 +15406,16 @@ pub(crate) fn mh_invoke_dynamic(vm: &mut Vm, args: &[Value]) -> Result<Value, Th
     };
     let slot = vm.classes.get(ci).methods[mi as usize];
     let rest: Vec<Value> = args[1..].to_vec();
+    if kind == 3 {
+        // findConstructor handle: allocate, run <init>(rest...), return it.
+        let inst = alloc_instance(vm, ci);
+        let mut full: Vec<Value> = Vec::with_capacity(rest.len() + 1);
+        full.push(Value::Ref(inst));
+        full.extend_from_slice(&rest);
+        ggava_runtime::interp::call_slot(vm, slot, &full)?;
+        return Ok(Value::Ref(inst));
+    }
+    let is_virtual = kind != 0;
     // Bound values from insertArguments: [n_bound, pos, v1..vn].
     let (n_bound, bpos, bvals) = match stash.get(3) {
         Some(Value::Int(n)) if *n > 0 => {
@@ -15713,6 +15948,18 @@ fn unsafe_array_get(vm: &Vm, o: ggava_runtime::Ref, off: i64, sz: usize) -> Opti
             let i = arr_index(off, 8)?;
             a.get(i).map(|d| Value::Double(*d))
         }
+        // Object-array receivers (jctools MPSC queue buffers): base 16,
+        // scale 4 (see unsafe_scale_i), NULL slots read as null.
+        Some(Obj::RefArray { elems, .. }) => {
+            let i = (off as usize).checked_sub(16)? / 4;
+            elems.get(i).map(|&r| {
+                if r == ggava_runtime::NULL {
+                    Value::null()
+                } else {
+                    Value::Ref(r)
+                }
+            })
+        }
         _ => None,
     }
 }
@@ -15725,7 +15972,7 @@ fn unsafe_array_put(vm: &mut Vm, o: ggava_runtime::Ref, off: i64, v: &Value, sz:
         vm.heap.get(o),
         Some(Obj::ByteArray(_)) | Some(Obj::ShortArray(_)) | Some(Obj::CharArray(_))
             | Some(Obj::IntArray(_)) | Some(Obj::FloatArray(_)) | Some(Obj::LongArray(_))
-            | Some(Obj::DoubleArray(_))
+            | Some(Obj::DoubleArray(_)) | Some(Obj::RefArray { .. })
     );
     if !covered {
         return false;
@@ -15786,6 +16033,16 @@ fn unsafe_array_put(vm: &mut Vm, o: ggava_runtime::Ref, off: i64, v: &Value, sz:
             if let Some(i) = arr_index(off, 8) {
                 if i < a.len() {
                     a[i] = v.as_double();
+                }
+            }
+        }
+        Some(Obj::RefArray { elems, .. }) => {
+            if let Some(i) = (off as usize).checked_sub(16).map(|b| b / 4) {
+                if i < elems.len() {
+                    elems[i] = match v {
+                        Value::Ref(r) => *r,
+                        _ => ggava_runtime::NULL,
+                    };
                 }
             }
         }
@@ -15920,7 +16177,21 @@ pub(crate) fn unsafe_put_short(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw>
     unsafe_put_field_sz(vm, a, Value::Int(a[3].as_int()), 2)
 }
 pub(crate) fn unsafe_get_obj_volatile(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
-    unsafe_get_field(vm, a)
+    // Object reads miss as NULL (HotSpot zero-fill on a ref slot IS null);
+    // the Int(0) fallback below is only correct for primitive reads.
+    let o = a[1].as_ref();
+    let off = a[2].as_long();
+    match unsafe_offset_field(vm, o, off) {
+        Some((_, f, d)) => Ok(get_field_value_local(vm, o, &f, &d)),
+        None => {
+            if let Some(v) = unsafe_array_get(vm, o, off, 4) {
+                return Ok(v);
+            }
+            let hit = unsafe_side().lock().unwrap().get(&(o as u64, off)).cloned();
+            uside_dbg(vm, o, off, hit.as_ref());
+            Ok(hit.unwrap_or_else(|| Value::null()))
+        }
+    }
 }
 pub(crate) fn unsafe_put_obj_volatile(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
     let v = a[3].clone();
@@ -16013,8 +16284,27 @@ pub(crate) fn unsafe_scale(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw
     Ok(Value::Long(1))
 }
 
-pub(crate) fn unsafe_scale_i(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
-    Ok(Value::Int(1))
+pub(crate) fn unsafe_scale_i(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // jctools UnsafeRefArrayAccess.<clinit> requires ref scale ∈ {4, 8} and
+    // builds element offsets from it; GGava RefArray elements are 4B slots
+    // and the Unsafe array model uses base 16 + the element scale.
+    let scale = match args.get(1) {
+        Some(Value::Ref(r)) if *r != ggava_runtime::NULL => match vm.heap.get(*r) {
+            Some(Obj::Class(c)) => {
+                let n = vm.classes.get(*c).name.to_string();
+                match n.as_str() {
+                    "[J" | "[D" => 8,
+                    "[S" | "[C" => 2,
+                    "[B" => 1,
+                    s if s.starts_with('[') => 4,
+                    _ => 1,
+                }
+            }
+            _ => 1,
+        },
+        _ => 1,
+    };
+    Ok(Value::Int(scale))
 }
 
 pub(crate) fn vm_str_const(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
