@@ -1633,6 +1633,14 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
             e.insert((m.to_string(), "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get_and_set));
             e.insert((m.to_string(), "([Ljava/lang/Object;ILjava/lang/Object;)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get_and_set));
         }
+        for m in ["getAndAdd", "getAndAddAcquire", "getAndAddRelease"] {
+            e.insert((m.to_string(), "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get_and_add));
+            e.insert((m.to_string(), "([Ljava/lang/Object;I)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get_and_add));
+            // Polymorphic call sites infer an Object return when the
+            // result flows into an Object-typed context (println(Object)).
+            e.insert((m.to_string(), "(Ljava/lang/Object;I)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get_and_add));
+            e.insert((m.to_string(), "(Ljava/lang/Object;J)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get_and_add));
+        }
         for m in vh_cas_modes {
             e.insert((m.to_string(), "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z".to_string()), MethodKind::Native(vh_compare_and_set));
             e.insert((m.to_string(), "([Ljava/lang/Object;ILjava/lang/Object;Ljava/lang/Object;)Z".to_string()), MethodKind::Native(vh_compare_and_set));
@@ -1652,6 +1660,11 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         for m in vh_set_modes {
             for v in ["Z", "I", "J", "F", "D"] {
                 e.insert((m.to_string(), format!("(Ljava/lang/Object;{v})V")), MethodKind::Native(vh_set));
+            }
+        }
+        for m in ["getAndAdd", "getAndAddAcquire", "getAndAddRelease"] {
+            for v in ["I", "J"] {
+                e.insert((m.to_string(), format!("(Ljava/lang/Object;){v}){v}")), MethodKind::Native(vh_get_and_add));
             }
         }
         for m in vh_gas_modes {
@@ -1707,6 +1720,11 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         // (VarHandle.acquireFence / acquireFenceFallback); build a handle
         // mirror with the target slot stashed in native_fields.
         ("findStatic", "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;", mh_find_static),
+    ("findVirtual", "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;", mh_find_virtual),
+    ]);
+    // insertArguments is STATIC on the OUTER MethodHandles class, not $Lookup.
+    add(&mut t, "java/lang/invoke/MethodHandles", &[
+        ("insertArguments", "(Ljava/lang/invoke/MethodHandle;I[Ljava/lang/Object;)Ljava/lang/invoke/MethodHandle;", mh_insert_arguments),
     ]);
     add(&mut t, "sun/reflect/annotation/AnnotationType", &[
         ("getInstance", "(Ljava/lang/Class;)Lsun/reflect/annotation/AnnotationType;", ann_type_get_instance),
@@ -2642,7 +2660,14 @@ pub(crate) fn cls_get_simple_name(vm: &mut Vm, args: &[Value]) -> Result<Value, 
 }
 
 pub(crate) fn cls_canonical_name(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
-    cls_get_name(vm, args)
+    // Canonical form: '/' -> '.', nested separator '$' -> '.'.
+    let c = cls_idx_of(vm, args)?;
+    let name = vm.classes.get(c).name.to_string();
+    let mut s = name.replace('/', ".");
+    if let Some(i) = s.rfind('$') {
+        s.replace_range(i..i + 1, ".");
+    }
+    Ok(Value::Ref(vm.jstring_utf8(&s)))
 }
 
 pub(crate) fn cls_to_string(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
@@ -14279,6 +14304,7 @@ pub(crate) fn vh_get_and_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
 }
 
 /// compareAndExchange: witness the current value, write on match.
+/// compareAndExchange: witness the current value, write on match.
 pub(crate) fn vh_compare_and_exchange(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
     let is_array = vh_target(vm, recv).map(|(_, f)| f == "[]").unwrap_or(false);
@@ -14738,23 +14764,241 @@ pub(crate) fn mh_find_static(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     vm.native_fields.insert(inst, vec![
         Value::Long(slot.class_idx as i64),
         Value::Long(slot.method_idx as i64),
+        Value::Long(0),
     ]);
+    set_inst_field(vm, inst, "type", "Ljava/lang/invoke/MethodType;", args[3].clone());
+    Ok(Value::Ref(inst))
+}
+
+/// MethodHandles.Lookup.findVirtual: stash the declared (class, method)
+/// slot plus kind=1; the polymorphic invoke resolves through the receiver
+/// so overrides win.
+pub(crate) fn mh_find_virtual(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let cidx = match vm.heap.get(args[1].as_ref()) {
+        Some(Obj::Class(i)) => *i,
+        _ => {
+            return Err(throw_new(
+                vm,
+                "java/lang/IllegalAccessException",
+                Some("findVirtual: not a class"),
+            ))
+        }
+    };
+    let mname = vm.str_to_string(args[2].as_ref());
+    let key = vm.sid(&mname);
+    let slot = {
+        let cls = vm.classes.get(cidx);
+        cls.method_index
+            .iter()
+            .find(|(k, _)| k.0 == key)
+            .map(|(_, &mi)| cls.methods[mi as usize])
+    };
+    let slot = match slot {
+        Some(s) if s.flags & ggava_classfile::acc::STATIC == 0 => s,
+        _ => {
+            return Err(throw_new(
+                vm,
+                "java/lang/NoSuchMethodException",
+                Some(&mname),
+            ))
+        }
+    };
+    // The handle's type must carry the receiver: given
+    // methodType(R, P1..Pn), the virtual handle's type is (recv, P1..Pn)R.
+    let given = args[3].as_ref();
+    let mt_cls = rcls(vm, "java/lang/invoke/MethodType")?;
+    let rtype = get_instance_field(vm, given, "rtype", "Ljava/lang/Class;");
+    let given_pts = match get_instance_field(vm, given, "ptypes", "[Ljava/lang/Class;") {
+        Value::Ref(r) => match vm.heap.get(r) {
+            Some(Obj::RefArray { elems, .. }) => elems.clone(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    let mut pts: Vec<Ref> = Vec::with_capacity(given_pts.len() + 1);
+    pts.push(args[1].as_ref());
+    for p in &given_pts {
+        pts.push(*p);
+    }
+    let pts_arr = vm.alloc(Obj::RefArray {
+        elems: pts,
+        comp: "[Ljava/lang/Class;".to_string(),
+    });
+    let mt = alloc_instance(vm, mt_cls);
+    set_inst_field(vm, mt, "rtype", "Ljava/lang/Class;", rtype);
+    set_inst_field(vm, mt, "ptypes", "[Ljava/lang/Class;", Value::Ref(pts_arr));
+    let h_idx = rcls(vm, "java/lang/invoke/MethodHandle")?;
+    let inst = alloc_instance(vm, h_idx);
+    vm.native_fields.insert(inst, vec![
+        Value::Long(slot.class_idx as i64),
+        Value::Long(slot.method_idx as i64),
+        Value::Long(1),
+    ]);
+    set_inst_field(vm, inst, "type", "Ljava/lang/invoke/MethodType;", Value::Ref(mt));
+    Ok(Value::Ref(inst))
+}
+
+/// Unbox a boxed primitive mirror to its raw Value (fields[0]); refs to
+/// non-boxes pass through unchanged.
+fn mh_unbox_val(vm: &mut Vm, v: &Value) -> Value {
+    if let Value::Ref(r) = v {
+        if *r != ggava_runtime::NULL {
+            if let Some(Obj::Instance { class, fields }) = vm.heap.get(*r) {
+                let cn = vm.classes.get(*class).name.clone();
+                if cn.as_ref().starts_with("java/lang/")
+                    && cn.as_ref() != "java/lang/Object"
+                    && !fields.is_empty()
+                {
+                    // Only the eight box classes carry a bare value field.
+                    const BOXES: [&str; 8] = [
+                        "java/lang/Integer",
+                        "java/lang/Long",
+                        "java/lang/Boolean",
+                        "java/lang/Short",
+                        "java/lang/Byte",
+                        "java/lang/Character",
+                        "java/lang/Float",
+                        "java/lang/Double",
+                    ];
+                    if BOXES.contains(&cn.as_ref()) {
+                        return fields[0].clone();
+                    }
+                }
+            }
+        }
+    }
+    v.clone()
+}
+
+/// MethodHandles.insertArguments: build a bound handle — the stash grows
+/// [ci, mi, kind, n_bound, pos, v1..vn]; the polymorphic invoke splices the
+/// bound values at `pos` in the full argument list before dispatch.
+pub(crate) fn mh_insert_arguments(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let target = args[1].as_ref();
+    let pos = args[2].as_int();
+    let vals: Vec<Value> = if args[3].as_ref() != ggava_runtime::NULL {
+        match vm.heap.get(args[3].as_ref()) {
+            Some(Obj::RefArray { elems, .. }) => {
+                elems.iter().map(|&r| Value::Ref(r)).collect()
+            }
+            _ => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    let stash = vm.native_fields.get(&target).cloned().unwrap_or_default();
+    let mut new_stash = stash.clone();
+    new_stash.push(Value::Int(vals.len() as i32));
+    new_stash.push(Value::Int(pos));
+    for v in &vals {
+        new_stash.push(v.clone());
+    }
+    // Reduced type: drop ptypes[pos..pos+n] from the target's type.
+    let ttype = get_instance_field(vm, target, "type", "Ljava/lang/invoke/MethodType;");
+    let mt_cls = rcls(vm, "java/lang/invoke/MethodType")?;
+    let rtype = get_instance_field(vm, ttype.as_ref(), "rtype", "Ljava/lang/Class;");
+    let old_pts: Vec<Ref> = match get_instance_field(vm, ttype.as_ref(), "ptypes", "[Ljava/lang/Class;")
+    {
+        Value::Ref(r) => match vm.heap.get(r) {
+            Some(Obj::RefArray { elems, .. }) => elems.clone(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    let mut pts: Vec<Ref> = Vec::new();
+    for (i, p) in old_pts.iter().enumerate() {
+        if (i as i32) < pos || (i as i32) >= pos + vals.len() as i32 {
+            pts.push(*p);
+        }
+    }
+    let pts_arr = vm.alloc(Obj::RefArray {
+        elems: pts,
+        comp: "[Ljava/lang/Class;".to_string(),
+    });
+    let mt = alloc_instance(vm, mt_cls);
+    set_inst_field(vm, mt, "rtype", "Ljava/lang/Class;", rtype);
+    set_inst_field(vm, mt, "ptypes", "[Ljava/lang/Class;", Value::Ref(pts_arr));
+    let h_idx = rcls(vm, "java/lang/invoke/MethodHandle")?;
+    let inst = alloc_instance(vm, h_idx);
+    vm.native_fields.insert(inst, new_stash);
+    set_inst_field(vm, inst, "type", "Ljava/lang/invoke/MethodType;", Value::Ref(mt));
     Ok(Value::Ref(inst))
 }
 
 /// MethodHandle.invoke/invokeExact (POLYMORPHIC): dispatch to the stashed
-/// static target; the call site's polymorphic desc maps 1:1 to the target's
-/// params, so args[1..] are the real arguments.
+/// target; static targets call the slot directly, virtual targets resolve
+/// through the receiver (args[1]) so runtime overrides win.
 pub(crate) fn mh_invoke_dynamic(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
-    let (ci, mi) = match vm.native_fields.get(&args[0].as_ref()) {
-        Some(f) if f.len() >= 2 => match (f[0], f[1]) {
-            (Value::Long(a), Value::Long(b)) => (a as u32, b as u32),
-            _ => return Err(throw_new(vm, "java/lang/InternalError", Some("handle stash"))),
-        },
-        _ => return Err(throw_new(vm, "java/lang/InternalError", Some("handle stash"))),
+    let stash = vm
+        .native_fields
+        .get(&args[0].as_ref())
+        .cloned()
+        .unwrap_or_default();
+    let (ci, mi, is_virtual) = match stash.as_slice() {
+        [Value::Long(a), Value::Long(b), Value::Long(k), ..] => {
+            (*a as u32, *b as u32, *k != 0)
+        }
+        [Value::Long(a), Value::Long(b)] => (*a as u32, *b as u32, false),
+        _ => {
+            return Err(throw_new(
+                vm,
+                "java/lang/InternalError",
+                Some("handle stash corrupt"),
+            ))
+        }
     };
     let slot = vm.classes.get(ci).methods[mi as usize];
     let rest: Vec<Value> = args[1..].to_vec();
+    // Bound values from insertArguments: [n_bound, pos, v1..vn].
+    let (n_bound, bpos, bvals) = match stash.get(3) {
+        Some(Value::Int(n)) if *n > 0 => {
+            let bpos = match stash.get(4) {
+                Some(Value::Int(p)) => *p,
+                _ => 0,
+            };
+            let bvals: Vec<Value> = stash
+                .get(5..)
+                .unwrap_or(&[])
+                .iter()
+                .map(|v| mh_unbox_val(vm, v))
+                .collect();
+            (*n as usize, bpos, bvals)
+        }
+        _ => (0, 0, Vec::new()),
+    };
+    if n_bound > 0 {
+        // rest already includes the receiver at index 0 for virtual
+        // targets; bpos indexes the same full arg list.
+        let mut full: Vec<Value> = Vec::with_capacity(rest.len() + n_bound);
+        for (i, a) in rest.iter().enumerate() {
+            if i as i32 == bpos {
+                full.extend_from_slice(&bvals);
+            }
+            full.push(a.clone());
+        }
+        if bpos >= rest.len() as i32 {
+            full.extend_from_slice(&bvals);
+        }
+        if is_virtual {
+            let recv = full[0].as_ref();
+            let mname = vm.name_int(slot.name_id).to_string();
+            let mdesc = vm.name_int(slot.desc_id).to_string();
+            if let Ok(vslot) = lookup_virtual(vm, recv, &mname, &mdesc) {
+                return ggava_runtime::interp::call_slot(vm, vslot, &full);
+            }
+        }
+        return ggava_runtime::interp::call_slot(vm, slot, &full);
+    }
+    if is_virtual && !rest.is_empty() {
+        // Resolve through the receiver so runtime overrides win; fall back
+        // to the declared slot when the receiver class isn't the target.
+        let recv = rest[0].as_ref();
+        let mname = vm.name_int(slot.name_id).to_string();
+        let mdesc = vm.name_int(slot.desc_id).to_string();
+        if let Ok(vslot) = lookup_virtual(vm, recv, &mname, &mdesc) {
+            return ggava_runtime::interp::call_slot(vm, vslot, &rest);
+        }
+    }
     ggava_runtime::interp::call_slot(vm, slot, &rest)
 }
 

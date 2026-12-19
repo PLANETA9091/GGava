@@ -273,6 +273,25 @@ impl P {
                 },
                 Some('n') => Node::Char('\n'),
                 Some('t') => Node::Char('\t'),
+                Some('Q') => {
+                    // \Q...\E: quoted literal; trailing \E optional.
+                    let mut nodes = Vec::new();
+                    loop {
+                        match self.next() {
+                            Some('\\') if self.peek() == Some('E') => {
+                                self.next();
+                                break;
+                            }
+                            Some(c) => nodes.push(Node::Char(c)),
+                            None => break,
+                        }
+                    }
+                    match nodes.len() {
+                        0 => Node::Empty,
+                        1 => nodes.pop().unwrap(),
+                        _ => Node::Seq(nodes),
+                    }
+                }
                 Some(c) => Node::Char(c),
                 None => Node::Empty,
             },
