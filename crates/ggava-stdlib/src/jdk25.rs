@@ -1228,6 +1228,21 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     // dispatch consults the table by receiver/resolved class, and MC may
     // reach the RSA SPI through either KeyPairGenerator, its $Delegate, or
     // the sun.security.rsa SPI classes. Same descriptor on all of them.
+    for key_cls in [
+        "sun/security/rsa/RSAPublicKeyImpl",
+        "sun/security/rsa/RSAPrivateCrtKeyImpl",
+        "java/security/Key",
+        "java/security/PublicKey",
+        "java/security/PrivateKey",
+        "java/security/interfaces/RSAPublicKey",
+        "java/security/interfaces/RSAPrivateKey",
+        "java/security/interfaces/RSAPrivateCrtKey",
+    ] {
+        add(&mut t, key_cls, &[
+            ("getEncoded", "()[B", key_get_encoded),
+            ("getAlgorithm", "()Ljava/lang/String;", key_get_algorithm),
+        ]);
+    }
     for kpg_cls in [
         "java/security/KeyPairGenerator",
         "java/security/KeyPairGenerator$Delegate",
@@ -12076,9 +12091,44 @@ fn put_inst_field_key(vm: &mut Vm, r: Ref, key: (u32, u32), v: Value) {
 /// corpus classfile has one; otherwise an empty instance still satisfies
 /// getPublic()/getPrivate() shape checks at boot.
 pub(crate) fn kpg_generate_keypair(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
-    let obj_idx = rcls(vm, "java/lang/Object")?;
-    let pubk = ggava_runtime::interp::alloc_special(vm, obj_idx);
-    let privk = ggava_runtime::interp::alloc_special(vm, obj_idx);
+    // Dedicated synthetic key classes: corpus X509Key's getEncoded NPEs on
+    // fieldless placeholders, and dummying X509Key globally would break
+    // certificate parsing. The synthetics implement the key interfaces with
+    // native methods; real cert paths stay untouched.
+    let pub_idx = match vm.classes.find("ggava/PlaceholderRSAPublicKey") {
+        Some(i) => i,
+        None => vm.define_synthetic(ggava_runtime::class::SyntheticDef {
+            name: "ggava/PlaceholderRSAPublicKey".to_string(),
+            super_name: Some("java/lang/Object".to_string()),
+            interfaces: vec!["java/security/PublicKey".to_string()],
+            methods: vec![
+                ("getEncoded".to_string(), "()[B".to_string(), ggava_classfile::acc::PUBLIC, MethodKind::Native(key_get_encoded)),
+                ("getAlgorithm".to_string(), "()Ljava/lang/String;".to_string(), ggava_classfile::acc::PUBLIC, MethodKind::Native(key_get_algorithm)),
+                ("getFormat".to_string(), "()Ljava/lang/String;".to_string(), ggava_classfile::acc::PUBLIC, MethodKind::Native(key_get_format)),
+            ],
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            access: ggava_classfile::acc::PUBLIC,
+        }).map_err(|_| throw_new(vm, "java/lang/InternalError", Some("placeholder pubkey")))?,
+    };
+    let priv_idx = match vm.classes.find("ggava/PlaceholderRSAPrivateKey") {
+        Some(i) => i,
+        None => vm.define_synthetic(ggava_runtime::class::SyntheticDef {
+            name: "ggava/PlaceholderRSAPrivateKey".to_string(),
+            super_name: Some("java/lang/Object".to_string()),
+            interfaces: vec!["java/security/PrivateKey".to_string()],
+            methods: vec![
+                ("getEncoded".to_string(), "()[B".to_string(), ggava_classfile::acc::PUBLIC, MethodKind::Native(key_get_encoded)),
+                ("getAlgorithm".to_string(), "()Ljava/lang/String;".to_string(), ggava_classfile::acc::PUBLIC, MethodKind::Native(key_get_algorithm)),
+                ("getFormat".to_string(), "()Ljava/lang/String;".to_string(), ggava_classfile::acc::PUBLIC, MethodKind::Native(key_get_format)),
+            ],
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            access: ggava_classfile::acc::PUBLIC,
+        }).map_err(|_| throw_new(vm, "java/lang/InternalError", Some("placeholder privkey")))?,
+    };
+    let pubk = ggava_runtime::interp::alloc_special(vm, pub_idx);
+    let privk = ggava_runtime::interp::alloc_special(vm, priv_idx);
     let kp_idx = rcls(vm, "java/security/KeyPair")?;
     let kp = ggava_runtime::interp::alloc_special(vm, kp_idx);
     vm.ensure_init(kp_idx)?;
@@ -12093,6 +12143,21 @@ pub(crate) fn kpg_generate_keypair(vm: &mut Vm, _args: &[Value]) -> Result<Value
         ggava_runtime::interp::call_slot(vm, ctor, &[Value::Ref(kp), Value::Ref(pubk), Value::Ref(privk)])?;
     }
     Ok(Value::Ref(kp))
+}
+
+/// Placeholder RSA key methods: the boot stores/inspects the pair; real
+/// X509 encoding is out of scope. getEncoded returns a dummy byte[], the
+/// algorithm name is "RSA", toString keeps the default.
+pub(crate) fn key_get_encoded(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Ref(vm.alloc(Obj::ByteArray(vec![0i8; 8]))))
+}
+
+pub(crate) fn key_get_algorithm(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Ref(vm.jstring_utf8("RSA")))
+}
+
+pub(crate) fn key_get_format(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    Ok(Value::Ref(vm.jstring_utf8("X.509")))
 }
 
 /// Read an instance field walking the superclass chain (mirror of
