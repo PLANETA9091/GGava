@@ -771,7 +771,10 @@ pub(crate) fn epoll_wait_nat(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     let epfd = args[1].as_int();
     let address = args[2].as_long();
     let num = args[3].as_int().max(1);
-    let timeout = args[4].as_int();
+    // Cooperative VM: a long block wedges the whole interpreter (the netty
+    // event-loop run() runs INLINE inside the park drain). Netty tolerates
+    // spurious wakeups; 100ms keeps the loop live without wedging.
+    let timeout = args[4].as_int().clamp(0, 100);
     let mut evs = vec![EPollEventRaw::default(); num as usize];
     let n = unsafe { epoll_wait(epfd, evs.as_mut_ptr(), num, timeout) };
     if n < 0 {

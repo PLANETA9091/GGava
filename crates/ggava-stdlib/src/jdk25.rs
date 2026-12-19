@@ -1243,6 +1243,14 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
             ("getAlgorithm", "()Ljava/lang/String;", key_get_algorithm),
         ]);
     }
+    // The netty event loop must EXIT its run() loop inside the park drain.
+    for nio_cls in [
+        "io/netty/channel/nio/NioEventLoop",
+        "io/netty/util/concurrent/SingleThreadEventExecutor",
+        "io/netty/channel/SingleThreadEventLoop",
+    ] {
+        add(&mut t, nio_cls, &[("isShuttingDown", "()Z", nio_is_shutting_down)]);
+    }
     for kpg_cls in [
         "java/security/KeyPairGenerator",
         "java/security/KeyPairGenerator$Delegate",
@@ -12143,6 +12151,21 @@ pub(crate) fn kpg_generate_keypair(vm: &mut Vm, _args: &[Value]) -> Result<Value
         ggava_runtime::interp::call_slot(vm, ctor, &[Value::Ref(kp), Value::Ref(pubk), Value::Ref(privk)])?;
     }
     Ok(Value::Ref(kp))
+}
+
+/// netty SingleThreadEventExecutor.isShuttingDown: the cooperative VM runs
+/// the event loop's infinite run() INLINE inside the park drain; the loop's
+/// only exit is this check. Per-instance counter: the first call (before
+/// any task pass) reports false so the queued register/bind tasks execute;
+/// every later call reports true so run() breaks and the drain returns.
+pub(crate) fn nio_is_shutting_down(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    static COUNTS: std::sync::OnceLock<std::sync::Mutex<HashMap<u32, u32>>> =
+        std::sync::OnceLock::new();
+    let m = COUNTS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let mut g = m.lock().unwrap();
+    let n = g.entry(args[0].as_ref()).or_insert(0);
+    *n += 1;
+    Ok(Value::Int((*n >= 2) as i32))
 }
 
 /// Placeholder RSA key methods: the boot stores/inspects the pair; real
