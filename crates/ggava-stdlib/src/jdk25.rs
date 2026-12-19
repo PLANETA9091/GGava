@@ -1248,9 +1248,16 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         "io/netty/channel/nio/NioEventLoop",
         "io/netty/util/concurrent/SingleThreadEventExecutor",
         "io/netty/channel/SingleThreadEventLoop",
+        "io/netty/channel/SingleThreadIoEventLoop",
+        "io/netty/channel/epoll/EpollEventLoop",
     ] {
         add(&mut t, nio_cls, &[("isShuttingDown", "()Z", nio_is_shutting_down)]);
     }
+    // The bind path spins on the registration promise (isDone-only loop, no
+    // park) — the yield point that runs the event-loop body is here.
+    add(&mut t, "io/netty/util/concurrent/DefaultPromise", &[
+        ("isDone", "()Z", promise_is_done),
+    ]);
     for kpg_cls in [
         "java/security/KeyPairGenerator",
         "java/security/KeyPairGenerator$Delegate",
@@ -12158,14 +12165,151 @@ pub(crate) fn kpg_generate_keypair(vm: &mut Vm, _args: &[Value]) -> Result<Value
 /// only exit is this check. Per-instance counter: the first call (before
 /// any task pass) reports false so the queued register/bind tasks execute;
 /// every later call reports true so run() breaks and the drain returns.
-pub(crate) fn nio_is_shutting_down(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+fn stee_shut_counts() -> &'static std::sync::Mutex<HashMap<u32, u32>> {
     static COUNTS: std::sync::OnceLock<std::sync::Mutex<HashMap<u32, u32>>> =
         std::sync::OnceLock::new();
-    let m = COUNTS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
-    let mut g = m.lock().unwrap();
+    COUNTS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn nio_is_shutting_down(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let mut g = stee_shut_counts().lock().unwrap();
     let n = g.entry(args[0].as_ref()).or_insert(0);
     *n += 1;
     Ok(Value::Int((*n >= 2) as i32))
+}
+
+/// Reset the per-instance isShuttingDown counter before a fresh run()
+/// invocation from the promise drain, so the invocation gets exactly one
+/// false (task pass) and then a true (bounded exit).
+pub(crate) fn stee_reset_shut(_vm: &mut Vm, obj: ggava_runtime::Ref) {
+    stee_shut_counts().lock().unwrap().remove(&obj);
+}
+
+/// netty DefaultPromise.isDone: the bind path spin-waits on the channel
+/// registration promise WITHOUT ever parking (the observed loop dispatches
+/// only isDone/isDone0 — no wait, no incWaiters, no nanoTime), so the
+/// cooperative drain never triggers; the event-loop thread is daemon-flagged
+/// and skipped by the park drain, so its queued register task never runs and
+/// the promise never completes. This override is the yield point: real
+/// semantics first (result field set and not the UNCANCELLED sentinel), and
+/// while NOT done, run pending io/netty-wrapped thread bodies inline (the
+/// event loop run(), bounded by the isShuttingDown override) so the register
+/// task completes the promise and the spin exits.
+pub(crate) fn promise_is_done(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    static IN_ISDONE_DRAIN: AtomicBool = AtomicBool::new(false);
+    static TRACE_N: AtomicUsize = AtomicUsize::new(0);
+    let recv = args[0].as_ref();
+    let unc = {
+        let cls = rcls(vm, "io/netty/util/concurrent/DefaultPromise")?;
+        vm.ensure_init(cls)?;
+        let s = vm
+            .classes
+            .get(cls)
+            .statics
+            .iter()
+            .position(|sf| vm.name_int(sf.name_id) == "UNCANCELLED");
+        s.map(|s| vm.classes.get(cls).statics[s].value.clone())
+    };
+    let is_done_v = |v: Value| -> bool {
+        match v {
+            Value::Ref(r) if r != ggava_runtime::NULL => {
+                if let Some(Value::Ref(u)) = &unc {
+                    r != *u
+                } else {
+                    true
+                }
+            }
+            _ => false,
+        }
+    };
+    let result = get_inst_field_st(vm, recv, "result", "Ljava/lang/Object;");
+    if let Some(v) = result {
+        if is_done_v(v) {
+            return Ok(Value::Int(1));
+        }
+    }
+    if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1")
+        && TRACE_N.fetch_add(1, Ordering::SeqCst) < 2
+    {
+        let callers: Vec<String> = vm
+            .capture_frames_structured()
+            .into_iter()
+            .take(8)
+            .map(|(c, m, _, _, _)| format!("{c}.{m}"))
+            .collect();
+        eprintln!("[promise] isDone not-done callers={}", callers.join("<-"));
+    }
+    if IN_ISDONE_DRAIN.swap(true, Ordering::SeqCst) {
+        return Ok(Value::Int(0));
+    }
+    let recs: Vec<(ggava_runtime::Ref, ggava_runtime::Ref, bool, bool)> = vm
+        .thread_recs
+        .iter()
+        .map(|(t, (r, s, d))| (*t, *r, *s, *d))
+        .collect();
+    for (t, runnable, started, done_flag) in recs {
+        if !started || done_flag || t == vm.current_thread {
+            continue;
+        }
+        let rcls = vm
+            .heap
+            .get(runnable)
+            .map(|o| match o {
+                Obj::Instance { class, .. } => vm.classes.get(*class).name.to_string(),
+                _ => String::new(),
+            })
+            .unwrap_or_default();
+        if !rcls.starts_with("io/netty/") {
+            continue;
+        }
+        // Event-loop bodies (ThreadExecutorMap$2 wraps the run() lambda whose
+        // finally TERMINATES the executor): run the executor's OWN run() so
+        // the executor stays STARTED and later execute() calls keep queueing;
+        // never mark the body done — it is re-run on every later drain pass,
+        // each pass a bounded false→tasks→true cycle (counter reset below).
+        if rcls == "io/netty/util/internal/ThreadExecutorMap$2" {
+            if let Some(Value::Ref(exec)) = get_inst_field_st(
+                vm,
+                runnable,
+                "val$eventExecutor",
+                "Lio/netty/util/concurrent/EventExecutor;",
+            ) {
+                if exec != ggava_runtime::NULL {
+                    stee_reset_shut(vm, exec);
+                    let r = interp::call_virtual_general_st(
+                        vm,
+                        exec,
+                        "run",
+                        "()V",
+                        &[Value::Ref(exec)],
+                    );
+                    if let Err(th) = r {
+                        let (header, trace) =
+                            ggava_runtime::helpers::jdk25_throwable_report(vm, th.exc);
+                        eprintln!("Exception in thread \"promise-drained\" {header}");
+                        eprint!("{trace}");
+                        vm.flush_err();
+                    }
+                    continue;
+                }
+            }
+        }
+        let r = interp::call_virtual_general_st(vm, runnable, "run", "()V", &[Value::Ref(runnable)]);
+        vm.thread_recs.insert(t, (runnable, true, true));
+        if let Err(th) = r {
+            let (header, trace) = ggava_runtime::helpers::jdk25_throwable_report(vm, th.exc);
+            eprintln!("Exception in thread \"promise-drained\" {header}");
+            eprint!("{trace}");
+            vm.flush_err();
+        }
+    }
+    IN_ISDONE_DRAIN.store(false, Ordering::SeqCst);
+    let result = get_inst_field_st(vm, recv, "result", "Ljava/lang/Object;");
+    Ok(match result {
+        Some(v) if is_done_v(v) => Value::Int(1),
+        _ => Value::Int(0),
+    })
 }
 
 /// Placeholder RSA key methods: the boot stores/inspects the pair; real
