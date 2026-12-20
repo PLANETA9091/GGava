@@ -3262,7 +3262,36 @@ pub(crate) fn unsafe_park(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> 
             .take(8)
             .map(|(c, m, _, _, _)| format!("{c}.{m}"))
             .collect();
-        eprintln!("[ggava-t] park callers={}", callers.join("<-"));
+        let tname = |vm: &mut Vm, t: ggava_runtime::Ref| -> String {
+            match get_inst_field_st(vm, t, "holder", "Ljava/lang/Thread$FieldHolder;") {
+                Some(Value::Ref(h)) if h != ggava_runtime::NULL => {
+                    match get_inst_field_st(vm, h, "name", "Ljava/lang/String;") {
+                        Some(Value::Ref(s)) if s != ggava_runtime::NULL => vm.str_to_string(s),
+                        _ => "<noname>".into(),
+                    }
+                }
+                _ => "<noholder>".into(),
+            }
+        };
+        let cur = vm.current_thread;
+        let curc = vm.heap.get(cur).map(|o| match o {
+            Obj::Instance { class, .. } => vm.classes.get(*class).name.to_string(),
+            _ => "?".to_string(),
+        }).unwrap_or_else(|| "swept".to_string());
+        let pend_parts: Vec<(ggava_runtime::Ref, ggava_runtime::Ref)> = vm.thread_recs.iter()
+            .filter(|(_, (_, s, d))| *s && !*d)
+            .map(|(t, (r, _, _))| (*t, *r))
+            .collect();
+        let pend = pend_parts.iter()
+            .map(|(t, r)| format!("{}@{:x}({})", tname(vm, *t), *r, {
+                vm.heap.get(*r).map(|o| match o {
+                    Obj::Instance { class, .. } => vm.classes.get(*class).name.to_string(),
+                    _ => "noninst".to_string(),
+                }).unwrap_or_else(|| "swept".to_string())
+            }))
+            .collect::<Vec<_>>().join(",");
+        eprintln!("[ggava-t] park cur={:x}({}) pend={} callers={}", cur, curc,
+            pend, callers.join("<-"));
     }
     let recs: Vec<(ggava_runtime::Ref, ggava_runtime::Ref, bool, bool)> = vm
         .thread_recs

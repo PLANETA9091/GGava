@@ -243,7 +243,16 @@ pub(crate) fn net_bind0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
             eprintln!("[sock-bind] fd={} addr={:?} port={} err={}", fd, bytes, port, err);
             return Err(throw_err(vm, &format!("bind(2) failed: {}", err)));
         } else {
-            eprintln!("[sock-bind] fd={} addr={:?} port={} OK", fd, bytes, port);
+            let bt = if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                let mut lines = Vec::new();
+                for f in vm.frames.iter().rev().take(24) {
+                    let cls = vm.classes.get(f.slot.class_idx).name.clone();
+                    let m = vm.name_int(f.slot.name_id).to_string();
+                    lines.push(format!("  at {}.{}", cls, m));
+                }
+                format!("\n{}", lines.join("\n"))
+            } else { String::new() };
+            eprintln!("[sock-bind] fd={} fdref={:x} addr={:?} port={} OK{}", fd, args[1].as_ref(), bytes, port, bt);
         }
     }
     Ok(Value::null())
@@ -604,7 +613,21 @@ pub(crate) fn ioutil_configure_blocking_real(vm: &mut Vm, args: &[Value]) -> Res
 }
 
 pub(crate) fn ioutil_fd_val(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
-    Ok(Value::Int(fd_num_of(args[1].as_ref())))
+    // IOUtil.fdVal must see what setfdVal wrote (the instance field), not
+    // the side store: ServerSocketChannelImpl captures fdVal = fdVal(fd)
+    // ONCE at construction, and its register path passes fdVal to
+    // epoll_ctl — the side-store miss made every channel register with
+    // fd=-1 (EBADF), so the selector never watched the bound listener and
+    // accept never fired. Same fallback order as fd_num_ex.
+    let r = args[1].as_ref();
+    let v = fd_num_of(r);
+    if v >= 0 || r == NULL {
+        return Ok(Value::Int(v));
+    }
+    match crate::jdk25::get_inst_field(vm, r, "fd", "I") {
+        Some(Value::Int(x)) => Ok(Value::Int(x)),
+        _ => Ok(Value::Int(-1)),
+    }
 }
 
 pub(crate) fn ioutil_set_fd_val(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
@@ -781,7 +804,7 @@ pub(crate) fn epoll_ctl_nat(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
     if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
         let ops = ["ADD", "DEL", "MOD"];
         let oi = ((op - 1) as usize).min(2);
-        eprintln!("[epoll-ctl] epfd={} {} fd={}", epfd, ops[oi], fd);
+        eprintln!("[epoll-ctl] epfd={} {} fd={} ev={:x}", epfd, ops[oi], fd, events);
     }
     let rc = unsafe { epoll_ctl(epfd, op, fd, &mut ev) };
     Ok(Value::Int(rc))

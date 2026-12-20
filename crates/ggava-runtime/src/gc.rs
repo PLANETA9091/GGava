@@ -306,7 +306,12 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
         vm.regex_mstate.retain(|k, _| !evictable(k));
         vm.str_value_cache.retain(|k, _| !evictable(k));
         vm.str_pending_value.retain(|k, _| !evictable(k));
-        vm.thread_recs.retain(|k, _| !evictable(k));
+        // thread_recs must NEVER be evicted: a lost record lets Thread.start
+        // (or a later drain) re-create it with done=false, and the park-drain
+        // re-runs the thread body FROM SCRATCH — the b172 double initServer
+        // (two "Loading properties", two binds, two spawn selections) came
+        // from exactly this eviction between the two init runs.
+        // vm.thread_recs.retain(|k, _| !evictable(k));
         vm.streams.retain(|k, _| !evictable(k));
         vm.print_streams.retain(|k, _| !evictable(k));
         vm.str_coders.retain(|k, _| !evictable(k));
