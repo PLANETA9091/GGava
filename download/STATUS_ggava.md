@@ -1,4 +1,67 @@
-# GGava MC Boot — STATUS (end of round 67)
+# GGava MC Boot — STATUS (end of round 69) — **PORT_OPEN 25565 REACHED**
+
+## Remote tip: `7e822e7d` r69 — PUSHED. j25 difftest 18/18 byte-exact.
+
+## THE MILESTONE (rounds 68-69, this session)
+**Boot 162: GGava LISTENS on 25565 and accepts TCP connections** — past the
+NoiseSpawnFinder wedge that held boots 150-161. Boot 165 (r69): BOTH server
+binds OK (SO_REUSEPORT fix), NO "FAILED TO BIND", NO "Failed to initialize
+server", VM alive, 139 holder-bind heals fired, the init runs the spawn-
+finder fitness grind (60M+ allocs climbing, no exception — the prior boots
+wedged at 24M). The MC status ping (scripts/mc_ping.py) is still UNANSWERED:
+the netty pipeline accepts but never responds — THE NEXT RUNG.
+
+## The fix that opened the port (r68, 54dec5e3)
+The worldgen spawn path consults a Holder.Reference whose OWNER registry is
+an EMPTY instance (ownerByValue=0; the loaded registry with 240+ bound
+entries is elsewhere) — the corpus's registry-access propagation gap into
+the NoiseRouter/SpawnTargetPoint context. Fix: a global holder-bind store —
+mr_freeze's bind loop records ResourceKey.toString -> element Ref; the
+Holder.Reference.value() native heals unbound references by key-string
+before throwing (ResourceKey strings are unique, so the heal binds the
+same object the corpus would). Diagnostics added: [mr-freeze] (freeze/
+bind counts), [hld-unbound] (failing lookups), [sock-bind] (bind fd/addr/
+errno). Also: java.util.zip.Deflater natives via flate2 (init(IIZ)J /
+deflateBytesBytes packed consumed<<32|written / reset/end/getAdler/
+setDictionary) and sun.nio.fs.LinuxNativeDispatcher.init no-op — the
+b162 cause chain (ManagementFactory NPE / LinuxND.init / Deflater.init)
+is gone in b163+.
+
+## The socket rung (r69, 7e822e7d)
+The corpus makes TWO TCP binds to 0.0.0.0:25565 (fd 8013 OK, fd 8018
+EADDRINUSE) — SO_REUSEADDR alone can't allow the same-address rebind;
+net_bind0 now sets SO_REUSEPORT too. Boot 165: both binds OK.
+
+## NEXT SESSION'S FIRST TARGETS
+1. The netty pipeline silence: the listener accepts, the handshake+status
+   request get no response. Trace the accept path ([ggava-t] thread traces
+   are on), check whether the channel's read fires and where the server's
+   status handler (the ClientboundStatusResponse packet) would be built.
+2. The spawn grind duration: boot 165 was ~25 min into the fitness loop at
+   60M allocs with no error — if it completes, the server reaches
+   "Preparing spawn"/"Done"/the tick loop; if GGava's interp is too slow
+   for the 2000-sample loop, consider a corpus-side spawn bypass native
+   (findSpawnPosition) or faster density-function caching.
+3. The two listeners: SO_REUSEPORT makes both bind; the kernel
+   load-balances accepts between them — harmless (same process), but if
+   the pipeline misbehaves, check whether MC really means to bind twice on
+   26.3 (the server.properties' server-ip path).
+
+## Environment state (survives in place)
+- Repo: /home/z/my-project (branch mc, tip r69). Toolchain .cargo/.rustup,
+  tools/jdk (Temurin 25.0.5.1+2), jdk25-base (27,015), mc-classes (30,868),
+  corpus/classes, target/release/ggava — ALL PRESENT (restore recipe two
+  sections down still applies after a recycle).
+- Boot: cd /home/z/my-project && rm -rf world && GGAVA_BOOT_DBG=1
+  GGAVA_OVR=1 GGAVA_GC_INTERVAL=400000 GGAVA_GC_DANGLE=1 RUST_BACKTRACE=full
+  MALLOC_ARENA_MAX=1 timeout 9000 ./target/release/ggava --jdk jdk25-base
+  -cp mc-test/mc-classes net.minecraft.server.Main --nogui
+  (run_in_background; log in download/mc_bN.log; expect a 200MB+ log with
+  the OVR traces). Ping: python3 scripts/mc_ping.py.
+- HotSpot CONTROL: still hangs in the same early phase even with
+  --enable-native-access=ALL-UNNAMED (9 warning lines, 590s) — GGava is the
+  ONLY engine running this corpus; no HotSpot baseline achievable.
+
 
 ## Remote tip: `bab4eea2` r67 — PUSHED. j25 difftest 18/18 byte-exact.
 
