@@ -1283,6 +1283,10 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("copyMethod", "(Ljava/lang/reflect/Method;)Ljava/lang/reflect/Method;", jrla_copy_method),
         ("copyField", "(Ljava/lang/reflect/Field;)Ljava/lang/reflect/Field;", jrla_copy_field),
         ("copyConstructor", "(Ljava/lang/reflect/Constructor;)Ljava/lang/reflect/Constructor;", jrla_copy_ctor),
+        // ReflectionFactory.newFieldAccessor resolves the override-root field
+        // for setAccessible'd members; GGava has no override-root chain, the
+        // object IS its own root.
+        ("getRoot", "(Ljava/lang/reflect/AccessibleObject;)Ljava/lang/reflect/AccessibleObject;", cls_self),
     ]);
     add(&mut t, "jdk/internal/access/JavaLangAccess", &[
         // AbstractInterruptibleChannel.begin/end registers the async-close
@@ -10150,6 +10154,13 @@ pub(crate) fn jla_join(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     Ok(Value::Ref(vm.jstring_utf8(&format!("{prefix}{}{suffix}", parts.join(&delim)))))
 }
 
+/// JavaLangReflectAccess.getRoot: GGava has no override-root chain; the
+/// accessible object IS its own root (args[1] behind the receiver).
+pub(crate) fn jrla_get_root(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let _ = vm;
+    Ok(args[1].clone())
+}
+
 pub(crate) fn jla_enum_constants(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     // instance dispatch: [receiver, Class] — cls_enum_constants wants [Class].
     cls_enum_constants(vm, &[args[1]])
@@ -12330,7 +12341,74 @@ pub(crate) fn promise_is_done(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
                         }
                     };
                     if pn % 50 == 0 {
-                        eprintln!("[pass] n={pn} exec={exec} qsize={qsz}");
+                        let mut forensics = String::new();
+                        if let Some(Value::Ref(qr)) = get_inst_field_st(vm, exec, "taskQueue", "Ljava/util/Queue;") {
+                            if qr != ggava_runtime::NULL {
+                                for (fname, fdesc) in [
+                                    ("producerIndex", "J"), ("consumerIndex", "J"),
+                                    ("producerBuffer", "[Ljava/lang/Object;"),
+                                    ("consumerBuffer", "[Ljava/lang/Object;"),
+                                ] {
+                                    match get_inst_field_st(vm, qr, fname, fdesc) {
+                                        Some(Value::Long(l)) => forensics.push_str(&format!(" {}={}", fname, l)),
+                                        Some(Value::Int(i)) => forensics.push_str(&format!(" {}={}", fname, i)),
+                                        Some(Value::Ref(r)) => {
+                                            if r == ggava_runtime::NULL {
+                                                forensics.push_str(&format!(" {}=null", fname));
+                                            } else {
+                                                let n = match vm.heap.get(r) {
+                                                    Some(Obj::RefArray { elems, .. }) => elems.len(),
+                                                    _ => 0,
+                                                };
+                                                forensics.push_str(&format!(" {}=ref{}({})", fname, r, n));
+                                                let snapshot: Vec<ggava_runtime::Ref> = match vm.heap.get(r) {
+                                                    Some(Obj::RefArray { elems, .. }) => elems.clone(),
+                                                    _ => Vec::new(),
+                                                };
+                                                {
+                                                    let ci = get_inst_field_st(vm, qr, "consumerIndex", "J");
+                                                    let base = match ci {
+                                                        Some(Value::Long(l)) => (l as usize) & 1023,
+                                                        _ => 0,
+                                                    };
+                                                    for w in base.saturating_sub(1)..(base + 5).min(snapshot.len()) {
+                                                        let e = snapshot[w];
+                                                        if e == ggava_runtime::NULL {
+                                                            forensics.push_str(&format!(" w{}=null", w));
+                                                        } else {
+                                                            let cn = match vm.heap.get(e) {
+                                                                Some(Obj::Instance { class, .. }) => vm.classes.get(*class).name.clone().to_string(),
+                                                                Some(Obj::Lambda { ifname, .. }) => format!("Lambda({})", ifname),
+                                                                Some(Obj::Str(_)) => "Str".to_string(),
+                                                                _ => "?".to_string(),
+                                                            };
+                                                            forensics.push_str(&format!(" w{}=r{}({})", w, e, cn));
+                                                        }
+                                                    }
+                                                }
+                                                if let Some(Obj::RefArray { elems, .. }) = vm.heap.get(r) {
+                                                    for (i, &e) in elems.iter().take(3).enumerate() {
+                                                        if e == ggava_runtime::NULL {
+                                                            forensics.push_str(&format!(" s{}=null", i));
+                                                        } else {
+                                                            let cn = match vm.heap.get(e) {
+                                                                Some(Obj::Instance { class, .. }) => vm.classes.get(*class).name.clone().to_string(),
+                                                                Some(Obj::Lambda { ifname, .. }) => format!("Lambda({})", ifname),
+                                                                Some(Obj::Str(_)) => "Str".to_string(),
+                                                                _ => "?".to_string(),
+                                                            };
+                                                            forensics.push_str(&format!(" s{}=r{}({})", i, e, cn));
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        _ => forensics.push_str(&format!(" {}=none", fname)),
+                                    }
+                                }
+                            }
+                        }
+                        eprintln!("[pass] n={pn} exec={exec} qsize_pre={qsz} F:{forensics}");
                     }
                     stee_reset_shut(vm, exec);
                     let r = interp::call_virtual_general_st(
@@ -12341,10 +12419,14 @@ pub(crate) fn promise_is_done(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
                         &[Value::Ref(exec)],
                     );
                     if pn % 50 == 0 {
-                        eprintln!(
-                            "[pass] n={pn} exec={exec} run done ok={}",
-                            r.is_ok()
-                        );
+                        let qsz2 = match get_inst_field_st(vm, exec, "taskQueue", "Ljava/util/Queue;") {
+                            Some(Value::Ref(qr)) => match interp::call_virtual_general_st(vm, qr, "size", "()I", &[Value::Ref(qr)]) {
+                                Ok(v) => v.as_int(),
+                                Err(_) => -1,
+                            },
+                            _ => -2,
+                        };
+                        eprintln!("[pass] n={pn} exec={exec} run done ok={} qsize_post={qsz2}", r.is_ok());
                     }
                     if let Err(th) = r {
                         let (header, trace) =
@@ -12352,6 +12434,56 @@ pub(crate) fn promise_is_done(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
                         eprintln!("Exception in thread \"promise-drained\" {header}");
                         eprint!("{trace}");
                         vm.flush_err();
+                    }
+                    // Manual taskQueue drain: b136/b137 forensics show the
+                    // boot executor's runAllTasks leaves exactly 2 tasks
+                    // pending per pass (producerIndex-consumerIndex=4 in the
+                    // jctools modified scheme) while QProbe proves the queue
+                    // consumes fine — so consume the leftovers directly via
+                    // the queue's own poll/run.
+                    if let Some(Value::Ref(qr)) =
+                        get_inst_field_st(vm, exec, "taskQueue", "Ljava/util/Queue;")
+                    {
+                        if qr != ggava_runtime::NULL {
+                            for _ in 0..64 {
+                                let t = interp::call_virtual_general_st(
+                                    vm,
+                                    qr,
+                                    "poll",
+                                    "()Ljava/lang/Object;",
+                                    &[Value::Ref(qr)],
+                                );
+                                if pn % 50 == 0 {
+                                    let desc = match &t {
+                                        Ok(Value::Ref(r)) => format!("ref{}{}", r, if *r == ggava_runtime::NULL { "(NULL)" } else { "" }),
+                                        Ok(v) => format!("{:?}", v),
+                                        Err(th) => {
+                                            let (h, _) = ggava_runtime::helpers::jdk25_throwable_report(vm, th.exc);
+                                            format!("ERR:{}", h)
+                                        }
+                                    };
+                                    eprintln!("[drain-poll] exec={} n={pn} result={}", exec, desc);
+                                }
+                                match t {
+                                    Ok(Value::Ref(tr)) if tr != ggava_runtime::NULL => {
+                                        let rr = interp::call_virtual_general_st(
+                                            vm,
+                                            tr,
+                                            "run",
+                                            "()V",
+                                            &[Value::Ref(tr)],
+                                        );
+                                        if let Err(th) = rr {
+                                            let (header, trace) = ggava_runtime::helpers::jdk25_throwable_report(vm, th.exc);
+                                            eprintln!("Exception in thread \"task-drain\" {header}");
+                                            eprint!("{trace}");
+                                            vm.flush_err();
+                                        }
+                                    }
+                                    _ => break,
+                                }
+                            }
+                        }
                     }
                     continue;
                 }
@@ -12945,7 +13077,13 @@ pub(crate) fn method_invoke(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
                 }
                 None => {
                     if std::env::var("GGAVA_NPE_DBG").ok().as_deref() == Some("1") {
-                        eprintln!("[mi] slot-miss m={:?}", m);
+                        let cl_v = get_field_value_local_st(vm, m, "clazz", "Ljava/lang/Class;");
+                        let nm_v = get_field_value_local_st(vm, m, "name", "Ljava/lang/String;");
+                        let pt_v = get_field_value_local_st(vm, m, "parameterTypes", "[Ljava/lang/Class;");
+                        let cl_d = match cl_v { Value::Ref(r) => match vm.heap.get(r) { Some(Obj::Class(i)) => vm.classes.get(*i).name.to_string(), Some(Obj::Instance { class, .. }) => format!("inst:{}", vm.classes.get(*class).name), _ => "?".to_string() }, _ => format!("{:?}", cl_v) };
+                        let nm_d = match nm_v { Value::Ref(r) => vm.str_to_string(r), _ => format!("{:?}", nm_v) };
+                        let pt_d = match pt_v { Value::Ref(r) => match vm.heap.get(r) { Some(Obj::RefArray { elems, .. }) => { let ds: Vec<String> = elems.iter().map(|&e| match vm.heap.get(e) { Some(Obj::Class(i)) => vm.classes.get(*i).name.to_string(), _ => "?".to_string() }).collect(); format!("[{}]", ds.join(",")) }, _ => "?".to_string() }, _ => format!("{:?}", pt_v) };
+                        eprintln!("[mi-r] resolve fail m={m} clazz={cl_d} name={nm_d} pts={pt_d}");
                     }
                     return Ok(Value::null());
                 }
@@ -13055,7 +13193,13 @@ fn method_resolve_slot(vm: &mut Vm, m: ggava_runtime::Ref) -> Option<ggava_runti
                 let n = vm.classes.get(*ci).name.to_string();
                 match LETTERS.iter().find(|(nm, _)| *nm == n) {
                     Some((_, l)) => params_d.push_str(l),
-                    None => params_d.push_str(&n),
+                    None => {
+                        if n.starts_with('[') {
+                            params_d.push_str(&n);
+                        } else {
+                            params_d.push_str(&format!("L{};", n));
+                        }
+                    }
                 }
             }
             _ => params_d.push_str("Ljava/lang/Object;"),
@@ -15355,7 +15499,13 @@ pub(crate) fn mh_find_constructor(vm: &mut Vm, args: &[Value]) -> Result<Value, 
                 let n = vm.classes.get(*ci).name.to_string();
                 match LETTERS.iter().find(|(nm, _)| *nm == n) {
                     Some((_, l)) => d.push_str(l),
-                    None => d.push_str(&n),
+                    None => {
+                        if n.starts_with('[') {
+                            d.push_str(&n);
+                        } else {
+                            d.push_str(&format!("L{};", n));
+                        }
+                    }
                 }
             }
             _ => d.push_str("Ljava/lang/Object;"),
