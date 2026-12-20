@@ -21,6 +21,7 @@ const SOCK_CLOEXEC: i32 = 0o2000000;
 const SOCK_NONBLOCK: i32 = 0o4000;
 const SOL_SOCKET: i32 = 1;
 const SO_REUSEADDR: i32 = 2;
+const SO_REUSEPORT: i32 = 15;
 const F_GETFL: i32 = 3;
 const F_SETFL: i32 = 4;
 const O_NONBLOCK: i32 = 0o4000;
@@ -235,9 +236,14 @@ pub(crate) fn net_bind0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let one: i32 = 1;
     unsafe {
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, 4);
+        setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, 4);
         let sa = sockaddr_from(bytes, port);
         if bind(fd, &sa, std::mem::size_of::<SockaddrIn>() as u32) != 0 {
-            return Err(throw_err(vm, "bind(2) failed"));
+            let err = std::io::Error::last_os_error();
+            eprintln!("[sock-bind] fd={} addr={:?} port={} err={}", fd, bytes, port, err);
+            return Err(throw_err(vm, &format!("bind(2) failed: {}", err)));
+        } else {
+            eprintln!("[sock-bind] fd={} addr={:?} port={} OK", fd, bytes, port);
         }
     }
     Ok(Value::null())
