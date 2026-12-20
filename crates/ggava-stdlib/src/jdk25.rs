@@ -1027,6 +1027,25 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("getInstance", "(Ljava/lang/String;)Ljava/security/MessageDigest;", md_get_instance),
         ("getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/MessageDigest;", md_get_instance2),
         ("update", "([B)V", md_update),
+        ("update", "(B)V", md_update_b),
+        // The shim doubles as the SPI (md_get_instance sets spi = the
+        // instance), so the corpus's legacy MessageDigest.engineUpdate →
+        // spi.engineUpdate bridge must resolve too.
+        ("engineUpdate", "([B)V", md_update),
+        ("engineUpdate", "(B)V", md_update_b),
+        ("engineUpdate", "([BII)V", md_update3),
+        ("engineDigest", "()[B", md_digest),
+        ("engineReset", "()V", md_reset),
+    ]);
+    // The JCA provider path resolves the SPI by its DOT-form name
+    // ("java.security.MessageDigestSpi") — the overrides table is
+    // slash-keyed, so register the bridge under both forms.
+    add(&mut t, "java.security.MessageDigestSpi", &[
+        ("engineUpdate", "([B)V", md_update),
+        ("engineUpdate", "(B)V", md_update_b),
+        ("engineUpdate", "([BII)V", md_update3),
+        ("engineDigest", "()[B", md_digest),
+        ("engineReset", "()V", md_reset),
         ("digest", "()[B", md_digest),
         ("digest", "([B)[B", md_digest2),
         ("reset", "()V", md_reset),
@@ -6077,6 +6096,38 @@ pub(crate) fn md_update(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     };
     let mut g = digesters().lock().unwrap();
     if let Some(d) = g.get_mut(&(args[0].as_ref() as u64)) { d.update(&data); }
+    Ok(Value::null())
+}
+
+/// MessageDigest.update(byte[],int,int): the SPI bridge slice variant.
+pub(crate) fn md_update3(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let data: Vec<u8> = match vm.heap.get(args[1].as_ref()) {
+        Some(Obj::ByteArray(v)) => {
+            let off = args[2].as_int() as usize;
+            let len = args[3].as_int() as usize;
+            v.iter()
+                .skip(off)
+                .take(len)
+                .map(|b| *b as u8)
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    let mut g = digesters().lock().unwrap();
+    if let Some(d) = g.get_mut(&(args[0].as_ref() as u64)) {
+        d.update(&data);
+    }
+    Ok(Value::null())
+}
+
+/// MessageDigest.update(byte): Guava's AbstractByteHasher.putLong
+/// (BiomeManager.obfuscateSeed) feeds digests one byte at a time.
+pub(crate) fn md_update_b(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let b = args[1].as_int() as u8;
+    let mut g = digesters().lock().unwrap();
+    if let Some(d) = g.get_mut(&(args[0].as_ref() as u64)) {
+        d.update(&[b]);
+    }
     Ok(Value::null())
 }
 
@@ -12410,6 +12461,45 @@ pub(crate) fn promise_is_done(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
                         }
                         eprintln!("[pass] n={pn} exec={exec} qsize_pre={qsz} F:{forensics}");
                     }
+                    // netty's inEventLoop() = (loop.thread == Thread.currentThread()):
+                    // the drain executes the loop's run() ON this thread, so adopt
+                    // the executor — else every execute() task (netty 4.2's bind:
+                    // safeExecute(executor, () -> this.bind(...))) re-offers itself
+                    // forever (b140-b144: the 2.9M-cycle bind wedge).
+                    // Cooperative thread identity: netty's inEventLoop() =
+                    // (thread == Thread.currentThread()), where startThread
+                    // stored THIS rec's Thread object in loop.thread. The
+                    // drain executes the body as that thread, so swap the
+                    // interpreter's current thread to the rec's own Thread
+                    // instance for the duration — else the bind chain's
+                    // safeExecute(() -> this.bind(...)) re-offers forever
+                    // (b140-b148 forensics).
+                    let saved_boot = vm.boot_thread;
+                    let saved_cur = vm.current_thread;
+                    vm.boot_thread = t;
+                    vm.current_thread = t;
+                    // startThread may not have run for this loop yet (its
+                    // thread==null guard can see a Vacant field); adopt the
+                    // rec's own Thread object so inEventLoop() is true either
+                    // way — with the swap below both compareands are t.
+                    let adopt = match get_inst_field_st(vm, exec, "thread", "Ljava/lang/Thread;") {
+                        Some(Value::Ref(x)) => x == ggava_runtime::NULL,
+                        Some(Value::Vacant) => true,
+                        None => true,
+                        _ => false,
+                    };
+                    if adopt {
+                        set_inst_field(vm, exec, "thread", "Ljava/lang/Thread;", Value::Ref(t));
+                    }
+                    if pn % 50 == 0 {
+                        let t2 = get_inst_field_st(vm, exec, "thread", "Ljava/lang/Thread;");
+                        let iel = interp::call_virtual_general_st(vm, exec, "inEventLoop", "()Z", &[Value::Ref(exec)]);
+                        let iel_s = match iel { Ok(v) => format!("{}", v.as_int()), Err(ref th) => {
+                            let (h, _) = ggava_runtime::helpers::jdk25_throwable_report(vm, th.exc);
+                            format!("ERR:{}", h)
+                        }};
+                        eprintln!("[swap] rec={} exec={} loop.thread={:?} inEventLoop={}", t, exec, t2, iel_s);
+                    }
                     stee_reset_shut(vm, exec);
                     let r = interp::call_virtual_general_st(
                         vm,
@@ -12455,7 +12545,56 @@ pub(crate) fn promise_is_done(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
                                 );
                                 if pn % 50 == 0 {
                                     let desc = match &t {
-                                        Ok(Value::Ref(r)) => format!("ref{}{}", r, if *r == ggava_runtime::NULL { "(NULL)" } else { "" }),
+                                        Ok(Value::Ref(r)) => format!("ref{}({})", r, if *r == ggava_runtime::NULL { "NULL".to_string() } else {
+                                            let mut snap = vm.heap.get(*r).map(|o| match o {
+                                                Obj::Instance { class, .. } => (1u8, Some(*class), String::new(), Vec::<ggava_runtime::Ref>::new(), None),
+                                                Obj::Lambda { ifname, impl_slot, captured, .. } => {
+                                                    (2u8, None, format!("Lambda({}) impl={}::{}", ifname, vm.classes.get(impl_slot.class_idx).name, vm.name_int(impl_slot.name_id)), captured.iter().map(|v| match v { Value::Ref(r) => *r, _ => 0u32 }).collect::<Vec<ggava_runtime::Ref>>(), Some(impl_slot.class_idx))
+                                                }
+                                                _ => (0u8, None, String::new(), Vec::new(), None),
+                                            });
+                                            // Walk the captured values: show each capture's
+                                            // identity, and for pipeline contexts their
+                                            // executionMask/prev/next (the walk's world view).
+                                            if let Some((2, _, ref mut desc, ref mut caps, _)) = snap {
+                                                for &c in caps.iter().take(3) {
+                                                    if c == ggava_runtime::NULL { desc.push_str(" cap=null"); continue; }
+                                                    let csnap = vm.heap.get(c).map(|o| match o {
+                                                        Obj::Instance { class, .. } => (1u8, *class, 0u32, 0u32),
+                                                        Obj::Str(_) => (2u8, 0, 0, 0),
+                                                        _ => (0u8, 0, 0, 0),
+                                                    });
+                                                    match csnap {
+                                                        Some((1, ci, _, _)) => {
+                                                            let cn = vm.classes.get(ci).name.clone().to_string();
+                                                            if cn.contains("AbstractChannelHandlerContext") {
+                                                                let em = get_inst_field_st(vm, c, "executionMask", "I");
+                                                                let pv = get_inst_field_st(vm, c, "prev", "Lio/netty/channel/AbstractChannelHandlerContext;");
+                                                                let ems = match em { Some(Value::Int(i)) => format!("{}", i), _ => "?".to_string() };
+                                                                match pv {
+                                                                    Some(Value::Ref(p)) if p != ggava_runtime::NULL => {
+                                                                        let pc = vm.heap.get(p).map(|o| match o { Obj::Instance { class, .. } => vm.classes.get(*class).name.clone().to_string(), _ => "?".to_string() }).unwrap_or_else(|| "?".to_string());
+                                                                        desc.push_str(&format!(" cap=ctx({},mask={},prev={})", cn, ems, pc));
+                                                                    }
+                                                                    Some(_) => desc.push_str(&format!(" cap=ctx({},mask={},prev=NULL)", cn, ems)),
+                                                                    None => desc.push_str(&format!(" cap=ctx({},mask={},prev=none)", cn, ems)),
+                                                                }
+                                                            } else {
+                                                                desc.push_str(&format!(" cap={}", cn));
+                                                            }
+                                                        }
+                                                        Some((2, _, _, _)) => desc.push_str(" cap=Str"),
+                                                        _ => desc.push_str(" cap=?"),
+                                                    }
+                                                }
+                                            }
+                                            match snap {
+                                                Some((1, Some(ci), ref d, _, _)) if d.is_empty() => vm.classes.get(ci).name.clone().to_string(),
+                                                Some((2, _, ref d, _, _)) => d.clone(),
+                                                Some((1, Some(ci), ref d, _, _)) => d.clone(),
+                                                _ => "?".to_string(),
+                                            }
+                                        }),
                                         Ok(v) => format!("{:?}", v),
                                         Err(th) => {
                                             let (h, _) = ggava_runtime::helpers::jdk25_throwable_report(vm, th.exc);
@@ -12485,6 +12624,8 @@ pub(crate) fn promise_is_done(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
                             }
                         }
                     }
+                    vm.boot_thread = saved_boot;
+                    vm.current_thread = saved_cur;
                     continue;
                 }
             }
