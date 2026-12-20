@@ -1,4 +1,47 @@
-# GGava MC Boot — STATUS (end of round 66)
+# GGava MC Boot — STATUS (end of round 67)
+
+## Remote tip: `bab4eea2` r67 — PUSHED. j25 difftest 18/18 byte-exact.
+
+## ROUND 67: recycle #2 restored; the registry-load chain PROVEN functional end-to-end
+- Recycled again (tree survived, git HEAD reset to main, rustup+Temurin+binary
+  gone, corpora wiped). Proven restore: commit dirty snapshot on main ->
+  fetch mc + `git checkout -b mc FETCH_HEAD` -> sed the restore script's
+  "$ROOT/GGava/" -> "$ROOT/" -> run it (idempotent: rustup, Temurin,
+  jimage-extract 27,015, re-extract MC 30,868, build_corpus). Patch state
+  NOTE: the r66-session's [res-find] trace was never committed and is lost;
+  r67 adds [unixnd] opendir/readdir traces (GGAVA_OVR=1) instead.
+- Boot 159 evidence (THE BIG ONE): the worldgen registry load chain is
+  FUNCTIONAL on GGava: 331 opendir calls, 89 worldgen registry dirs walked
+  (ALL of them — density_function, noise_settings, structure_set, template_pool,
+  biome, carver, feature, material_condition/rule, processor_list, world_preset,
+  multi_noise_biome_source_parameter_list, block_state_provider,
+  flat_level_generator_preset included), the built-in datapacks enumerated
+  (trade_rebalance, redstone_experiments pack.mcmeta reads) and 7,991 JSON/
+  worldgen file opens with zero logged parse errors. The load is NOT a
+  walk/read problem.
+- Still wedged at the same point: NoiseSpawnFinder -> "Trying to access
+  unbound value 'ResourceKey[minecraft:worldgen/density_function /
+  minecraft:overworld/continents]'" (SpawnTargetPoint.sampleFitness <-
+  NoiseBasedChunkGenerator.getOrigin <- ServerLevel.<init> <- createLevels).
+  So the break is AFTER the reads: the corpus's Holder.Reference binding /
+  registry-instance propagation between the load-time RegistryAccess and the
+  worldgen context consulted at spawn. NEXT SESSION'S TARGETS:
+  1. Trace MappedRegistry.registerFromManager/bind (add a trace on the
+     MappedRegistry methods or a corpus-side [ks] dump keyed by registry
+     instance) — establish whether the load-time registry gets filled
+     (count entries) and WHICH instance the spawn path consults.
+  2. The corpus's Holder.Reference.value/bind field: an unbound reference
+     thrown means the holder object exists but value=null — trace the bind
+     calls (Holder$Reference::bind) vs the get(key) path at spawn.
+  3. HotSpot control retry with --enable-native-access=ALL-UNNAMED is
+     RUNNING this round (hs_server3.log in /tmp/hs-server) — read its
+     result before the next boot: if HotSpot completes createLevels with
+     the same classpath, the corpus is sound and every remaining gap is
+     GGava-side.
+- The [unixnd] traces (open/opendir/readdir, GGAVA_OVR=1) are committed and
+  cheap to re-enable; the [cls-res]/[cl-res]/[cl-loader] BOOT_DBG traces
+  remain available for the classpath-resource layer.
+
 
 ## Remote tip: `a83df484` r66 — PUSHED. j25 difftest 18/18 (the suite is 18 by design; "19/19" was the xtest suite).
 

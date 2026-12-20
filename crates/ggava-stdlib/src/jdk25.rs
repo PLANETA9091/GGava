@@ -7352,6 +7352,9 @@ static DIR_NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 
 pub(crate) fn unixnd_opendir0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let path = nm_path(vm, args[1].as_long());
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        eprintln!("[unixnd] opendir path={:?}", path);
+    }
     match std::fs::read_dir(&path) {
         Ok(rd) => {
             let h = DIR_NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -7378,6 +7381,9 @@ pub(crate) fn unixnd_readdir(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     match next {
         Some(Ok(ent)) => {
             use std::os::unix::ffi::OsStrExt;
+            if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                eprintln!("[unixnd] readdir h={} -> {:?}", h, ent.file_name());
+            }
             let bytes: Vec<i8> = ent.file_name().as_bytes().iter().map(|&b| b as i8).collect();
             Ok(Value::Ref(vm.alloc(Obj::ByteArray(bytes))))
         }
