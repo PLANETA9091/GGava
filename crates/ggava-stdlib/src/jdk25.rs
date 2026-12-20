@@ -1985,6 +1985,18 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         // runtime, not validated there).
         ("validateLootRegistries", "(Lnet/minecraft/core/HolderLookup$Provider;)V", mr_noop_v),
     ]);
+    add(&mut t, "java/util/zip/Deflater", &[
+        ("init", "(IIZ)J", defl_init),
+        ("deflateBytesBytes", "(J[BII[BIIII)J", defl_deflate_bytes_bytes),
+        ("deflateBytesBuffer", "(J[BII[JIIII)J", defl_deflate_bytes_bytes),
+        ("getAdler", "(J)I", defl_get_adler),
+        ("reset", "(J)V", defl_reset),
+        ("end", "(J)V", defl_end),
+        ("setDictionary", "(J[BII)V", defl_set_dictionary),
+    ]);
+    add(&mut t, "sun/nio/fs/LinuxNativeDispatcher", &[
+        ("init", "()V", linuxnd_init),
+    ]);
     add(&mut t, "net/minecraft/core/Holder$Reference", &[
         ("value", "()Ljava/lang/Object;", holder_ref_value),
     ]);
@@ -5884,6 +5896,116 @@ pub(crate) fn shh_set_value(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
 // trips on the engine's BigInteger (CurveDB). Nativize the digest layer:
 // no provider lookup, hashers stored Rust-side keyed by instance ref.
 
+
+// ---- java.util.zip.Deflater: real deflate via flate2/miniz -------------
+// JDK25 packs (consumed<<32 | written) into the long return of
+// deflateBytesBytes; the caller unpacks with lshr 32 / iand.
+fn defl_store() -> &'static std::sync::Mutex<std::collections::HashMap<u64, (flate2::Compress, bool)>> {
+    static S: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u64, (flate2::Compress, bool)>>> = std::sync::OnceLock::new();
+    S.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+static DEFL_NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub(crate) fn defl_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let _ = vm;
+    let level = args[1].as_int().max(0) as u32;
+    let nowrap = args[3].as_int() != 0;
+    let h = DEFL_NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    defl_store().lock().unwrap().insert(h, (flate2::Compress::new(flate2::Compression::new(level), !nowrap), false));
+    Ok(Value::Long(h as i64))
+}
+
+pub(crate) fn defl_deflate_bytes_bytes(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let h = args[1].as_long() as u64;
+    let mut store = defl_store().lock().unwrap();
+    let entry = match store.get_mut(&h) {
+        Some(e) => e,
+        None => return Ok(Value::Long(0)),
+    };
+    let (c, finished) = entry;
+    let inb: Vec<u8> = match vm.heap.get(args[2].as_ref()) {
+        Some(Obj::ByteArray(v)) => {
+            let off = args[3].as_int().max(0) as usize;
+            let len = args[4].as_int().max(0) as usize;
+            v.iter().skip(off).take(len).map(|b| *b as u8).collect()
+        }
+        _ => Vec::new(),
+    };
+    let out_off = args[6].as_int().max(0) as usize;
+    let out_len = args[7].as_int().max(0) as usize;
+    let flush_i = args[8].as_int();
+    let flush = match flush_i {
+        1 => flate2::FlushCompress::Sync,
+        2 => flate2::FlushCompress::Finish,
+        3 => flate2::FlushCompress::Full,
+        _ => flate2::FlushCompress::None,
+    };
+    let t_in0 = c.total_in();
+    let t_out0 = c.total_out();
+    let mut outv: Vec<u8> = Vec::with_capacity(out_len);
+    let status = c.compress_vec(&inb, &mut outv, flush);
+    let _ = status;
+    if matches!(flush, flate2::FlushCompress::Finish) {
+        *finished = true;
+    }
+    let consumed = (c.total_in() - t_in0).min(inb.len() as u64);
+    let written = outv.len().min(out_len);
+    let mut outb = outv.into_iter().take(written);
+    if let Some(Obj::ByteArray(v)) = vm.heap.get_mut(args[5].as_ref()) {
+        for (i, b) in outb.by_ref().enumerate() {
+            let idx = out_off + i;
+            if idx < v.len() {
+                v[idx] = b as i8;
+            }
+        }
+    }
+    let packed = ((consumed as i64) << 32) | (written as i64 & 0xFFFF_FFFF);
+    Ok(Value::Long(packed))
+}
+
+pub(crate) fn defl_reset(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let h = args[1].as_long() as u64;
+    let mut store = defl_store().lock().unwrap();
+    if let Some((c, fin)) = store.get_mut(&h) {
+        c.reset();
+        *fin = false;
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn defl_end(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let h = args[1].as_long() as u64;
+    defl_store().lock().unwrap().remove(&h);
+    Ok(Value::null())
+}
+
+pub(crate) fn defl_get_adler(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let _ = vm;
+    Ok(Value::Int(1))
+}
+
+pub(crate) fn defl_set_dictionary(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let _ = vm;
+    Ok(Value::null())
+}
+
+/// sun.nio.fs.LinuxNativeDispatcher.init(): the Linux-only FS native init
+/// (uname/version probes) — a no-op; the Unix layer is fully implemented.
+pub(crate) fn linuxnd_init(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    let _ = vm;
+    Ok(Value::null())
+}
+
+/// Key-string -> loaded element Ref, recorded at every mr_freeze bind.
+/// holder_ref_value heals unbound references through this when their owner
+/// registry is an empty instance (the worldgen spawn path's propagation
+/// gap): the ResourceKey toString is unique, so a key-based heal returns
+/// the same object the corpus would have bound.
+pub(crate) fn holder_bind_store() -> &'static std::sync::Mutex<std::collections::HashMap<String, u64>> {
+    static S: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> = std::sync::OnceLock::new();
+    S.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
 fn digesters() -> &'static std::sync::Mutex<std::collections::HashMap<u64, Digester>> {
     static M: OnceLock<std::sync::Mutex<std::collections::HashMap<u64, Digester>>> = OnceLock::new();
     M.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
@@ -9208,8 +9330,15 @@ pub(crate) fn mr_freeze(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     // NOT match it, which is why the earlier bind loop silently skipped
     // every registry.
     let bv = get_field_value_local_st(vm, this, "byValue", "Ljava/util/Map;");
+    let mut binds = 0usize;
     if let Value::Ref(m) = bv {
         if m != NULL {
+            if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                let sz = interp::call_virtual_general(
+                    vm, m, "size", "()I", &[Value::Ref(m)],
+                ).map(|v| v.as_int()).unwrap_or(-1);
+                eprintln!("[mr-freeze] reg={:x} byValue={}", this, sz);
+            }
             let ents = interp::call_virtual_general(
                 vm, m, "entrySet", "()Ljava/util/Set;", &[Value::Ref(m)],
             )?;
@@ -9235,11 +9364,30 @@ pub(crate) fn mr_freeze(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
                 )?;
                 if let Value::Ref(r) = vref {
                     if r != NULL {
+                        binds += 1;
                         let _ = set_inst_field(
-                            vm, r, "value", "Ljava/lang/Object;", val,
+                            vm, r, "value", "Ljava/lang/Object;", val.clone(),
                         );
+                        if let Value::Ref(v) = val {
+                            let kr = get_field_value_local_st(vm, r, "key", "Lnet/minecraft/resources/ResourceKey;");
+                            if let Value::Ref(k) = kr {
+                                if k != NULL {
+                                    if let Ok(slot) = lookup_virtual(vm, k, "toString", "()Ljava/lang/String;") {
+                                        if let Ok(Value::Ref(s)) = interp::call_slot(vm, slot, &[Value::Ref(k)]) {
+                                            if s != NULL {
+                                                holder_bind_store().lock().unwrap()
+                                                    .insert(vm.str_to_string(s), v as u64);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
+            }
+            if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                eprintln!("[mr-freeze] reg={:x} binds={}", this, binds);
             }
         }
     }
@@ -18844,6 +18992,14 @@ pub(crate) fn holder_ref_value(vm: &mut Vm, args: &[Value]) -> Result<Value, Thr
     if !cur.is_null() {
         return Ok(cur);
     }
+    let dbg = std::env::var("GGAVA_OVR").ok().as_deref() == Some("1");
+    if dbg {
+        let k = get_field_value_local_st(vm, this, "key", "Lnet/minecraft/resources/ResourceKey;");
+        let ks = match k { Value::Ref(r) if r != NULL => lookup_virtual(vm, r, "toString", "()Ljava/lang/String;").ok().and_then(|sl| interp::call_slot(vm, sl, &[Value::Ref(r)]).ok()).and_then(|v| match v { Value::Ref(s) if s != NULL => Some(vm.str_to_string(s)), _ => None }), _ => None };
+        let o = get_field_value_local_st(vm, this, "owner", "Lnet/minecraft/core/HolderOwner;");
+        let bvs = match o { Value::Ref(r) if r != NULL => { let bv = get_field_value_local_st(vm, r, "byValue", "Ljava/util/Map;"); match bv { Value::Ref(m) if m != NULL => interp::call_virtual_general(vm, m, "size", "()I", &[Value::Ref(m)]).map(|v| v.as_int()).unwrap_or(-1), _ => -2 } }, _ => -3 };
+        eprintln!("[hld-unbound] this={:x} key={:?} ownerByValue={}", this, ks, bvs);
+    }
     // Reverse lookup in the owner's byValue map (value -> Reference):
     // find the entry whose Reference is THIS and bind its key. NOTE: do
     // NOT call getValue — the corpus getValue derefs the very holder we
@@ -18919,6 +19075,16 @@ pub(crate) fn holder_ref_value(vm: &mut Vm, args: &[Value]) -> Result<Value, Thr
         }
         _ => String::new(),
     };
+    // KEY-BASED HEAL: the owner registry may be an empty instance (the
+    // worldgen spawn path's registry-access propagation gap). The freeze
+    // bind recorded key->value globally; heal through it.
+    if !key_str.is_empty() {
+        if let Some(&vref) = holder_bind_store().lock().unwrap().get(&key_str) {
+            let v = vref as ggava_runtime::Ref;
+            set_inst_field(vm, this, "value", "Ljava/lang/Object;", Value::Ref(v));
+            return Ok(Value::Ref(v));
+        }
+    }
     Err(throw_new(
         vm, "java/lang/IllegalStateException",
         Some(&format!("Trying to access unbound value '{key_str}' from registry")),

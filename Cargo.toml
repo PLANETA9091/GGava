@@ -17,6 +17,7 @@ license = "Apache-2.0"
 [workspace.dependencies]
 zip = { version = "2", default-features = false, features = ["deflate"] }
 criterion = "0.5"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [profile.release]
 opt-level = 3

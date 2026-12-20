@@ -299,6 +299,7 @@ name = "ggava-stdlib"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "flate2",
  "ggava-classfile",
  "ggava-runtime",
 ]

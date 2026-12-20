@@ -8,6 +8,7 @@ description = "Native implementations of the java.* standard library surface for
 [dependencies]
 ggava-runtime = { path = "../ggava-runtime" }
 ggava-classfile = { path = "../classfile" }
+flate2.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
