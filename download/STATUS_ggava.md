@@ -1,4 +1,85 @@
-# GGava MC Boot — STATUS (end of round 65)
+# GGava MC Boot — STATUS (end of round 66)
+
+## Remote tip: `a83df484` r66 — PUSHED. j25 difftest 18/18 (the suite is 18 by design; "19/19" was the xtest suite).
+
+## THIS ROUND: full sandbox restore + the digest rung
+- Sandbox was recycled: repo re-cloned to the initial snapshot. Restore path
+  (now PROVEN): git fetch the remote (token at /tmp/my-project/ggava/.ggava-token,
+  remote github.com/PLANETA9091/GGava branch mc), `git checkout -b mc FETCH_HEAD`
+  (NOTE: the repo root = /home/z/my-project itself; the checkout switches the
+  WHOLE tree and REMOVES the tracked-on-main download/ — restore it with
+  `git checkout main -- download/`!), then `bash scripts/restore_toolchain.sh`
+  (rustup + Temurin 25.0.5.1+2 + jimage-extracted jdk25-base 27,015 classes +
+  the MC 26.3 server.jar extraction + build_corpus). mc-classes (30,868
+  classfiles) SURVIVED the wipe. Patch the script's "$ROOT/GGava/" -> "$ROOT/"
+  first (the layout changed).
+- j25 difftest gate: 18/18 byte-exact (the restored corpus/classes rebuilt).
+
+## THE DIGEST RUNG (fixed this round)
+Boot 154-157 still threw "does not implement
+java.security.MessageDigestSpi.engineDigest()[B". Root cause chain:
+1. mc-classes has NO JDK classes (the boot loads MessageDigest from
+   jdk25-base — javap against mc-classes lies, it resolves from javap's own
+   JDK).
+2. The corpus's MessageDigest declares NO engineUpdate/engineDigest — they
+   are ABSTRACT in MessageDigestSpi and the concrete impls live in provider
+   subclasses the shim lacks. The corpus's update(byte[]) and update(byte[],
+   int,int) bodies call them.
+3. The pre-wipe SPI-bridge patch ALSO misplaced the digest/digest2/reset/
+   getDigestLength entries into the DOT-form "java.security.MessageDigestSpi"
+   add() instead of the slash-form "java/security/MessageDigest" add() — the
+   classload override loop (vm.rs:1188) keys by the slash name, so the
+   corpus's digest() body ran and hit the abstract engineDigest.
+Fix: update([BII)V native (Guava AbstractByteHasher.putLong path) + the
+digest family moved back to the slash-form entry. DProbe: SHA-256
+74f81fe167d9… byte-exact vs HotSpot through update(B)+update([B)+update([BII)
++digest. Boot 157 PASSES the digest phase now.
+
+## THE NEW FRONTIER (next session's first target)
+Worldgen registry load. Boot 157/158: the digest phase passes, createLevels
+runs, and NoiseSpawnFinder.findSpawnPosition throws
+"IllegalStateException: Trying to access unbound value
+'ResourceKey[minecraft:worldgen/density_function/...]' from registry"
+(SpawnTargetPoint.sampleFitness <- NoiseSpawnFinder.getSpawnPositionAndFitness
+<- NoiseBasedChunkGenerator.getOrigin <- ServerLevel.<init> <- createLevels).
+A crash report is written to crash-reports/ (read it first!).
+Evidence so far:
+- The datapack JSONs exist: mc-classes/data has 8,369 JSONs incl.
+  worldgen/density_function/overworld/continents.json; the .mcassetsroot
+  markers exist and Class.getResource("/data/.mcassetsroot") returns TRUE
+  ([cls-res] traces in the boot log).
+- PProbe (scripts/PProbe.java — needs SharedConstants.tryDetectVersion()
+  first) shows the pack layer is HotSpot-IDENTICAL on GGava:
+  namespaces=[minecraft], and GGava even runs FixedPathPackResources.
+  listResources with DataResult$Success frames (the walk machinery works).
+- The corpus's VanillaPackResources (26.3) is a WRAPPER over
+  FixedPathPackResources layers built from the static ROOT_DIR_BY_TYPE map
+  (populated by Class.getResource("/<dir>/.mcassetsroot")) — no
+  getResources("data") involved (the r58 note is stale for 26.3).
+- The registry load (WorldLoader -> RegistryDataLoader.loadContentsFromManager
+  with WORLDGEN_CONTEXT) runs SILENTLY and leaves the registries empty — the
+  next trace targets: whether the manager's file READS return content (the
+  pack path reads, not classpath reads), whether the JSON parse via Gson
+  succeeds, and where the DatapackRegistries get propagated into
+  ServerLevel's worldgen context.
+- Non-fatal warnings en route (ignore): JNA classes, system-info telemetry
+  (NoClassDefFoundError on erroneous classes), ProcessImpl.forkAndExec,
+  LinuxNativeDispatcher.init, "Failed to save level".
+
+## Environment state (survives in place)
+- Repo: /home/z/my-project (branch mc, tip r66). Toolchain .cargo/.rustup,
+  tools/jdk (Temurin 25.0.5.1+2), jdk25-base (27,015), mc-classes (30,868),
+  corpus/classes, target/release/ggava — ALL PRESENT.
+- Boot: cd /home/z/my-project && rm -rf world && GGAVA_BOOT_DBG=1
+  GGAVA_GC_INTERVAL=400000 GGAVA_GC_DANGLE=1 RUST_BACKTRACE=full
+  MALLOC_ARENA_MAX=1 timeout 9000 ./target/release/ggava --jdk jdk25-base
+  -cp mc-test/mc-classes net.minecraft.server.Main --nogui
+  (run_in_background; the log lands in download/mc_bN.log). Read the crash
+  report in crash-reports/ after each boot.
+- Probes: DProbe (digest parity), PProbe (pack/registry layer; needs
+  tryDetectVersion), EProbe, KProbe, FProbe, QProbe, GCProbe, PDProbe,
+  GProbe, CProbe, SProbe, MProbe, ServerProbe, BProbe (scripts/).
+- javap is at tools/jdk/bin/javap; a JRE-only java-21 exists too.
 
 ## Remote tip: `a38a37cb` r65 — PUSHED. Difftest 19/19.
 
