@@ -62,6 +62,18 @@ Evidence so far:
   pack path reads, not classpath reads), whether the JSON parse via Gson
   succeeds, and where the DatapackRegistries get propagated into
   ServerLevel's worldgen context.
+- The b156 [unixnd] trace (GGAVA_OVR=1): ZERO NIO file opens in the whole
+  boot — the datapack JSONs are never read via the NIO dispatcher; the
+  registry load's file access must go through the pack layers' walk
+  (opendir0/readdir exist but have NO traces yet — add [unixnd] traces on
+  opendir0/readdir0 in the next session to see whether the walk yields any
+  entries).
+- HotSpot CONTROL (the same classpath + Main --nogui): hung in the same
+  early phase (9 lines of native-access warnings, no "Loading properties")
+  within a 300s timeout — the corpus is NOT trivially runnable on HotSpot
+  either; next session, retry the control with
+  --enable-native-access=ALL-UNNAMED and a longer window to establish the
+  real baseline before blaming GGava.
 - Non-fatal warnings en route (ignore): JNA classes, system-info telemetry
   (NoClassDefFoundError on erroneous classes), ProcessImpl.forkAndExec,
   LinuxNativeDispatcher.init, "Failed to save level".
