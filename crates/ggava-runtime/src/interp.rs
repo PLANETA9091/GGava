@@ -489,6 +489,22 @@ pub fn push_java_frame(vm: &mut Vm, slot: MSlot, args: &[Value]) -> Result<(), T
         }
     }
     if std::env::var("GGAVA_LAMBDA_DBG").ok().as_deref() == Some("1")
+        && vm.classes.get(slot.class_idx).name.contains("ChannelHandlerMask$2")
+    {
+        let args_s: Vec<String> = args.iter().map(|v| match v {
+            Value::Ref(r) => format!("r{}{}", r, if *r == NULL { "(NULL)" } else { "" }),
+            _ => format!("{v:?}"),
+        }).collect();
+        eprintln!(
+            "[cap] enter {}::{}/{} widths={:?} args=[{}]",
+            vm.classes.get(slot.class_idx).name,
+            vm.name_int(slot.name_id),
+            vm.name_int(slot.desc_id),
+            frame.quick.arg_widths,
+            args_s.join(",")
+        );
+    }
+    if std::env::var("GGAVA_LAMBDA_DBG").ok().as_deref() == Some("1")
         && vm.name_int(slot.name_id).starts_with("lambda$comparingByKey")
     {
         let cls_name = vm.classes.get(slot.class_idx).name.to_string();

@@ -13091,13 +13091,29 @@ pub(crate) fn method_invoke(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
         }
     };
     let target = args[1].as_ref();
-    let rest: Vec<Value> = args[2..].to_vec();
+    // Method.invoke(Object obj, Object... args): the corpus boundary hands
+    // us the varargs as ONE Object[] ref (args[2]) — spread it into the
+    // individual params, else every reflective invoke of a varargs method
+    // (netty's ChannelHandlerMask.isSkippable anon-class captures!) gets a
+    // single array argument and shifted/null captures.
+    let rest: Vec<Value> = match args.get(2) {
+        Some(Value::Ref(r)) if *r != NULL => match vm.heap.get(*r) {
+            Some(Obj::RefArray { elems, .. }) if args.len() == 3 => {
+                elems.iter().map(|&r| Value::Ref(r)).collect()
+            }
+            _ => args[2..].to_vec(),
+        },
+        _ => Vec::new(),
+    };
     // Boxed reflective args must unbox for primitive parameters.
     let desc = vm.name_int(slot.desc_id).to_string();
     let descs = Descriptor::parse(&desc).params;
     let mut full: Vec<Value> = Vec::new();
     if slot.is_static() {
-        full.push(Value::null());
+        // call_slot's Java-frame path takes RAW params: the [null, params…]
+        // placeholder is a dispatch_call/NATIVE-boundary convention only and
+        // never reaches a Java frame — prepending it here shifted every
+        // static's locals by one (aload_0 read null).
     } else {
         full.push(Value::Ref(target));
     }
