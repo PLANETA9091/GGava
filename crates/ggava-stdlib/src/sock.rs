@@ -290,6 +290,9 @@ pub(crate) fn net_accept(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     };
     let mut len = std::mem::size_of::<SockaddrIn>() as u32;
     let cfd = unsafe { accept4(fd, &mut sa, &mut len, SOCK_CLOEXEC) };
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        eprintln!("[sock-accept] lfd={} -> cfd={}", fd, cfd);
+    }
     if cfd < 0 {
         return Err(throw_err(vm, "accept(2) failed"));
     }
@@ -671,6 +674,13 @@ pub(crate) fn sockdisp_read0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     let len = args[3].as_int().max(0) as usize;
     let mut buf = vec![0u8; len];
     let n = unsafe { read(fd, buf.as_mut_ptr(), len) };
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        if n > 0 {
+            eprintln!("[sock-read] fd={} len={}", fd, n);
+        } else if n < 0 {
+            eprintln!("[sock-read] fd={} err={}", fd, std::io::Error::last_os_error());
+        }
+    }
     if n <= 0 {
         // 0 bytes = EOF -> -1 (IOStatus.EOF); <0 = error -> -1 as well
         // (the interpreted layer treats both as "no data").
@@ -768,6 +778,11 @@ pub(crate) fn epoll_ctl_nat(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
         data: fd as u32,
         pad: 0,
     };
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        let ops = ["ADD", "DEL", "MOD"];
+        let oi = ((op - 1) as usize).min(2);
+        eprintln!("[epoll-ctl] epfd={} {} fd={}", epfd, ops[oi], fd);
+    }
     let rc = unsafe { epoll_ctl(epfd, op, fd, &mut ev) };
     Ok(Value::Int(rc))
 }
@@ -785,6 +800,11 @@ pub(crate) fn epoll_wait_nat(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     let n = unsafe { epoll_wait(epfd, evs.as_mut_ptr(), num, timeout) };
     if n < 0 {
         return Ok(Value::Int(-1));
+    }
+    if n > 0 && std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        let fds: Vec<String> = evs.iter().take(n as usize)
+            .map(|e| format!("{:x}/{}", e.data, e.events)).collect();
+        eprintln!("[epoll] epfd={} n={} fds={}", epfd, n, fds.join(","));
     }
     for (i, e) in evs.iter().take(n as usize).enumerate() {
         let mut bytes = [0u8; 12];
