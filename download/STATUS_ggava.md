@@ -1,0 +1,296 @@
+# GGava MC Boot — STATUS (end of round 65)
+
+## Remote tip: `a38a37cb` r65 — PUSHED. Difftest 19/19.
+
+## THE BIND WEDGE IS SOLVED (r65 — the biggest fix of the campaign)
+netty 4.2's AbstractChannelHandlerContext.bind compiles to:
+  if (inEventLoop()) { inline dispatch to HeadContext.bind }
+  else { safeExecute(executor, () -> this.bind(...)) }
+The else-lambda re-binds the SAME context BY DESIGN; it terminates only
+because the task eventually runs on the loop's thread where
+inEventLoop() = (loop.thread == Thread.currentThread()) flips true.
+The drain model never flipped it: the drain ran each thread-rec's body
+on the main interpreter context (currentThread = boot thread) while
+loop.thread (set by startThread, when its Vacant!=null guard let it run)
+was the rec's own Thread object. b140-b149: ~3M spins, every cycling
+lambda$bind$3 captured the TailContext.
+
+Fix (in the isDone-drain's per-rec body, jdk25.rs):
+1. Swap vm.boot_thread/current_thread to the rec's Thread instance (the
+   thread_recs KEY) for the duration; restore before continue.
+2. Adopt loop.thread = the rec's thread when unset (startThread's guard
+   can see Vacant != null and skip).
+
+Result: [swap] loop.thread=Some(Ref(rec)) inEventLoop=1 → the bind chain
+dispatches INLINE → the socket binds → the promise completes. Boot 150
+got PAST the wedge entirely: register → bind → createLevels →
+BiomeManager.obfuscateSeed — the FULL end-to-end flow now runs into
+world generation. The server lifecycle (runServer/stopServer) executed.
+
+## THE LAST GAP (next session's first target)
+MessageDigest SPI bridge. Facts established:
+- update(B)/update([B)/update([BII) registered natively; DProbe proves
+  SHA-256 digest = byte-identical to HotSpot (74f81fe167d9… for
+  update(1,2)+update([3,4,5]); the probe's %02x print is a cosmetic
+  sign-extension bug in the probe only).
+- The boot's Guava path still throws "does not implement
+  java.security.MessageDigestSpi.engineUpdate([BII)V" — thrown by the
+  INTERFACE-dispatch fallback (interp.rs:1621) which looks up overrides
+  under the DOT-form class name. Registered the bridge under BOTH slash
+  and dot forms ("java/security/MessageDigestSpi" +
+  "java.security.MessageDigestSpi") — boot 153 STILL threw, so the
+  dispatch's lookup key/path needs one more trace step (print ifn +
+  the desc at the 1621 throw, or check whether the shim instance's
+  class resolution produces a THIRD name form). That ONE fix should
+  release world generation → spawn prep → "Done (…)" → PORT_OPEN 25565.
+- Other warnings seen en route (non-fatal): system-info/graphics/storage
+  telemetry (NoClassDefFoundError on erroneous classes), LinuxNativeDispatcher
+  UnsupportedOperationException — all caught by MC's own telemetry.
+
+## Probes (scripts/): QProbe, GCProbe, PDProbe, GProbe, CProbe, SProbe,
+KProbe (mask litmus, green), FProbe (forName, green), EProbe (inEventLoop
+adoption, green), DProbe (MessageDigest digest parity, green), BProbe,
+ServerProbe, MProbe. Boot recipe in the previous round's header (still
+valid): GGAVA_BOOT_DBG=1 GGAVA_GC_INTERVAL=400000 GGAVA_GC_DANGLE=1
+RUST_BACKTRACE=full MALLOC_ARENA_MAX=1, world wiped per boot.
+Read FIRST in the next boot's log: grep "does not implement java.security"
+(the full method name), the [swap] lines (inEventLoop must be 1), and
+ss -ltn | grep 25565.
+
+## Environment state (survives in place)
+- Repo: /home/z/my-project/ggava/repo at a38a37cb (r61-r65 on branch mc).
+- Toolchain .cargo/.rustup, jdk25-base corpus, mc-classes — present.
+- After a recycle: bash /tmp/my-project/scripts/restore_r58.sh, then
+  make_difftests.py, then j25_difftest.sh (expect 19/19).
+
+## Remote tip: `3076d6a0` r64 — PUSHED. Difftest 19/19.
+
+## r63 + r64 — the reflection/mask chain, fully root-caused and fixed
+The boot's bind wedge (b137-b142) = the netty pipeline mask chain:
+1. r63: method_resolve_slot/mh_find_constructor pushed RAW class names
+   ('java/lang/Class') instead of descriptors ('Ljava/lang/Class;') ->
+   reflective lookups never matched -> netty's ChannelHandlerMask.mask0 /
+   isSkippable returned null -> contexts' executionMask broken ->
+   findContextOutbound skipped everything -> walk off the list -> NPE ->
+   safeExecute swallowed it -> the head bind step never ran.
+2. r63: JavaLangReflectAccess.getRoot registered (Field.getInt path).
+3. r64 (THE BIG ONE): method_invoke's two boundary bugs, made live once
+   r62's on-demand slots let reflective calls actually dispatch:
+   a. Varargs NOT spread: Method.invoke hands (obj, Object[] args) as one
+      ref; the array went through as a single argument.
+   b. Static placeholder leaked into Java frames: the [null, params…]
+      convention belongs to dispatch_call/NATIVE boundaries only; call_slot's
+      Java-frame setup fills locals[0]=args[0], so every static's aload_0
+      read the placeholder and params shifted by one (anon-class captures
+      landed null → Vacant receiver NPEs).
+
+KProbe now matches HotSpot EXACTLY:
+  isSkippable(bind/HeadContext)=false
+  mask0(HeadContext)=131071 = 0b11111111111111111  (HotSpot: same)
+
+## Boot 142 (r64) still cycles at the bind chain — CURRENT LEAD
+The [promise] captures show bind-step lambda tasks (lambda$bind$3 ←
+safeExecute ← runTask) re-running; drain-poll shows real task refs cycling
+(448+ consumed). With correct masks the walk SHOULD reach the head. Boot
+143 was relaunched with the polled task's CLASS NAME added to [drain-poll]
+(the Instance class / Lambda ifname) — its log at the wedge shows WHICH
+tasks cycle: real lambda$bind$3 rounds (chain advancing but the head step
+dying silently?) vs stale re-offers (the walk stuck on ctx.prev pointers).
+That log line decides the next fix in ONE step.
+
+## All probes saved (scripts/, /tmp/probe): QProbe (MPSC queue = HotSpot),
+GCProbe (queue+GC 100/100), PDProbe (PD0 clinit completes), KProbe (mask
+litmus — green), FProbe (forName nested classes — green), GProbe (chunk
+churn), CProbe (queue constants), SProbe (ServerSocketChannel bind —
+green), ServerProbe (full ServerBootstrap — real-thread model, REE +
+unpark(Object) gap), MProbe (needs the getRoot → Field.getInt path; still
+CCEs — use KProbe instead).
+
+## Parked gaps (found but not yet fixed)
+- LockSupport.unpark(Object)V NOT registered (AQS signalNext needs it) —
+  the probe/real-thread model blocks on it; the boot's drain model doesn't
+  reach it yet. Register as unpark → unsafe_park-style resume.
+- The real-thread model terminates the event loop via the confirmShutdown
+  throw (REE 'event executor terminated') — ServerProbe only; the boot's
+  drain bypasses the wrapper.
+
+## Boot 144 recipe (repo dir /home/z/my-project/ggava/repo)
+rm -rf world && GGAVA_BOOT_DBG=1 GGAVA_GC_INTERVAL=400000
+GGAVA_GC_DANGLE=1 RUST_BACKTRACE=full MALLOC_ARENA_MAX=1 nohup timeout
+9000 ./target/release/ggava --jdk /home/z/my-project/jdk25-base -cp
+/home/z/my-project/GGava/mc-test/mc-classes net.minecraft.server.Main
+--nogui > /home/z/my-project/download/mc_b144.log 2>&1 &
+Read first: grep "\[drain-poll\]" mc_b143.log | tail (task classes!) and
+grep "\[promise\]" (the spinning recv + callers). If the cycling tasks are
+lambda$bind$3 rounds with ASCENDING ctx refs → the chain advances; check
+the head step's fate. If the SAME ctx ref re-offers → the walk/prev chain.
+Then: ss -ltn | grep 25565.
+
+## Environment state (survives in place)
+- Repo: /home/z/my-project/ggava/repo at 3076d6a0 (r61-r64 on branch mc).
+- Toolchain .cargo/.rustup, jdk25-base corpus, mc-classes — present.
+- scripts/: restore_r58.sh, j25_difftest.sh, make_difftests.py (regenerate
+  /tmp/dt/src after recycle) + all 8 probes.
+- After a recycle: bash /tmp/my-project/scripts/restore_r58.sh, then
+  make_difftests.py, then j25_difftest.sh (expect 19/19).
+
+## Remote tip: `7c49bd7e` r63 — PUSHED. Difftest 19/19.
+
+## What r63 fixed (proven by probes)
+1. **r62's own resolver bug** (method_resolve_slot + mh_find_constructor):
+   object param names pushed RAW ('java/lang/Class') instead of descriptor
+   form ('Ljava/lang/Class;') -> reflective invokes of object-param methods
+   slot-missed -> null returns -> netty ChannelHandlerMask.mask0/isSkippable
+   returned null -> pipeline executionMask broken -> findContextOutbound
+   skipped every context -> walk off the list -> NPE -> safeExecute
+   swallowed it -> the bind chain's head step never ran. KProbe now shows
+   isSkippable dispatching INTO the corpus method.
+2. JavaLangReflectAccess.getRoot registered (Field.getInt accessor path).
+
+## THE REMAINING BLOCKER — precisely characterized (next session's target)
+KProbe after r63: isSkippable's anon-class ChannelHandlerMask$2.run NPEs —
+`[npe-dbg] null receiver for getMethod in ChannelHandlerMask$2 qpc=0 bc=0
+stack=Vacant,...` — the anon instance's capture fields (val$handlerType…)
+are STILL VACANT when run() reads them: **the anonymous-class ctor's
+putfield captures never land** (ctor arg/capture desync). Every pipeline
+mask computation goes through this exact anon-class path, so the bind
+chain still dies at step 1. Also matches the earlier `[frame-dbg] arg
+mismatch … want=0 got=2` warnings (Bits::unaligned static call) — suspect
+the invokespecial/new+dup arg extraction or ctor arg_widths packing.
+Boot 141 (first on r63) still wedges identically: bind promise pending,
+1.8M isDone spins, 512 drain polls, alloc frozen at 28M.
+
+## The debug infrastructure that makes next round fast
+- **ServerProbe** (scripts/): ServerBootstrap.bind in miniature — wedges on
+  GGava, binds instantly on HotSpot. BUT it uses the REAL-THREAD model
+  (event loop terminates via the confirmShutdown throw -> REE, and
+  LockSupport.unpark(Object) is NOT registered — AQS signalNext needs it;
+  consider registering unpark(Object) as a first step).
+- **KProbe**: isSkippable/mask0 on HeadContext — THE mask litmus test. Next
+  target: make KProbe print isSkippable=false and mask0(HeadContext) with
+  the bind bit set; that unblocks the pipeline walk; then boot 142.
+- QProbe (MPSC queue), GCProbe (queue+GC — 100/100 under GC pressure),
+  PDProbe (PD0 clinit) — all green, keep for regression.
+- Boot forensics live in [pass]/[drain-poll]/[promise] traces (r63).
+
+## Boot 142 recipe (repo dir /home/z/my-project/ggava/repo)
+rm -rf world && GGAVA_BOOT_DBG=1 GGAVA_GC_INTERVAL=400000
+GGAVA_GC_DANGLE=1 RUST_BACKTRACE=full MALLOC_ARENA_MAX=1 nohup timeout
+9000 ./target/release/ggava --jdk /home/z/my-project/jdk25-base -cp
+/home/z/my-project/GGava/mc-test/mc-classes net.minecraft.server.Main
+--nogui > /home/z/my-project/download/mc_b142.log 2>&1 &
+Then: KProbe first (mask must be green), [pass]/[drain-poll] during the
+boot, ss -ltn | grep 25565.
+
+## Environment state (survives in place)
+- Repo: /home/z/my-project/ggava/repo at 7c49bd7e (r61+r62+r63 on branch mc).
+- Toolchain .cargo/.rustup, jdk25-base corpus, mc-classes — present.
+- scripts/: restore_r58.sh, j25_difftest.sh, make_difftests.py (regenerate
+  /tmp/dt/src after recycle), QProbe/PDProbe/GProbe/GCProbe/SProbe/KProbe/
+  ServerProbe/MProbe (MProbe hits a Field.getInt reflection gap — use
+  KProbe instead).
+- After a recycle: bash /tmp/my-project/scripts/restore_r58.sh, then
+  make_difftests.py, then j25_difftest.sh (expect 19/19).
+
+## Remote tip: `2da7656d` r62 — PUSHED. Difftest 19/19 GENUINELY green.
+
+## THE ROOT CAUSE OF THE BIND WEDGE (proven by probes, not theory)
+sun.misc.Unsafe.<clinit> died with `NoClassDefFoundError: bool`:
+field_type_mirror mapped descriptor "Z" -> "bool" while resolve_class only
+knows "boolean" -> getDeclaredField("memoryAccessWarned") (a BOOLEAN field)
+threw -> the whole Unsafe/UnsafeAccess/UnsafeRefArrayAccess clinit chain
+died -> jctools MpscUnboundedArrayQueue (the event loop's taskQueue) could
+offer (index CAS) but never consume (element slots never written) ->
+runAllTasks saw an "empty" queue with 2 tasks queued -> the bind task never
+ran -> boot wedged at alloc 36M (b132/b133/b134/b135).
+
+## r62 fixes (all in crates/ggava-stdlib/src/jdk25.rs + interp.rs)
+1. "Z" -> "boolean" in field_type_mirror.
+2. Class.isHidden()Z -> false (JDK25 memory-access warning path).
+3. getBooleanVolatile/putBooleanVolatile registered.
+4. arrayIndexScale differentiates by array class: [B 1, [S [C 2, [I [F and
+   ALL object arrays 4, [J [D 8 (jctools requires ref scale in {4,8}).
+5. Unsafe object ops support Obj::RefArray (base 16, scale 4, NULL slots
+   read as null); object-mode misses return null (was Int(0) -> value.rs
+   unreachable panic).
+6. box_value packs [null, value] (call_slot does NOT prepend the static
+   placeholder — Long.valueOf panicked on args[1] via Field.get boxing).
+7. method_invoke: on-demand slot resolution for Method mirrors missing from
+   METHOD_SLOTS (reads clazz/name/parameterTypes) + boxes Z/B/S/C returns.
+8. findConstructor implemented (kind=3 stash: allocate + <init> + return).
+9. dispatch_throw materializes a real Throwable for Throw::new(NULL)
+   natives (catch handlers otherwise store null; t.getMessage() NPEs).
+10. RefArray comp strings fixed: 6 sites had comp "[Ljava/lang/Class;"
+    (class_of prepends "[" -> runtime class "[[Ljava/lang/Class;" -> CCE
+    in Constructor.toString / checkcast [Ljava/lang/Object;).
+
+Evidence: QProbe (MPSC offer/peek/poll/size byte-identical to HotSpot on
+this binary), PDProbe (PD0 clinit completes; direct-buffer address reads
+nonzero 0x10000000). Probes saved in scripts/QProbe.java, scripts/PDProbe.java.
+
+## THE ONE REMAINING BLOCKER (boot 136 evidence, log download/mc_b136.log)
+Boot crosses the 24M wall (28M+), keypair done, promise drains cycle
+(3000+), BUT the event loop's taskQueue (MpscUnboundedArrayQueue!) holds
+qsize=2 pre AND post run() across 100+ drain passes ([pass] traces) — the
+2 tasks never get consumed — while the SAME queue class works perfectly in
+QProbe on the SAME binary. Next diagnostic (boot 137, first task):
+extend the [pass] trace to dump producerIndex / consumerIndex /
+producerBuffer slots of the stuck queue (QProbe-style field reads) — that
+shows whether the 2 "tasks" are real runnables or index skew (e.g. offers
+that predate the working Unsafe path, or a queue created under a failed
+clinit with stubbed indexes). Then either drain them or find the producer.
+Parked lead: [frame-dbg] "arg mismatch java/nio/Bits::unaligned()Z want=0
+got=2 static=true" — static-call arg extraction off by 2 somewhere.
+
+## Boot 137 recipe (from repo dir /home/z/my-project/ggava/repo)
+rm -rf world && GGAVA_BOOT_DBG=1 GGAVA_GC_INTERVAL=400000 GGAVA_GC_DANGLE=1
+RUST_BACKTRACE=full MALLOC_ARENA_MAX=1 nohup timeout 9000
+./target/release/ggava --jdk /home/z/my-project/jdk25-base -cp
+/home/z/my-project/GGava/mc-test/mc-classes net.minecraft.server.Main
+--nogui > /home/z/my-project/download/mc_b137.log 2>&1 &
+Watch: grep "[pass]" mc_b137.log (qsize + new slot dump), grep pulse
+(alloc past 36M), "Starting Minecraft" / "Preparing spawn" / "Done" /
+ss -ltn | grep 25565.
+
+## Environment state (survives in place)
+- Repo: /home/z/my-project/ggava/repo at 2da7656d (r61+r62 pushed).
+- Toolchain .cargo/.rustup, jdk25-base corpus, mc-classes — all present.
+- scripts/: restore_r58.sh, j25_difftest.sh, make_difftests.py (regenerate
+  /tmp/dt/src after recycle!), QProbe.java, PDProbe.java.
+- After a recycle: bash /tmp/my-project/scripts/restore_r58.sh (copies
+  scripts back), then make_difftests.py, then j25_difftest.sh (expect 19/19).
+
+## Boot state (end of round 61)
+- Boot 132 (pid killed at turn end, log **download/mc_b132.log**): keypair OK → 800+ promise
+  drain passes → bind path spinning (syncUninterruptibly at ServerConnectionListener) →
+  LevelStorageSource / CrashReport.preload territory → alloc_total 36M, STILL CLIMBING.
+  Port 25565 NOT yet open at turn end. The process dies with this session — relaunch is
+  turn-1 work next session.
+- Environment survives in-place: repo at /home/z/my-project/ggava/repo (commit 61ff682d),
+  toolchain in .cargo/.rustup, jdk25-base corpus, mc-classes in repo. No restore needed —
+  if ggava/repo is gone, run /home/z/my-project/scripts/restore_r58.sh (copies back from
+  /tmp/my-project/scripts/ if that survived; token in /tmp/my-project/ggava/.ggava-token).
+
+## Next steps (boot 133)
+1. Relaunch (from repo dir):
+   `rm -rf world && GGAVA_BOOT_DBG=1 GGAVA_GC_INTERVAL=400000 GGAVA_GC_DANGLE=1 RUST_BACKTRACE=full MALLOC_ARENA_MAX=1 nohup timeout 9000 ./target/release/ggava --jdk /home/z/my-project/jdk25-base -cp /home/z/my-project/GGava/mc-test/mc-classes net.minecraft.server.Main --nogui > /home/z/my-project/download/mc_b133.log 2>&1 &`
+2. Watch: `grep -a "pulse" mc_b133.log | tail` (alloc must climb past 36M), "Starting
+   Minecraft server" / "Preparing spawn" / "Done" / `ss -ltn | grep 25565`. The
+   promise-drained IllegalStateException stream is EXPECTED (drain-pass exit noise) — don't
+   panic on it; panic on alloc freezing.
+3. If it wedges: check whether the spinner is still syncUninterruptibly (bind task not
+   executing) → v3 = also override `SingleThreadEventExecutor.confirmShutdown` to return
+   true (clean run() exit, no unwind) and/or check the bind task actually queued
+   (execute() override). Also recurring benign: park-drained UnsupportedOperationException
+   at LockSupport.unpark (jdk.internal...) — one drained body dies, boot continues.
+4. Keep the difftest 19/19 invariant after every commit.
+
+## Known gaps / deferred
+- VarHandle findStaticVarHandle (needs Unsafe.staticFieldBase/Offset) — VarHT trimmed to
+  instance shapes.
+- MhT covers findStatic/findVirtual/insertArguments; bindTo/identity not yet.
+- Recipe warnings print raw `{}` (SLF4J interpolation missing) — cosmetic.
+- confirmShutdown throw per drain pass = wasteful unwind; v3 refinement above.
+- Logs: download/mc_b129.log, mc_b130.log (dispatch-trace evidence), mc_b131.log,
+  mc_b132.log, crash-*.txt (in download/ too). Scripts: scripts/restore_r58.sh,
+  j25_difftest.sh, make_difftests.py (regenerate /tmp/dt/src after recycle).

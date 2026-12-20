@@ -1028,6 +1028,17 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/MessageDigest;", md_get_instance2),
         ("update", "([B)V", md_update),
         ("update", "(B)V", md_update_b),
+        // Guava's AbstractByteHasher.putLong feeds md.update(buf, off, len):
+        // the corpus's update([BII) calls engineUpdate([BII), which is
+        // ABSTRACT in MessageDigestSpi and never overridden by the corpus's
+        // MessageDigest (the concrete impl lives in provider subclasses the
+        // shim doesn't have) — so the corpus update itself must be native.
+        ("update", "([BII)V", md_update3),
+        ("digest", "()[B", md_digest),
+        ("digest", "([B)[B", md_digest2),
+        ("reset", "()V", md_reset),
+        ("getDigestLength", "()I", md_digest_length),
+        ("engineGetDigestLength", "()I", md_digest_length),
         // The shim doubles as the SPI (md_get_instance sets spi = the
         // instance), so the corpus's legacy MessageDigest.engineUpdate →
         // spi.engineUpdate bridge must resolve too.
@@ -1046,10 +1057,6 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("engineUpdate", "([BII)V", md_update3),
         ("engineDigest", "()[B", md_digest),
         ("engineReset", "()V", md_reset),
-        ("digest", "()[B", md_digest),
-        ("digest", "([B)[B", md_digest2),
-        ("reset", "()V", md_reset),
-        ("getDigestLength", "()I", md_digest_length),
     ]);
     add(&mut t, "net/minecraft/world/phys/shapes/VoxelShape", &[
         ("lambda$forAllBoxes$0", "(Lnet/minecraft/world/phys/shapes/Shapes$DoubleLineConsumer;Lit/unimi/dsi/fastutil/doubles/DoubleList;Lit/unimi/dsi/fastutil/doubles/DoubleList;Lit/unimi/dsi/fastutil/doubles/DoubleList;IIIIII)V", vsl_for_all_boxes_0),

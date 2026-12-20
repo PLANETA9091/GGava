@@ -1614,6 +1614,15 @@ pub fn itable_lookup_for(vm: &mut Vm, recv: Ref, nid: Sid, did: Sid) -> Result<M
                 return Ok(slot);
             }
         }
+        let rk = match vm.heap.get(recv) {
+            Some(o) => match o {
+                Obj::Instance { class, .. } => format!("Instance({})", vm.classes.get(*class).name),
+                Obj::NativeIface { .. } => "NativeIface".to_string(),
+                _ => "other".to_string(),
+            },
+            None => "gone".to_string(),
+        };
+        eprintln!("[itable-miss] recv={} kind={} iface={} method={}{}", recv, rk, ifn, vm.name_int(nid), vm.name_int(did));
         return Err(throw_new(
             vm,
             "java/lang/UnsupportedOperationException",

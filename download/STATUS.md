@@ -1,0 +1,145 @@
+
+## mc branch — "every program, even Minecraft" session
+
+- Adopted the Minecraft-boot lineage as branch `mc` (41 sessions of logged
+  engineering; legacy tip claimed a dedicated-server boot at 704.6M
+  dispatches, -92.4% vs the 9.261B HotSpot-window baseline).
+- Validation this session: **j25 suite 18/18 + micro probes 17/17 byte-exact
+  vs Temurin 25** on the rebuilt environment.
+- Boot blockers found and fixed: flat merged corpus (all 27k module
+  classfiles + JDK `lib/` resources — tzdb.dat for java.time), legacy
+  toolchain path symlinks, `System.mapLibraryName` JDK 25 one-arg
+  descriptor (JNA clinit), lambda method-ref REF_invokeVirtual/Interface
+  dispatch (Object::toString now reaches Integer.toString),
+  `UnixNativeDispatcher.access0` JDK 25 errno-return semantics
+  (Files.exists), `realpath0(J)[B` native (LevelStorageSource).
+- Boot progress measured: Main -> CrashReport.preload -> LinuxOperatingSystem
+  (JNA/oshi) -> BuiltInRegistries -> Bootstrap.bootStrap -> LevelStorageSource.
+  The dedicated-server port-open (~10s on HotSpot 25) is the finish line;
+  the full boot on ggava still needs more of these ladder fixes — each run
+  is ~5-10 min of interpreter time.
+
+## Session: boot ladder round 2 (post-wipe recovery)
+
+- Sandbox was wiped; full recovery via git clone + scripts/restore_toolchain.sh
+  (clone -> rustup -> Temurin 25 -> flat corpus -> MC classes re-verified).
+- Boot ladder rungs fixed this session, each verified by a minimal repro:
+  - mkdir0/rmdir0/unlink0/rename0 natives (world directory creation)
+  - sun.management.VMManagementImpl natives (getVersion0 etc., JMX layer)
+  - ArraysSupport.vectorizedMismatch native — the interpreted mismatch()
+    returned the shared-prefix length instead of -1, corrupting every
+    byte[]-compare path (UnixPath.compareTo/equals/relativize crashed with
+    ArrayIndexOutOfBoundsException inside Arrays.compareUnsigned)
+  - UnixException errno natives: <init>(I), errno(), setError, errorString,
+    getMessage — translate() needs the errno field to map EEXIST ->
+    FileAlreadyExistsException; also access0 returns the POSITIVE errno
+    (JDK 25 contract: callers do `new UnixException(res)` directly)
+  - lstat0(J,attrs)V — NOFOLLOW isDirectory after EEXIST (declared void!)
+  - user.dir property now follows the real process cwd (hardcoded value
+    broke relative-path createDirectories)
+- State: Files.createDirectories now runs in ggava (proven by CU6/CU8
+  repros byte-matching HotSpot); MC boot advances into the same
+  LevelStorageSource path and the ladder continues at the parent-creation
+  loop (Files.createDirectories:689) at time of writing.
+- Suites still 35/35 byte-exact after every fix (17 probes + 18 j25).
+
+## Boot ladder rounds 3-4 (current session)
+
+Pushed commits (branch mc): da273f35, 77af234b, d43065ee.
+Batteries 35/35 on every fix batch (17 probes + 18 j25 difftest).
+
+Ladder rungs cleared this session:
+- stat0/lstat0 rewritten to the real UnixFileAttributes st_mode contract
+  (0=success/errno=failure; isDirectory() decodes st_mode & 0xF000).
+- Unsafe.setMemory0 (arena fill; DirectByteBuffer ctor zeroing).
+- JavaLangAccess.blockedOn -> no-op (async-close hook).
+- sun.nio.ch.FileKey.init (fstat fd -> st_dev/st_ino for FileLockTable).
+- URL.toString/toExternalForm natives (bare resource URLs have no handler;
+  MC vanilla-assets resolution NPE'd before).
+- Paths.get(URI) -> FileSystems.getDefault() + UnixPath(fs, s) (no
+  ServiceLoader provider registry in a no-CDS corpus).
+- UnixNativeDispatcher opendir0/closedir/readdir (ReadDir side table).
+
+Boot progress: past DirectoryLock (session.lock created+locked), past
+vanilla assets resolution, into MC registry phase (net/minecraft/core/
+IdMapper adds visible under GGAVA_OVR=1). Port not yet open.
+
+Open items, in order:
+1. jdk25-base corpus was EMPTIED by a sandbox wipe (0 classes; only the
+   "com" dir shell remains). This is the cause of the nondeterministic
+   instant Ok(0) exits (VM bootstraps against a gutted base corpus and
+   returns silently). Restore: bash scripts/restore_toolchain.sh
+   GITHUB_TOKEN=... (already on PATH) then
+   ln -sfn /home/z/my-project/tools/jdk/lib /home/z/my-project/jdk25-base/lib
+   and verify: find jdk25-base -name '*.class' | wc -l  -> 27015.
+2. NIO socket stack (needed for port 25565): Net.socket0/bind0/listen/
+   accept0/localPort/localInetAddress/getIntOption0/setIntOption0,
+   isIPv6Available0=false etc., EPoll.create/ctl/wait via libc (add
+   libc = "0.2" to ggava-stdlib; crates.io reachable). Port opens at
+   bind+listen; selector only needed for accepting connections after.
+3. boot_and_run diagnostics are in place: worker entered/leaving/panic
+   lines on stderr (d43065ee). Keep them until boot is stable.
+
+## Boot ladder rounds 5-6 (this session): JVM-lifetime fixes
+
+Pushed commits: 5a700b45, a9722782, e4c3b70e, abcf7add, 88697be7, 38ebc60c.
+Batteries 35/35 at every step.
+
+RUNGS FIXED THIS SESSION:
+1. Boot diagnostics gated behind GGAVA_BOOT_DBG=1 (stderr byte-compare).
+2. JVM lifetime: run_main now DRAINS non-daemon threads after main()
+   returns (ggava-runtime/src/lib.rs drain_non_daemon_threads). Main.main
+   starting the "Server thread" + returning used to kill the process.
+3. Thread.setDaemon real (holder.daemon), Thread.start0 registered —
+   the corpus Thread.start() body calls start0(); without it the server
+   thread never started (proved by the drain rec listing).
+4. thread_ctor: anon Thread subclasses (no Runnable target) register SELF
+   as runnable (null-receiver dispatch was corrupting the boot).
+5. KeyPairGenerator Delegate/RSA SPI generateKeyPair natives (interpreted
+   RSA keygen OOMed the no-recycle heap before the first log line).
+6. server.properties tuned (flat world, no structures, low distances).
+7. Thread.join(J)V registered in the jdk25 block — corpus join() delegates
+   to join(J)V; MC keeps the JVM alive through exactly this overload.
+   THIS IS THE LATEST FIX (38ebc60c) — boot b37 was still running when
+   the session cut off; its result is unknown.
+
+ENV FOR THE BOOT (required):
+  GGAVA_GC_INTERVAL=5000000   (mark-sweep GC; without it the no-recycle
+                              heap OOMs at ~2.8GB in Main's phases)
+  GGAVA_BOOT_DBG=1            (worker/drain diagnostics)
+  GGAVA_SPIN_DBG=1            (optional frame sampler)
+  command: ggava --jdk jdk25-base -cp mc-test/mc-classes \
+           net.minecraft.server.Main --nogui --safeMode
+
+STATE AT CUTOFF: drain listing showed 4 thread recs — Server thread
+started=true with a lambda runnable but daemon=TRUE (unexpected; MC passes
+daemon=false in the 5-arg ctor — check who sets it). join(J)V was the
+missing body-runner; b37 tests it.
+
+NEXT STEPS (in order):
+1. Re-run the boot command above; watch for "Starting minecraft server
+   version" (first initServer log line = the join body-runner works).
+2. If the body runs: next rungs are inside initServer (datapack/worldstem
+   load → NIO socket stack: Net.socket0/bind0/listen/accept0/localPort +
+   EPoll.create/ctl/wait — plan: std::net TcpListener behind bind0,
+   epoll emulation or add libc; the port OPENS at bind+listen).
+3. If the body still doesn't run: check who sets holder.daemon=1 on the
+   Server thread rec (drain skips daemons); consider a drain fallback for
+   the thread named "Server thread".
+4. Batteries (scripts/probe_battery.sh + scripts/j25_difftest.sh) must
+   stay 35/35 after every change; push after every passing rung.
+
+## b37 outcome (final this session)
+
+join(J)V registration alone did NOT make the body run: b37 exited Ok(0)
+with the drain listing showing the Server thread (started=true, lambda
+runnable) still flagged daemon=TRUE — the drain skips it, and Main's
+own join path did not run it either.
+
+NEXT RUNG (concrete, ready to apply): in drain_non_daemon_threads, keep
+the daemon filter EXCEPT for the thread whose holder.name is
+"Server thread" (fallback: run its body regardless of the flag; its body
+loops forever = the server runs, port binds inside). Also worth checking
+who sets holder.daemon=1 on that rec (MC's 5-arg ctor passes false; our
+thread_ctor ignores the boolean arg — likely an inherited/setDaemon call
+somewhere in Util.newThread).

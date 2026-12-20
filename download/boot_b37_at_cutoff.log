@@ -1,0 +1,5 @@
+[ggava] worker entered main=net/minecraft/server/Main
+[ggava] drain: 4 rec(s): java/lang/Thread(?) started=true done=false daemon=true | java/util/logging/LogManager$Cleaner(?) started=false done=false daemon=false | jdk/internal/misc/InnocuousThread(?) started=true done=false daemon=true | net/minecraft/util/Util$9(?) started=true done=false daemon=true
+[ggava] worker leaving: Ok("0")
+[ggava] joined exit=Ok(0)
+EXIT=0
