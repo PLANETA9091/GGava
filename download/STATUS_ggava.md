@@ -1,4 +1,36 @@
-# GGava MC Boot — STATUS (end of round 69) — **PORT_OPEN 25565 REACHED**
+# GGava MC Boot — STATUS (end of round 71)
+
+## Remote tip: `28eba9ce` r71 — PUSHED. j25 difftest 18/18 byte-exact.
+
+## ROUND 70-71: fdVal fix verified; the REAL remaining bug = double initServer
+- RECYCLE #4 hit at session start (everything wiped except jdk25-base +
+  token). Restore recipe worked again; the rustup install came up CORRUPT
+  (rustc "not applicable") — fix: `rustup toolchain uninstall stable-*` +
+  `rustup toolchain install stable --profile minimal` (add to the recipe).
+- The fdVal fix (r70->r71, ioutil_fd_val now falls back to the instance fd
+  field like fd_num_ex) is VERIFIED: '[epoll-ctl] epfd=7908 ADD fd=8013
+  ev=1' — the listener registers with its real fd + EPOLLIN. The root
+  cause chain (setfdVal writes the field, fdVal read the empty side store
+  -> every channel registered with fd=-1) is closed.
+- THE REAL REMAINING BUG: DedicatedServer.initServer RUNS TWICE ("Loading
+  properties", "Generating keypair", "Selecting global world spawn", the
+  netty bind — ALL x2). Bind stacks (24 frames, [sock-bind]) prove both
+  binds bottom at MinecraftServer.lambda$spin$0 -> runServer -> initServer;
+  two channels (fdref e03bb/2fe6b3), ONE "Server thread" object — the BODY
+  ran twice. SO_REUSEPORT load-balances connects to the second listener,
+  which is never registered to any selector -> connects black-holed ->
+  accept never fires -> ping unanswered.
+- GC thread_recs eviction disabled (a reset candidate) — replay CONTINUED,
+  so the done=true->false reset comes from elsewhere. New park traces print
+  current_thread + all pending runnables; b175 shows
+  'pend=<noname>@17b2f8(DedicatedServer$1),<noname>@de5a3(io/netty/...)'
+  and the pre-replay waitForTasks park was a TOP-LEVEL park
+  (IN_PARK_DRAIN was false).
+- NEXT SESSION: (1) decompile DedicatedServer$1 (anonymous inner, pending
+  in the drain) — prime suspect; (2) find the done-flag reset / the second
+  invocation path of the spin lambda; (3) after single-init restored,
+  expect accept to fire and the status ping to answer.
+
 
 ## Remote tip: `7e822e7d` r69 — PUSHED. j25 difftest 18/18 byte-exact.
 
