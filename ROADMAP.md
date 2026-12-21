@@ -10,6 +10,29 @@ GGava is our own, from-scratch version of that.
 server program, unmodified — all the way until it's working. That is the "100%
 parity" target.
 
+## Hybrid execution engine (the Java-bridge idea)
+
+Strategic direction for the middle game: GGava does not have to run
+everything itself on day one. The engine can run in a HYBRID mode where
+some workloads are still executed by a real JVM (HotSpot) while the paths
+we have already lifted run on GGava natively:
+
+- Mode A (pure GGava, the end goal): everything on our engine. We keep
+  rewriting the whole of Java here — this remains the goal, not a
+  concession.
+- Mode B (hybrid bridge): boot GGava for the application and its lifted
+  libraries, and delegate specific subsystems that are still too far from
+  byte-exact (e.g. exotic JNI, graphics, or encryption primitives) to a
+  HotSpot child process over a local socket bridge. GGava owns the
+  lifecycle; HotSpot is a replaceable coprocessor.
+- Mode C (HotSpot reference): full real-JVM run, kept as the differential
+  oracle (the j25/corpus suites already compare byte-exact).
+
+The value of Mode B: users get a working program TODAY while every bridge
+call is a measured, ranked lift target. Each subsystem that becomes
+byte-exact on GGava drops out of Mode B — the hybrid shrinks monotonically
+until Mode A is all that remains.
+
 ## How progress is measured: the "boot ladder"
 
 Each step of the way we do the same thing:

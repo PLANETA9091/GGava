@@ -255,7 +255,18 @@ pub fn drain_non_daemon_threads(vm: &mut Vm) {
             if !started || done {
                 continue;
             }
+            // A body already on the stack (this body's internal park re-enters
+            // unsafe_park's own drain) must not be re-run from scratch: the
+            // flag makes both drains agree that the body is mid-flight. This
+            // was the double-initServer bug: the shutdown drain ran the server
+            // body, its waitForTasks park re-entered the park drain, and the
+            // park drain re-executed initServer from the top.
+            if vm.running_bodies.contains(&t) {
+                continue;
+            }
+            vm.running_bodies.insert(t);
             let r = interp::call_virtual_general_st(vm, runnable, "run", "()V", &[Value::Ref(runnable)]);
+            vm.running_bodies.remove(&t);
             vm.thread_recs.insert(t, (runnable, true, true));
             if let Err(th) = r {
                 let (header, trace) = helpers::jdk25_throwable_report(vm, th.exc);

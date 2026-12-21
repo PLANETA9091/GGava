@@ -3182,8 +3182,12 @@ pub(crate) fn thread_start(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
     let this = args[0].as_ref();
     // The ctor registered the runnable; subclasses overriding run() run
     // their own body (registered here with self).
+    let fresh = !vm.thread_recs.contains_key(&this);
     let e = vm.thread_recs.entry(this).or_insert((this, false, false));
     e.1 = true;
+    if !fresh && std::env::var("GGAVA_BOOT_DBG").is_ok() {
+        eprintln!("[trecs-restart] t={:x} prev_done={}", this, e.2);
+    }
     if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
         let daemon = match get_inst_field_st(vm, this, "holder", "Ljava/lang/Thread$FieldHolder;") {
             Some(Value::Ref(h)) if h != ggava_runtime::NULL => {
@@ -3302,6 +3306,12 @@ pub(crate) fn unsafe_park(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> 
         if !started || done || t == vm.current_thread {
             continue;
         }
+        // A body already on the stack (this very park may sit INSIDE it) must
+        // not be re-run from scratch: skip it and let its park return so it
+        // resumes where it suspended.
+        if vm.running_bodies.contains(&t) {
+            continue;
+        }
         // Daemon bodies are infinite idle loops on HotSpot (CleanerImpl,
         // timer hacks): running one parks the whole VM inside this native.
         // Only non-daemon work can make the parked waiter's predicate true.
@@ -3314,8 +3324,16 @@ pub(crate) fn unsafe_park(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> 
         if daemon {
             continue;
         }
+        if std::env::var("GGAVA_BOOT_DBG").is_ok() {
+            eprintln!("[drain-run] t={:x} runnable={:x}", t, runnable);
+        }
+        vm.running_bodies.insert(t);
         let r = interp::call_virtual_general_st(vm, runnable, "run", "()V", &[Value::Ref(runnable)]);
+        vm.running_bodies.remove(&t);
         vm.thread_recs.insert(t, (runnable, true, true));
+        if std::env::var("GGAVA_BOOT_DBG").is_ok() {
+            eprintln!("[drain-done] t={:x}", t);
+        }
         if let Err(th) = r {
             let (header, trace) = ggava_runtime::helpers::jdk25_throwable_report(vm, th.exc);
             eprintln!("Exception in thread \"park-drained\" {header}");

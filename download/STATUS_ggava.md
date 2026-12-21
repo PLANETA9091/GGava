@@ -1,4 +1,42 @@
-# GGava MC Boot — STATUS (end of round 72)
+# GGava MC Boot — STATUS (end of round 73)
+
+## Remote tip: `r73` — PUSHED. j25 difftest 18/18.
+
+## ROUND 73: THE DOUBLE-INIT BUG IS FIXED — SINGLE INITSERVER, LISTENER BOUND, SERVER RESIDENT
+
+Recycle #6 hit (full wipe: no cargo/repo/JDK). Re-provisioned from remote
+r72b: adopted the clone's .git into the workspace (fixes push mechanics
+for good), restore_toolchain.sh rebuilt jdk25-base (27015 classes) + MC
+corpus (30868 classes), registry wipe again (corrupt .cache gotcha), gate
+18/18.
+
+ROOT CAUSE (proven with b179 instrumentation — drain-run/trecs-restart
+traces):
+1. Main.main calls spin (thread ctor + start), then RETURNS — GGava's
+   exit path treats main-return as shutdown and runs the SHUTDOWN drain
+   (lib.rs drain_non_daemon_threads), which executes the Server body
+   (initServer #1 — props#1).
+2. The body parks internally (waitForTasks). The shutdown drain never
+   set running_bodies (and never sets IN_PARK_DRAIN), so unsafe_park's
+   park drain re-entered and RE-EXECUTED the still-running body from
+   scratch — initServer #2 (props#2), two listeners.
+3. The r72 in-flight guard existed only in the park drain; the shutdown
+   drain (lib.rs) was the unguarded second runner.
+
+FIX (r73): running_bodies guard + set/clear added to lib.rs's drain too.
+b180: props x1, sock-bind 25565 x1, PORT OPEN, VM resident. The boot
+ladder milestone "single listener, no replay" is DONE.
+
+REMAINING (r74 target — the ping path):
+- Ping connects but times out. The netty event loop body is drained
+  (pend has ThreadExecutorMap$2) but EPoll.wait is NEVER CALLED
+  (epoll_wait count 0) and the listener fd (8013) is never ADDed to an
+  epfd (only wakeup eventfds are). The server thread ends up spinning in
+  BlockableEventLoop.waitForTasks parks (1.8GB of park traces — gate the
+  park trace harder).
+- Next: trace SingleThreadEventLoop.run/EpollEventLoop.run reachability,
+  find where the listener registration should call epoll_ctl ADD, make
+  epoll_wait_nat fire, then accept/read/write the status ping.
 
 ## Remote tip: `9a01b051` r72 — PUSHED. j25 difftest 18/18.
 
