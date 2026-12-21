@@ -242,6 +242,11 @@ pub struct Vm {
     /// Run-to-completion thread records: thread object -> (runnable, done).
     /// (runnable, started, done) per thread object.
     pub thread_recs: HashMap<Ref, (Ref, bool, bool)>,
+    /// Thread records whose body is CURRENTLY on the interpreter stack (the
+    /// drain executes bodies inline; a parked body must not be re-run from
+    /// scratch by a nested drain — b176/177 double initServer came from
+    /// exactly that re-entry).
+    pub running_bodies: std::collections::HashSet<Ref>,
     /// The current thread object (created lazily for main).
     pub current_thread: Ref,
     /// CountDownLatch counters (the JDK keeps them in an inner AQS).
@@ -334,6 +339,7 @@ impl Vm {
             map_class: HashMap::new(),
             streams: HashMap::new(),
             thread_recs: HashMap::new(),
+            running_bodies: std::collections::HashSet::new(),
             current_thread: 0,
             latch_counts: HashMap::new(),
             regex_mstate: HashMap::new(),
