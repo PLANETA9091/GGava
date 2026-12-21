@@ -1,4 +1,48 @@
-# GGava MC Boot — STATUS (end of round 71)
+# GGava MC Boot — STATUS (end of round 72)
+
+## Remote tip: `9a01b051` r72 — PUSHED. j25 difftest 18/18.
+
+## ROUND 72: full recycle-#5 restore + double-initServer mechanism localized
+- RECYCLE #5 was the nastiest: .git reverted to the sandbox lineage (no mc
+  branch, no remotes), crates/ reduced to 2 files, NO root Cargo.toml/src,
+  jdk25-base WITHOUT java/, mc-classes WITHOUT net/, tools/jdk gone,
+  eula.txt/server.properties gone. Full recovery:
+  1. clone remote mc (fca68788 r71b) to /tmp/ggava-remote (NOTE: cp -rln
+     made HARD LINKS — the clone shares inodes with the workspace);
+  2. scripts/restore_toolchain.sh: jdk25-base rebuilt (27015 classes via
+     jimage extract+flatten), MC corpus rebuilt (30868 classes, server.jar
+     SHA1 33680f5f... verified), Temurin 25.0.5.1+2;
+  3. GOTCHA: corrupt .cargo/registry .cache after recycle -> `rm -rf
+     .cargo/registry` and re-download (cargo internal error "failed to
+     download adler2" even --offline);
+  4. GOTCHA: tools/jdk must be a SYMLINK to tools/jdk-25.0.5.1+2 with an
+     ABSOLUTE target;
+  5. eula.txt + server.properties from the clone. Gate 18/18 restored.
+- DedicatedServer$1 decompiled = console handler thread (daemon, drain
+  skips it) — INNOCENT.
+- NEW EVIDENCE (b177 park traces with cur=/pend=): ONE Server thread
+  ctor/start; the body's waitForTasks park printed its trace =>
+  IN_PARK_DRAIN was FALSE => the server body runs DIRECTLY on the main
+  stack with no drain active. pend list at the replay boundary:
+  DedicatedServer$1, ThreadExecutorMap$2 (netty event loop), Util$9,
+  CleanerImpl (daemon), and @22d89f (NON-INSTANCE — the spin-lambda
+  runnable, likely modeled as Obj::RefArray).
+- FIX ATTEMPTED (r72): running_bodies HashSet in Vm; the drain skips
+  bodies already on the stack, flag cleared after run() returns. b178:
+  STILL 2x "Loading properties"/2 binds (regs 7->6 — behavior changed).
+  So the replay is NOT a nested-drain re-entry.
+- NEXT SESSION (cheap, decisive):
+  1. Add '[drain-run] t=<ref> runnable=<ref>' right at call_virtual_
+     general_st in unsafe_park's loop — counts Server-body invocations.
+  2. Count 'park-drained' exception prints in b178 (0 in b172).
+  3. Determine how call_virtual_general_st dispatches a NON-INSTANCE
+     (RefArray) receiver — the spin lambda may resolve run() oddly.
+  4. Trace vm.thread_recs insert sites (ctor, thread_start, the drain's
+     done-mark, GC) to catch the done=true->false transition.
+- Push mechanics after .git revert: local commits live on the sandbox
+  lineage; to publish, cp the changed files into /tmp/ggava-remote (or
+  format-patch + am) and push from THERE (origin = real repo).
+
 
 ## Remote tip: `28eba9ce` r71 — PUSHED. j25 difftest 18/18 byte-exact.
 
