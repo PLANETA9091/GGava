@@ -218,7 +218,16 @@ pub fn drain_non_daemon_threads(vm: &mut Vm) {
                 }
                 _ => false,
             };
-            if !daemon {
+            let loop_body = vm.thread_recs.get(&t).map(|(r, _, _)| {
+                match vm.heap.get(*r) {
+                    Some(Obj::Instance { class, .. }) => {
+                        let n: &str = &vm.classes.get(*class).name;
+                        n == "io/netty/util/internal/ThreadExecutorMap$2"
+                    }
+                    _ => false,
+                }
+            }).unwrap_or(false);
+            if !daemon || loop_body {
                 candidates.push(t);
             }
         }
@@ -267,7 +276,17 @@ pub fn drain_non_daemon_threads(vm: &mut Vm) {
             vm.running_bodies.insert(t);
             let r = interp::call_virtual_general_st(vm, runnable, "run", "()V", &[Value::Ref(runnable)]);
             vm.running_bodies.remove(&t);
-            vm.thread_recs.insert(t, (runnable, true, true));
+            // Loop bodies stay unfinished: each park grants them one batch.
+            let done_now = !({
+                match vm.heap.get(runnable) {
+                    Some(Obj::Instance { class, .. }) => {
+                        let n: &str = &vm.classes.get(*class).name;
+                        n == "io/netty/util/internal/ThreadExecutorMap$2"
+                    }
+                    _ => false,
+                }
+            });
+            vm.thread_recs.insert(t, (runnable, true, done_now));
             if let Err(th) = r {
                 let (header, trace) = helpers::jdk25_throwable_report(vm, th.exc);
                 eprintln!("Exception in thread \"{:?}\" {header}", runnable);

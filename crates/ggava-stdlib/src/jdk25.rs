@@ -1282,10 +1282,32 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     ] {
         add(&mut t, nio_cls, &[("isShuttingDown", "()Z", nio_is_shutting_down)]);
     }
+    add(&mut t, "io/netty/util/concurrent/SingleThreadEventExecutor", &[
+        ("newTaskQueue", "(I)Ljava/util/Queue;", stee_new_task_queue),
+        ("newTaskQueue", "()Ljava/util/Queue;", stee_new_task_queue),
+    ]);
+    // SingleThreadIoEventLoop overrides newTaskQueue(int) and delegates to the
+    // static newTaskQueue0(int) (PlatformDependent.newMpscQueue) — the Mpsc
+    // path we must not take. Override both here (for the static form args[0]
+    // IS the capacity, args.len()==1 -> our native uses i32::MAX).
+    add(&mut t, "io/netty/channel/SingleThreadIoEventLoop", &[
+        ("newTaskQueue", "(I)Ljava/util/Queue;", stee_new_task_queue),
+        ("newTaskQueue0", "(I)Ljava/util/Queue;", stee_new_task_queue),
+    ]);
+    // The CONCRETE loop NioEventLoop shadows BOTH again (static
+    // newTaskQueue(EventLoopTaskQueueFactory) + newTaskQueue0(int)) — this is
+    // what MC's NIO channels actually instantiate (b190: the storm survived
+    // the base-class overrides).
+    add(&mut t, "io/netty/channel/nio/NioEventLoop", &[
+        ("newTaskQueue", "(Lio/netty/channel/EventLoopTaskQueueFactory;)Ljava/util/Queue;", stee_new_task_queue),
+        ("newTaskQueue0", "(I)Ljava/util/Queue;", stee_new_task_queue),
+    ]);
     // The bind path spins on the registration promise (isDone-only loop, no
     // park) — the yield point that runs the event-loop body is here.
     add(&mut t, "io/netty/util/concurrent/DefaultPromise", &[
         ("isDone", "()Z", promise_is_done),
+        ("setSuccess", "(Ljava/lang/Object;)Lio/netty/util/concurrent/Promise;", promise_set_success),
+        ("setFailure", "(Ljava/lang/Throwable;)Lio/netty/util/concurrent/Promise;", promise_set_failure),
     ]);
     for kpg_cls in [
         "java/security/KeyPairGenerator",
@@ -3294,8 +3316,23 @@ pub(crate) fn unsafe_park(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> 
                 }).unwrap_or_else(|| "swept".to_string())
             }))
             .collect::<Vec<_>>().join(",");
-        eprintln!("[ggava-t] park cur={:x}({}) pend={} callers={}", cur, curc,
+        // Rate limit: full-stream parks flooded logs at GB scale. Print the
+        // first 12, then every 4096th, plus the first sighting of each new
+        // pend-list size.
+        {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static PARK_N: AtomicU64 = AtomicU64::new(0);
+            static PARK_PEND_SZ: AtomicU64 = AtomicU64::new(u64::MAX);
+            static PARK_LAST_PRINT: AtomicU64 = AtomicU64::new(0);
+            let n = PARK_N.fetch_add(1, Ordering::Relaxed);
+            let sz = pend_parts.len() as u64;
+            let new_sz = PARK_PEND_SZ.swap(sz, Ordering::Relaxed) != sz;
+            if n < 12 || n % 4096 == 0 || new_sz {
+                PARK_LAST_PRINT.store(n, Ordering::Relaxed);
+                eprintln!("[ggava-t] park cur={:x}({}) pend={} callers={}", cur, curc,
             pend, callers.join("<-"));
+            }
+        }
     }
     let recs: Vec<(ggava_runtime::Ref, ggava_runtime::Ref, bool, bool)> = vm
         .thread_recs
@@ -3321,18 +3358,27 @@ pub(crate) fn unsafe_park(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> 
             }
             _ => false,
         };
-        if daemon {
+        // Daemon skip is for infinite idle loops (CleanerImpl). The netty
+        // event loops are ALSO daemon-flagged (ThreadPerTaskExecutor) but are
+        // essential: their run() is batch-bounded by the isShuttingDown
+        // override, so scheduling them cannot hold the VM hostage
+        // (b186: daemon skip left accept unarmed forever).
+        if daemon && !runnable_is_loop_body(vm, runnable) {
             continue;
         }
         if std::env::var("GGAVA_BOOT_DBG").is_ok() {
             eprintln!("[drain-run] t={:x} runnable={:x}", t, runnable);
         }
         vm.running_bodies.insert(t);
+        if runnable_is_loop_body(vm, runnable) {
+            stee_reset_all();
+        }
         let r = interp::call_virtual_general_st(vm, runnable, "run", "()V", &[Value::Ref(runnable)]);
         vm.running_bodies.remove(&t);
-        vm.thread_recs.insert(t, (runnable, true, true));
+        let done_now = !runnable_is_loop_body(vm, runnable);
+        vm.thread_recs.insert(t, (runnable, true, done_now));
         if std::env::var("GGAVA_BOOT_DBG").is_ok() {
-            eprintln!("[drain-done] t={:x}", t);
+            eprintln!("[drain-done] t={:x} done={done_now}", t);
         }
         if let Err(th) = r {
             let (header, trace) = ggava_runtime::helpers::jdk25_throwable_report(vm, th.exc);
@@ -12458,6 +12504,94 @@ fn stee_shut_counts() -> &'static std::sync::Mutex<HashMap<u32, u32>> {
     COUNTS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
 }
 
+/// netty task-queue override: SingleThreadEventExecutor.newTaskQueue normally
+/// returns a JCTools MpscUnboundedArrayQueue whose index CAS runs through the
+/// fragile VarHandle path — consumerIndex never advanced, poll() re-returned
+/// the same task, and every batch threw "complete already: DefaultPromise"
+/// (b188: 334k park-drained exceptions). Hand netty a real LinkedBlockingQueue
+/// instead: plain fields, interpreted poll/offer, no CAS.
+pub(crate) fn stee_new_task_queue(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let lbq = rcls(vm, "java/util/concurrent/LinkedBlockingQueue")?;
+    vm.ensure_init(lbq)?;
+    let ctor = ggava_runtime::helpers::lookup_special(vm, lbq, "<init>", "(I)V")
+        .ok_or_else(|| throw_new(vm, "java/lang/BootstrapMethodError", Some("LinkedBlockingQueue.<init>(I) missing")))?;
+    let inst = interp::alloc_special(vm, lbq);
+    if std::env::var("GGAVA_BOOT_DBG").is_ok() {
+        eprintln!("[ntq] LBQ allocated inst={:x} args={}", inst, args.len());
+    }
+    let cap = if args.len() > 1 { args[1].as_int() } else { 0 };
+    interp::call_slot(vm, ctor, &[Value::Ref(inst), Value::Int(if cap <= 0 { i32::MAX } else { cap })])?;
+    Ok(Value::Ref(inst))
+}
+
+/// setSuccess/setFailure with try-semantics: completing an already-complete
+/// promise is a NO-OP returning this, instead of the interpreted inline
+/// IllegalStateException("complete already"). Stale re-run tasks under the
+/// cooperative drain killed every netty batch on that throw
+/// (b188-b192: ~390k park-drained exceptions, accept never armed).
+fn promise_complete(vm: &mut Vm, args: &[Value], as_failure: bool) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let cls = rcls(vm, "io/netty/util/concurrent/DefaultPromise")?;
+    vm.ensure_init(cls)?;
+    let stat_of = |name: &str| -> Option<Value> {
+        let s = vm.classes.get(cls).statics.iter()
+            .position(|sf| vm.name_int(sf.name_id) == name);
+        s.map(|s| vm.classes.get(cls).statics[s].value.clone())
+    };
+    let unc = stat_of("UNCANCELLED");
+    let success_sentinel = stat_of("SUCCESS");
+    let is_done_v = |v: &Value| -> bool {
+        match v {
+            Value::Ref(r) if *r != ggava_runtime::NULL => {
+                if let Some(Value::Ref(u)) = &unc {
+                    r != u
+                } else {
+                    true
+                }
+            }
+            _ => false,
+        }
+    };
+    let done = match get_inst_field_st(vm, recv, "result", "Ljava/lang/Object;") {
+        Some(v) => is_done_v(&v),
+        None => false,
+    };
+    if done {
+        if std::env::var("GGAVA_BOOT_DBG").is_ok() {
+            eprintln!("[promise] complete-already recv={recv:x} failure={as_failure} -> no-op");
+        }
+        return Ok(Value::Ref(recv));
+    }
+    let val = if as_failure {
+        // netty stores a CauseHolder wrapping the cause
+        let ch = rcls(vm, "io/netty/util/concurrent/DefaultPromise$CauseHolder")?;
+        vm.ensure_init(ch)?;
+        let ctor = ggava_runtime::helpers::lookup_special(vm, ch, "<init>", "(Ljava/lang/Throwable;)V")
+            .ok_or_else(|| throw_new(vm, "java/lang/BootstrapMethodError", Some("CauseHolder.<init> missing")))?;
+        let inst = interp::alloc_special(vm, ch);
+        interp::call_slot(vm, ctor, &[Value::Ref(inst), args[1]])?;
+        Value::Ref(inst)
+    } else {
+        // null success stores the SUCCESS sentinel
+        match &args[1] {
+            Value::Ref(r) if r == &ggava_runtime::NULL => {
+                success_sentinel.unwrap_or(Value::Int(1))
+            }
+            v => v.clone(),
+        }
+    };
+    ggava_runtime::helpers::set_instance_field(vm, recv, "result", "Ljava/lang/Object;", val);
+    Ok(Value::Ref(recv))
+}
+
+pub(crate) fn promise_set_success(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    promise_complete(vm, args, false)
+}
+
+pub(crate) fn promise_set_failure(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    promise_complete(vm, args, true)
+}
+
 pub(crate) fn nio_is_shutting_down(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let mut g = stee_shut_counts().lock().unwrap();
     let n = g.entry(args[0].as_ref()).or_insert(0);
@@ -12470,6 +12604,16 @@ pub(crate) fn nio_is_shutting_down(vm: &mut Vm, args: &[Value]) -> Result<Value,
 /// false (task pass) and then a true (bounded exit).
 pub(crate) fn stee_reset_shut(_vm: &mut Vm, obj: ggava_runtime::Ref) {
     stee_shut_counts().lock().unwrap().remove(&obj);
+}
+
+/// Grant every event-loop body one fresh batch: clear the per-instance
+/// isShuttingDown counters before a drain invocation. After the bind phase
+/// nothing calls stee_reset_shut, so the counters stayed >=2 and every
+/// run() exited before selectNow — the selector never polled again, the
+/// interestOps=16 flush never reached EPoll.ctl, accept never armed
+/// (b185: 2 epoll waits total, no listener ADD).
+pub(crate) fn stee_reset_all() {
+    stee_shut_counts().lock().unwrap().clear();
 }
 
 /// netty DefaultPromise.isDone: the bind path spin-waits on the channel
@@ -15087,6 +15231,27 @@ fn args_recv(vm: &mut Vm) -> Result<Ref, Throw> {
     }
 }
 
+/// Long-lived event-loop bodies: netty wraps each loop runnable in
+/// ThreadExecutorMap$2 and MC's timer thread is Util$9. Their run() only
+/// returns because GGava's isShuttingDown override bounds each drain to one
+/// batch — the thread is NOT finished, so the drain must keep re-invoking it
+/// at every park instead of marking the record done (b182/b183: the event
+/// loop died after its second batch, before the interestOps=16 flush could
+/// epoll_ctl the listener; accept never armed).
+fn runnable_is_loop_body(vm: &ggava_runtime::Vm, r: ggava_runtime::Ref) -> bool {
+    match vm.heap.get(r) {
+        Some(ggava_runtime::Obj::Instance { class, .. }) => {
+            let n: &str = &vm.classes.get(*class).name;
+            // ONLY netty's wrapper: it is batch-bounded by the isShuttingDown
+            // override (one false, then exit). Util$9 is an UNBOUNDED loop —
+            // admitting it made the lib drain spin forever inside its run()
+            // and the server body never started (b187: props=0, 500M interns).
+            n == "io/netty/util/internal/ThreadExecutorMap$2"
+        }
+        _ => false,
+    }
+}
+
 pub(crate) fn vh_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
     let (_idx, fname) = match vh_target(vm, recv) {
@@ -15109,12 +15274,16 @@ pub(crate) fn vh_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
         });
     }
     let off = vh_field_offset(vm, _idx, &fname);
-    match vm.heap.get(obj) {
+    let r = match vm.heap.get(obj) {
         Some(Obj::Instance { fields, .. }) => {
-            Ok(off.and_then(|o| fields.get(o as usize).cloned()).unwrap_or(Value::null()))
+            off.and_then(|o| fields.get(o as usize).cloned()).unwrap_or(Value::null())
         }
-        _ => Ok(Value::null()),
+        _ => Value::null(),
+    };
+    if fname == "interestOps" && std::env::var("GGAVA_BOOT_DBG").is_ok() {
+        eprintln!("[vh-ops] GET obj={obj:?} off={off:?} -> {r:?}");
     }
+    Ok(r)
 }
 
 fn vh_write(vm: &mut Vm, recv: Ref, obj: Ref, v: Value) {
@@ -15130,10 +15299,21 @@ fn vh_write(vm: &mut Vm, recv: Ref, obj: Ref, v: Value) {
     let off = vh_field_offset(vm, idx, &fname);
     if let Some(o) = off {
         if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
-            eprintln!("[ggava-t] vh-write fname={fname} obj={obj:?}");
+            eprintln!("[ggava-t] vh-write fname={fname} obj={obj:?} off={o:?} v={v:?}");
         }
         if let Some(Obj::Instance { fields, .. }) = vm.heap.get_mut(obj) {
             if (o as usize) < fields.len() {
+                fields[o as usize] = v;
+            } else {
+                // Offset beyond the allocated layout: the write used to be
+                // dropped silently, so the selector's interestOps read back
+                // 0 forever and the listener fd was never epoll_ctl'd
+                // (b181/b182: SelectionKeyImpl 909703 off=4 v=16 written,
+                // read back Int(0)).
+                if std::env::var("GGAVA_BOOT_DBG").is_ok() {
+                    eprintln!("[vh-ops] GROW obj={obj:?} off={o:?} len={}", fields.len());
+                }
+                fields.resize(o as usize + 1, Value::Vacant);
                 fields[o as usize] = v;
             }
         }

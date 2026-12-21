@@ -1,4 +1,59 @@
-# GGava MC Boot — STATUS (end of round 73)
+# GGava MC Boot — STATUS (end of round 74)
+
+## Remote tip: `r74` — PUSHED. j25 difftest 18/18.
+
+## ROUND 74: ping-path campaign — cooperative scheduler built, promise storm killed; bind regression is the r75 target
+
+Recycle #7 (full wipe) recovered via clone+adopt-.git + restore_toolchain.sh
+(gate 18/18). Then four netty fixes, each verified by boot b181-b193:
+
+1. **Event-loop bodies must stay schedulable** (b183/b185 evidence): the
+   drain marked the netty loop body done=true after its second batch, so
+   the interestOps=16 flush (needs ONE more select pass to call
+   EPoll.ctl) never ran. Fix: runnable_is_loop_body — netty
+   ThreadExecutorMap$2 runnables stay done=false and get one batch per
+   park. CAUTION: Util$9 must NOT be admitted (unbounded loop — b187
+   starved the whole boot).
+2. **Batch bound counters must reset per invocation** (b185 evidence):
+   the isShuttingDown override (one false, then true forever) left every
+   run() exiting before selectNow after the bind phase. Fix:
+   stee_reset_all() before each drained loop-body batch.
+3. **Daemon filter must admit the netty loops** (b186 evidence: drain-run
+   count 0): netty loop threads are daemon=true (ThreadPerTaskExecutor)
+   and both drains skipped daemon bodies outright.
+4. **Task queue + promise completion** (b188-b192 evidence): 390k
+   park-drained IllegalStateException("complete already: DefaultPromise")
+   — every netty batch died completing an already-successful promise
+   (stale task re-run / double completion paths). Fixes: newTaskQueue
+   overridden to LinkedBlockingQueue (must be on ALL of
+   SingleThreadEventExecutor + SingleThreadIoEventLoop + NioEventLoop —
+   each shadows the last), and DefaultPromise.setSuccess/setFailure
+   natives with try-semantics (no-op when done, return this).
+
+RESULT b193: park-drained 390k -> 0 (storm dead), single initServer,
+single props, VM resident and spinning — BUT sock-bind 25565 = 0 and the
+port is NOT open: the idempotent completions changed the bind
+choreography. The bind-spin (promise_is_done inline drain) previously
+depended on the register task completing the promise; under no-op
+completions + LBQ queue something completes differently and the doBind
+task never runs.
+
+R75 TARGETS (in order):
+1. Trace the register task: which promise does it complete, who completes
+   it, and why the bind task never submits/executes under (LBQ queue +
+   no-op completions). The [promise] complete-already trace shows which
+   promise refs are being no-opped — correlate with the register promise.
+2. Consider gating no-op semantics: complete-already should only no-op
+   for promises whose result field is ALREADY the same value (success ->
+   success); failures should still complete for the FIRST caller.
+3. Then listener ctl ADD (ev=16) -> EPoll.wait readiness -> accept ->
+   mc_ping.py status response. b183 data shows the round trip works up to
+   the interestOps write; the flush needs one healthy select pass.
+4. Park trace flood is fixed (rate limit: first 12 + every 4096th + new
+   pend-size).
+
+Push mechanics: workspace .git = the real repo lineage (adopted clone);
+push = git push origin mc directly.
 
 ## Remote tip: `r73` — PUSHED. j25 difftest 18/18.
 
