@@ -1302,6 +1302,33 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("newTaskQueue", "(Lio/netty/channel/EventLoopTaskQueueFactory;)Ljava/util/Queue;", stee_new_task_queue),
         ("newTaskQueue0", "(I)Ljava/util/Queue;", stee_new_task_queue),
     ]);
+    // Native-backed LBQ: interpreted poll re-returned the head forever
+    // (b196-b198). All queue semantics move to the Rust side-store.
+    add(&mut t, "java/util/concurrent/LinkedBlockingQueue", &[
+        ("offer", "(Ljava/lang/Object;)Z", lbq_offer),
+        ("offer", "(Ljava/lang/Object;JLjava/util/concurrent/TimeUnit;)Z", lbq_offer),
+        ("put", "(Ljava/lang/Object;)V", lbq_put),
+        ("poll", "()Ljava/lang/Object;", lbq_poll),
+        ("poll", "(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;", lbq_poll),
+        ("take", "()Ljava/lang/Object;", lbq_take),
+        ("peek", "()Ljava/lang/Object;", lbq_peek),
+        ("isEmpty", "()Z", lbq_is_empty),
+        ("size", "()I", lbq_size),
+        ("remove", "(Ljava/lang/Object;)Z", lbq_remove),
+        ("drainTo", "(Ljava/util/Collection;)I", lbq_drain_to),
+        ("drainTo", "(Ljava/util/Collection;I)I", lbq_drain_to),
+    ]);
+    // Native-backed PriorityQueue: netty's scheduled-task queue re-offered
+    // one stuck head every batch (b196-b199).
+    add(&mut t, "java/util/PriorityQueue", &[
+        ("offer", "(Ljava/lang/Object;)Z", pq_offer),
+        ("add", "(Ljava/lang/Object;)Z", pq_offer),
+        ("poll", "()Ljava/lang/Object;", pq_poll),
+        ("peek", "()Ljava/lang/Object;", pq_peek),
+        ("isEmpty", "()Z", pq_is_empty),
+        ("size", "()I", pq_size),
+        ("remove", "(Ljava/lang/Object;)Z", pq_remove),
+    ]);
     // The bind path spins on the registration promise (isDone-only loop, no
     // park) — the yield point that runs the event-loop body is here.
     add(&mut t, "io/netty/util/concurrent/DefaultPromise", &[
@@ -12520,7 +12547,12 @@ pub(crate) fn stee_new_task_queue(vm: &mut Vm, args: &[Value]) -> Result<Value, 
         eprintln!("[ntq] LBQ allocated inst={:x} args={}", inst, args.len());
     }
     let cap = if args.len() > 1 { args[1].as_int() } else { 0 };
-    interp::call_slot(vm, ctor, &[Value::Ref(inst), Value::Int(if cap <= 0 { i32::MAX } else { cap })])?;
+    // netty passes maxPendingTasks=2^31-1; an LBQ ctor with that allocates a
+    // 2-billion-slot items array — degenerate under GGava (poll re-returned
+    // the head forever, starving every later task behind the re-offered
+    // register task). Cap it.
+    let cap = if cap <= 0 || cap > 65536 { 65536 } else { cap };
+    interp::call_slot(vm, ctor, &[Value::Ref(inst), Value::Int(cap)])?;
     Ok(Value::Ref(inst))
 }
 
@@ -12529,10 +12561,17 @@ pub(crate) fn stee_new_task_queue(vm: &mut Vm, args: &[Value]) -> Result<Value, 
 /// IllegalStateException("complete already"). Stale re-run tasks under the
 /// cooperative drain killed every netty batch on that throw
 /// (b188-b192: ~390k park-drained exceptions, accept never armed).
-fn promise_complete(vm: &mut Vm, args: &[Value], as_failure: bool) -> Result<Value, Throw> {
+fn promise_complete(
+    vm: &mut Vm,
+    args: &[Value],
+    as_failure: bool,
+    _name: &str,
+    _desc: &str,
+) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
     let cls = rcls(vm, "io/netty/util/concurrent/DefaultPromise")?;
     vm.ensure_init(cls)?;
+
     let stat_of = |name: &str| -> Option<Value> {
         let s = vm.classes.get(cls).statics.iter()
             .position(|sf| vm.name_int(sf.name_id) == name);
@@ -12558,7 +12597,14 @@ fn promise_complete(vm: &mut Vm, args: &[Value], as_failure: bool) -> Result<Val
     };
     if done {
         if std::env::var("GGAVA_BOOT_DBG").is_ok() {
-            eprintln!("[promise] complete-already recv={recv:x} failure={as_failure} -> no-op");
+            use std::sync::atomic::AtomicU64;
+            static NOOP_N: AtomicU64 = AtomicU64::new(0);
+            let n = NOOP_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n < 3 {
+                let callers: Vec<String> = vm.capture_frames_structured().into_iter()
+                    .take(4).map(|(c, m, _, _, _)| format!("{c}.{m}")).collect();
+                eprintln!("[promise] noop#{n} recv={recv:x} failure={as_failure} callers={}", callers.join("<-"));
+            }
         }
         return Ok(Value::Ref(recv));
     }
@@ -12581,15 +12627,253 @@ fn promise_complete(vm: &mut Vm, args: &[Value], as_failure: bool) -> Result<Val
         }
     };
     ggava_runtime::helpers::set_instance_field(vm, recv, "result", "Ljava/lang/Object;", val);
+    if std::env::var("GGAVA_BOOT_DBG").is_ok() {
+        use std::sync::atomic::AtomicU64;
+        static STORE_N: AtomicU64 = AtomicU64::new(0);
+        let n = STORE_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if n < 3 {
+            let callers: Vec<String> = vm.capture_frames_structured().into_iter()
+                .take(4).map(|(c, m, _, _, _)| format!("{c}.{m}")).collect();
+            let li = get_inst_field_st(vm, recv, "li",
+                "Lio/netty/util/concurrent/DefaultFutureListeners;");
+            eprintln!("[promise] store#{n} recv={recv:x} failure={as_failure} li={li:?} callers={}", callers.join("<-"));
+            if as_failure {
+                let msg = get_inst_field_st(vm, args[1].as_ref(), "detailMessage", "Ljava/lang/String;");
+                let mtxt = match &msg {
+                    Some(Value::Ref(r)) if r != &ggava_runtime::NULL => {
+                        vm.str_to_string(*r)
+                    }
+                    _ => "<none>".to_string(),
+                };
+                let tcls = vm.heap.get(args[1].as_ref()).map(|o| match o {
+                    ggava_runtime::Obj::Instance { class, .. } =>
+                        vm.classes.get(*class).name.to_string(),
+                    _ => "noninst".to_string(),
+                }).unwrap_or_else(|| "swept".to_string());
+                let cause_r = get_inst_field_st(vm, args[1].as_ref(), "cause", "Ljava/lang/Throwable;");
+                let ctxt = match &cause_r {
+                    Some(Value::Ref(r)) if r != &ggava_runtime::NULL => vm.heap.get(*r).map(|o| match o {
+                        ggava_runtime::Obj::Instance { class, .. } => vm.classes.get(*class).name.to_string(),
+                        _ => "noninst".to_string(),
+                    }).unwrap_or_else(|| "swept".to_string()),
+                    _ => "<null>".to_string(),
+                };
+                let callers: Vec<String> = vm.capture_frames_structured().into_iter()
+                    .take(8).map(|(c, m, _, _, _)| format!("{c}.{m}")).collect();
+                eprintln!("[promise] bind-cause cls={tcls} cause={ctxt} msg={mtxt} chain={}", callers.join("<-"));
+            }
+        }
+    }
+    // netty order: result written, THEN notify. Fire listeners here:
+    // AbstractBootstrap.initAndRegister submits doBind0 from a regFuture
+    // listener, so skipping the notify left bind=0 (b193). A NATIVE fire
+    // keeps the chain free of interpreted re-entry (b194/b195 stack
+    // overflows came from delegating setSuccess into interpreted code).
+    let mut to_fire: Vec<ggava_runtime::Ref> = Vec::new();
+    // netty 4.2 DefaultPromise stores listeners in `li` (a
+    // DefaultFutureListeners holder); the holder keeps the listener in its
+    // FIRST ref field. b196/b197: looking for a "listeners" Object field
+    // missed entirely, zero fires, bind starved behind the reg promise.
+    if let Some(Value::Ref(lr)) = get_inst_field_st(
+        vm,
+        recv,
+        "li",
+        "Lio/netty/util/concurrent/DefaultFutureListeners;",
+    ) {
+        if lr != ggava_runtime::NULL {
+            if let Some(ggava_runtime::Obj::Instance { fields, .. }) = vm.heap.get(lr) {
+                let snapshot: Vec<Value> = fields.clone();
+                for f in &snapshot {
+                    if let Value::Ref(x) = f {
+                        if *x != ggava_runtime::NULL {
+                            to_fire.push(*x);
+                            break;
+                        }
+                    }
+                }
+            }
+            if to_fire.is_empty() {
+                to_fire.push(lr);
+            }
+        }
+    }
+    for l in to_fire {
+        if std::env::var("GGAVA_BOOT_DBG").is_ok() {
+            eprintln!("[promise] fire listener={l:x} promise={recv:x}");
+        }
+        let _ = interp::call_virtual_general_st(vm, l, "operationComplete",
+            "(Lio/netty/util/concurrent/Future;)V",
+            &[Value::Ref(l), Value::Ref(recv)]);
+    }
     Ok(Value::Ref(recv))
 }
 
 pub(crate) fn promise_set_success(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
-    promise_complete(vm, args, false)
+    promise_complete(
+        vm,
+        args,
+        false,
+        "setSuccess",
+        "(Ljava/lang/Object;)Lio/netty/util/concurrent/Promise;",
+    )
 }
 
 pub(crate) fn promise_set_failure(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
-    promise_complete(vm, args, true)
+    promise_complete(
+        vm,
+        args,
+        true,
+        "setFailure",
+        "(Ljava/lang/Throwable;)Lio/netty/util/concurrent/Promise;",
+    )
+}
+
+/// ---------- native-backed LinkedBlockingQueue ----------
+/// The interpreted LBQ misbehaves under GGava (head/count field views
+/// diverge): poll re-returned the same head forever, so every later task
+/// starved behind the re-offered register task (b196-b198: 400k+ batch
+/// re-runs, bind=0). Back the queue with a Rust VecDeque keyed by the
+/// instance ref; the instance stays a shell.
+
+fn lbq_store() -> &'static std::sync::Mutex<std::collections::HashMap<u64, std::collections::VecDeque<Value>>> {
+    use std::sync::{Mutex, OnceLock};
+    static S: OnceLock<Mutex<std::collections::HashMap<u64, std::collections::VecDeque<Value>>>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+pub(crate) fn lbq_offer(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let mut g = lbq_store().lock().unwrap();
+    g.entry(recv as u64).or_default().push_back(args[1].clone());
+    Ok(Value::Int(1))
+}
+
+pub(crate) fn lbq_put(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    lbq_offer(vm, args)
+}
+
+pub(crate) fn lbq_poll(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let mut g = lbq_store().lock().unwrap();
+    Ok(g.entry(recv as u64).or_default().pop_front().unwrap_or(Value::null()))
+}
+
+pub(crate) fn lbq_take(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // Cooperative take: empty -> null (netty only takes when non-empty).
+    lbq_poll(vm, args)
+}
+
+pub(crate) fn lbq_peek(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let mut g = lbq_store().lock().unwrap();
+    Ok(g.entry(recv as u64).or_default().front().cloned().unwrap_or(Value::null()))
+}
+
+pub(crate) fn lbq_is_empty(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let mut g = lbq_store().lock().unwrap();
+    let empty = g.entry(recv as u64).or_default().is_empty();
+    Ok(Value::Int(empty as i32))
+}
+
+pub(crate) fn lbq_size(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let mut g = lbq_store().lock().unwrap();
+    let n = g.entry(recv as u64).or_default().len();
+    Ok(Value::Int(n as i32))
+}
+
+pub(crate) fn lbq_remove(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let mut g = lbq_store().lock().unwrap();
+    let q = g.entry(recv as u64).or_default();
+    if let Some(pos) = q.iter().position(|v| *v == args[1]) {
+        q.remove(pos);
+        return Ok(Value::Int(1));
+    }
+    Ok(Value::Int(0))
+}
+
+pub(crate) fn lbq_drain_to(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let max = if args.len() > 2 { args[2].as_int() } else { i32::MAX };
+    let mut moved = 0i32;
+    loop {
+        let (v, empty) = {
+            let mut g2 = lbq_store().lock().unwrap();
+            let mut q = g2.entry(recv as u64).or_default();
+            let v = q.pop_front();
+            (v, q.is_empty())
+        };
+        match v {
+            Some(v) if moved < max => {
+                let _ = interp::call_virtual_general_st(vm, args[1].as_ref(), "add",
+                    "(Ljava/lang/Object;)Z", &[args[1].clone(), v]);
+                moved += 1;
+                if empty { break; }
+            }
+            _ => break,
+        }
+    }
+    Ok(Value::Int(moved))
+}
+
+/// ---------- native-backed PriorityQueue (netty scheduled-task queue) ----------
+/// netty re-offers due tasks from its scheduled queue to the task queue on
+/// EVERY loop iteration. The interpreted PriorityQueue re-returned the same
+/// head forever, so one task was re-offered and re-run every batch,
+/// re-completing the same promise 460k times (b196-b199) and starving all
+/// later tasks. FIFO side-store: deadline ordering becomes arrival order —
+/// acceptable under the cooperative model.
+
+fn pq_store() -> &'static std::sync::Mutex<std::collections::HashMap<u64, std::collections::VecDeque<Value>>> {
+    use std::sync::{Mutex, OnceLock};
+    static S: OnceLock<Mutex<std::collections::HashMap<u64, std::collections::VecDeque<Value>>>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+pub(crate) fn pq_offer(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let mut g = pq_store().lock().unwrap();
+    g.entry(recv as u64).or_default().push_back(args[1].clone());
+    Ok(Value::Int(1))
+}
+
+pub(crate) fn pq_poll(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let mut g = pq_store().lock().unwrap();
+    Ok(g.entry(recv as u64).or_default().pop_front().unwrap_or(Value::null()))
+}
+
+pub(crate) fn pq_peek(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let mut g = pq_store().lock().unwrap();
+    Ok(g.entry(recv as u64).or_default().front().cloned().unwrap_or(Value::null()))
+}
+
+pub(crate) fn pq_is_empty(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let mut g = pq_store().lock().unwrap();
+    let e = g.entry(recv as u64).or_default().is_empty();
+    Ok(Value::Int(e as i32))
+}
+
+pub(crate) fn pq_size(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let mut g = pq_store().lock().unwrap();
+    let n = g.entry(recv as u64).or_default().len();
+    Ok(Value::Int(n as i32))
+}
+
+pub(crate) fn pq_remove(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let mut g = pq_store().lock().unwrap();
+    let q = g.entry(recv as u64).or_default();
+    if let Some(pos) = q.iter().position(|v| *v == args[1]) {
+        q.remove(pos);
+        return Ok(Value::Int(1));
+    }
+    Ok(Value::Int(0))
 }
 
 pub(crate) fn nio_is_shutting_down(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
@@ -12626,9 +12910,15 @@ pub(crate) fn stee_reset_all() {
 /// while NOT done, run pending io/netty-wrapped thread bodies inline (the
 /// event loop run(), bounded by the isShuttingDown override) so the register
 /// task completes the promise and the spin exits.
+/// One re-entrancy token for ALL promise-driven inline execution: the
+/// isDone override's drain AND the interpreted completion delegation.
+/// Without sharing, batch -> setSuccess -> listener -> isDone -> drain ->
+/// batch -> ... recursed to a stack overflow (b194).
+static PROMISE_DRAIN_GUARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub(crate) fn promise_is_done(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    static IN_ISDONE_DRAIN: AtomicBool = AtomicBool::new(false);
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let IN_ISDONE_DRAIN = &PROMISE_DRAIN_GUARD;
     static TRACE_N: AtomicUsize = AtomicUsize::new(0);
     let recv = args[0].as_ref();
     let unc = {

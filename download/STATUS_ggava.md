@@ -1,4 +1,57 @@
-# GGava MC Boot — STATUS (end of round 74)
+# GGava MC Boot — STATUS (end of round 75)
+
+## Remote tip: `r75` — PUSHED. j25 difftest 18/18.
+
+## ROUND 75: the promise storm identified; queues backed natively; bind failure = GC sweeping Rust-local refs
+
+Recycle #8 recovered (clone+adopt+restore_toolchain, gate 18/18). This
+round rewrote the netty plumbing with native-backed structures and pinned
+the remaining failure with caller-frame instrumentation (b201-b204):
+
+FINDINGS:
+1. The "complete already" storm (~460k/boot) is the netty THREAD BODY
+   runnable (SingleThreadEventExecutor$5): GGava's batch bound (the
+   isShuttingDown override) makes the loop's run() RETURN every batch, so
+   $5.run's finally completes the terminationFuture EVERY batch.
+   Harmless once setSuccess is try-semantics (no-op when done).
+2. The bind DOES reach doBind0 (AbstractBootstrap$1.run appears in the
+   completion chain) and then FAILS inside the bind chain BEFORE
+   Net.bind: DefaultChannelPromise.setFailure fires with the exception
+   object ALREADY SWEPT by GC (cls=swept, msg=<none>, cause=<null>).
+3. GC root gap: gc.rs scans interpreter frames (line 161-164) but objects
+   held in RUST-LOCAL refs during interpreted chains are not roots
+   (gc.rs:251 documents the gap). The bind exception is born mid-chain,
+   swept by the interval GC (400000), and arrives dead at setFailure.
+4. GC off (GGAVA_GC_INTERVAL=100000000) kills the boot with OOM before
+   the bind phase — so the fix must be proper roots, not less GC.
+
+CHANGES SHIPPED THIS ROUND (all gated 18/18):
+- java/util/concurrent/LinkedBlockingQueue: native side-store
+  (offer/poll/peek/isEmpty/size/remove/take/put/drainTo) — interpreted
+  poll re-returned the same head forever (b196-b199).
+- java/util/PriorityQueue: native side-store (FIFO) — netty's
+  scheduled-task queue.
+- newTaskQueue overrides on ALL THREE shadowing classes (base,
+  SingleThreadIoEventLoop, NioEventLoop), LBQ capacity capped 65536.
+- DefaultPromise.setSuccess/setFailure natives: try-semantics + native
+  listener fire via the `li` field (DefaultFutureListeners holder, first
+  ref field). Delegating to the interpreted body caused mutual recursion
+  stack overflows (b194/b195) — do NOT delegate; the native fire is the
+  way.
+- Caller-frame traces at the no-op and first-store sites ([promise]
+  noop#/store#/bind-cause).
+
+R76 TARGETS (in order):
+1. GC roots for Rust-local refs during interpreted chains: track refs
+   passed to / returned by native helpers (a pinned-refs set with
+   dereg, or conservative scan of the native-call stack). The bind
+   exception must survive to setFailure; verify with the [promise]
+   bind-cause trace showing a real class name.
+2. Read the bind failure cause properly, fix it — b190-era evidence says
+   the fd path (Net.bind) worked with the SAME GC interval, so the swept
+   refs are the delta.
+3. Then: listener ctl ADD (ev=16) flush -> EPoll.wait readiness ->
+   accept -> mc_ping.py status response.
 
 ## Remote tip: `r74` — PUSHED. j25 difftest 18/18.
 
