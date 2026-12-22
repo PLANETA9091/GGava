@@ -997,8 +997,17 @@ pub fn dispatch_throw(vm: &mut Vm, base: usize, exc: Ref) -> Result<(), Throw> {
     } else {
         exc
     };
+    // Root the exception for the whole unwind: the frame that held it on
+    // its operand stack is gone, and handler matching (catch_class_name ->
+    // class load) can allocate -> GC. Unrooted, the exception was swept
+    // mid-unwind and the catch handler saw NULL (b214: setFailure got
+    // Ref(0), the bind failure's cause vanished).
+    vm.rust_roots.push(exc);
     loop {
         if vm.frames.len() <= base {
+            if let Some(p) = vm.rust_roots.iter().rposition(|&x| x == exc) {
+                vm.rust_roots.remove(p);
+            }
             return Err(Throw { exc });
         }
         // javac emits ONE exception-table entry PER CATCH CLAUSE, all
@@ -1052,6 +1061,9 @@ pub fn dispatch_throw(vm: &mut Vm, base: usize, exc: Ref) -> Result<(), Throw> {
             f.stack.clear();
             f.stack.push(Value::Ref(exc));
             f.pc = handler_insn;
+            if let Some(p) = vm.rust_roots.iter().rposition(|&x| x == exc) {
+                vm.rust_roots.remove(p);
+            }
             return Ok(());
         }
         vm.frames.pop();

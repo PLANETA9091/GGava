@@ -257,6 +257,14 @@ pub fn gc_run(vm: &mut Vm) -> u64 {
     for r in rust_roots_snapshot.iter() {
         mark(vm, &mut wl, *r);
     }
+    // Native side-stores holding heap refs (native-backed queues): without
+    // this seed the GC swept task objects parked in the queue's Rust
+    // VecDeque — the bind task's captured channel/promise refs died and the
+    // bind chain threw on dead refs (b207: setFailure with a swept channel).
+    let extra_roots_snapshot: Vec<Value> = vm.extra_gc_roots.clone();
+    for v in extra_roots_snapshot.iter() {
+        mark_value(vm, &mut wl, v);
+    }
     // Interned strings: str_table hands the SAME ref out for identical
     // content forever, so the table's values must stay alive — otherwise
     // a later intern returns a swept slot and every reader of that

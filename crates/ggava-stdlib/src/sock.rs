@@ -227,6 +227,9 @@ pub(crate) fn net_socket0(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> 
 pub(crate) fn net_bind0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     // (FileDescriptor fd, boolean preferIPv6, boolean useDualStack,
     //  InetAddress addr, int port)
+    if std::env::var("GGAVA_BOOT_DBG").is_ok() {
+        eprintln!("[sock-bind-entry] reached net_bind0");
+    }
     let fd = fd_num_ex(vm, args[1].as_ref());
     let addr_r = args[4].as_ref();
     let port = args[5].as_int().max(0) as u16;
@@ -240,7 +243,7 @@ pub(crate) fn net_bind0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
         let sa = sockaddr_from(bytes, port);
         if bind(fd, &sa, std::mem::size_of::<SockaddrIn>() as u32) != 0 {
             let err = std::io::Error::last_os_error();
-            eprintln!("[sock-bind] fd={} addr={:?} port={} err={}", fd, bytes, port, err);
+            if std::env::var("GGAVA_BOOT_DBG").is_ok() { eprintln!("[sock-bind] fd={} addr={:?} port={} err={}", fd, bytes, port, err); }
             return Err(throw_err(vm, &format!("bind(2) failed: {}", err)));
         } else {
             let bt = if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
@@ -252,7 +255,7 @@ pub(crate) fn net_bind0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
                 }
                 format!("\n{}", lines.join("\n"))
             } else { String::new() };
-            eprintln!("[sock-bind] fd={} fdref={:x} addr={:?} port={} OK{}", fd, args[1].as_ref(), bytes, port, bt);
+            if std::env::var("GGAVA_BOOT_DBG").is_ok() { eprintln!("[sock-bind] fd={} fdref={:x} addr={:?} port={} OK{}", fd, args[1].as_ref(), bytes, port, bt); }
         }
     }
     Ok(Value::null())

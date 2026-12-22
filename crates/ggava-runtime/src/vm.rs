@@ -279,6 +279,10 @@ pub struct Vm {
     /// stack into temporaries before a native runs; without this rooting
     /// a GC at native entry could sweep an old arg object).
     pub dispatch_args: Vec<Value>,
+    /// Extra GC roots maintained by stdlib side-stores that hold heap refs
+    /// outside any interpreted structure (native-backed queues etc.). The
+    /// mark phase seeds from this; the stores keep it in sync.
+    pub extra_gc_roots: Vec<Value>,
     /// Watchpoint counter: putfield stores of empty strings.
     pub pf_empty_count: u32,
     /// Refs held only in Rust locals across allocation-performing calls
@@ -349,6 +353,7 @@ impl Vm {
             unbox_cache: HashMap::new(),
             box_classes: HashMap::new(),
             dispatch_args: Vec::with_capacity(16),
+            extra_gc_roots: Vec::with_capacity(16),
             rust_roots: Vec::with_capacity(32),
             pf_empty_count: 0,
         };

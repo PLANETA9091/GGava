@@ -1318,9 +1318,11 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("drainTo", "(Ljava/util/Collection;)I", lbq_drain_to),
         ("drainTo", "(Ljava/util/Collection;I)I", lbq_drain_to),
     ]);
-    // Native-backed PriorityQueue: netty's scheduled-task queue re-offered
-    // one stuck head every batch (b196-b199).
-    add(&mut t, "java/util/PriorityQueue", &[
+    // Native-backed netty scheduled queue: netty's scheduled-task queue
+    // (DefaultPriorityQueue) re-offered one stuck head every batch
+    // (b196-b199). java/util/PriorityQueue stays INTERPRETED — Collections25b
+    // checks JDK ordering; a FIFO side-store broke the gate (b209).
+    add(&mut t, "io/netty/util/internal/DefaultPriorityQueue", &[
         ("offer", "(Ljava/lang/Object;)Z", pq_offer),
         ("add", "(Ljava/lang/Object;)Z", pq_offer),
         ("poll", "()Ljava/lang/Object;", pq_poll),
@@ -1335,6 +1337,8 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("isDone", "()Z", promise_is_done),
         ("setSuccess", "(Ljava/lang/Object;)Lio/netty/util/concurrent/Promise;", promise_set_success),
         ("setFailure", "(Ljava/lang/Throwable;)Lio/netty/util/concurrent/Promise;", promise_set_failure),
+        ("trySuccess", "(Ljava/lang/Object;)Z", promise_try_success),
+        ("tryFailure", "(Ljava/lang/Throwable;)Z", promise_try_failure),
     ]);
     for kpg_cls in [
         "java/security/KeyPairGenerator",
@@ -2751,6 +2755,12 @@ pub(crate) fn obj_wait(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     // no-op monitor leaves open.
     if args[0].as_ref() == NULL {
         return Err(throw_npe(vm, None));
+    }
+    // Cooperative first: a real-thread block here starves the VM (netty's
+    // await parks the caller while the event-loop body must run). Run one
+    // netty body pass; only if none ran do the bounded real wait.
+    if drain_netty_once(vm) {
+        return Ok(Value::null());
     }
     let entry = wait_table()
         .lock()
@@ -12546,7 +12556,13 @@ pub(crate) fn stee_new_task_queue(vm: &mut Vm, args: &[Value]) -> Result<Value, 
     if std::env::var("GGAVA_BOOT_DBG").is_ok() {
         eprintln!("[ntq] LBQ allocated inst={:x} args={}", inst, args.len());
     }
-    let cap = if args.len() > 1 { args[1].as_int() } else { 0 };
+    // args[1] is a QueueFactory OBJECT (or NULL) for the (factory) overload
+    // and an int ONLY for the (I) overload — Ref(0).as_int() panicked and
+    // killed the worker (b215 / Netty25 repro).
+    let cap = match args.get(1) {
+        Some(Value::Int(i)) => *i,
+        _ => 0,
+    };
     // netty passes maxPendingTasks=2^31-1; an LBQ ctor with that allocates a
     // 2-billion-slot items array — degenerate under GGava (poll re-returned
     // the head forever, starving every later task behind the re-offered
@@ -12638,6 +12654,61 @@ fn promise_complete(
                 "Lio/netty/util/concurrent/DefaultFutureListeners;");
             eprintln!("[promise] store#{n} recv={recv:x} failure={as_failure} li={li:?} callers={}", callers.join("<-"));
             if as_failure {
+                // netty wraps the throwable: promise.result = CauseHolder{cause}.
+                // args[1] can be a stale ref; the holder is the live record.
+                let rdbg = get_inst_field_st(vm, recv, "result", "Ljava/lang/Object;");
+                let recvcls = vm.heap.get(recv).map(|o| match o {
+                    ggava_runtime::Obj::Instance { class, .. } =>
+                        vm.classes.get(*class).name.to_string(),
+                    _ => "noninst".to_string(),
+                }).unwrap_or_else(|| "recv-SWEPT".to_string());
+                let rfmt = match &rdbg {
+                    Some(Value::Ref(r3)) if r3 != &ggava_runtime::NULL => {
+                        let c3 = vm.heap.get(*r3).map(|o| match o {
+                            ggava_runtime::Obj::Instance { class, .. } =>
+                                vm.classes.get(*class).name.to_string(),
+                            _ => "arr".into(),
+                        }).unwrap_or_else(|| "result-SWEPT".into());
+                        format!("{c3}[{r3:x}]")
+                    }
+                    Some(Value::Ref(_)) => "null-ref".into(),
+                    Some(v) => format!("{v:?}"),
+                    None => "FIELD-MISSING".into(),
+                };
+                eprintln!("[promise] dbg recv={recv:x} cls={recvcls} result={rfmt} args1={:?}", args[1]);
+                if let Some(Value::Ref(hr)) = rdbg {
+                    if hr != ggava_runtime::NULL {
+                        if let Some(ggava_runtime::Obj::Instance { fields, .. }) = vm.heap.get(hr) {
+                            let snap: Vec<Value> = fields.clone();
+                            drop(vm.heap.get(hr));
+                            for fv in &snap {
+                                if let Value::Ref(cr) = fv {
+                                    if cr == &ggava_runtime::NULL { continue; }
+                                    let ccls = vm.heap.get(*cr).map(|o| match o {
+                                        ggava_runtime::Obj::Instance { class, .. } =>
+                                            vm.classes.get(*class).name.to_string(),
+                                        _ => "noninst".to_string(),
+                                    }).unwrap_or_else(|| "cause-SWEPT".to_string());
+                                    let cmsg = get_inst_field_st(vm, *cr, "detailMessage", "Ljava/lang/String;")
+                                        .and_then(|mv| if let Value::Ref(mr) = mv {
+                                            if mr != ggava_runtime::NULL { Some(vm.str_to_string(mr)) } else { None }
+                                        } else { None })
+                                        .unwrap_or_default();
+                                    let ccause = get_inst_field_st(vm, *cr, "cause", "Ljava/lang/Throwable;");
+                                    let cctxt = match &ccause {
+                                        Some(Value::Ref(r2)) if r2 != &ggava_runtime::NULL => vm.heap.get(*r2).map(|o| match o {
+                                            ggava_runtime::Obj::Instance { class, .. } =>
+                                                vm.classes.get(*class).name.to_string(),
+                                            _ => "noninst".to_string(),
+                                        }).unwrap_or_else(|| "swept2".to_string()),
+                                        _ => "<null>".to_string(),
+                                    };
+                                    eprintln!("[promise] bind-cause-via-holder cls={ccls} cause={cctxt} msg={cmsg}");
+                                }
+                            }
+                        }
+                    }
+                }
                 let msg = get_inst_field_st(vm, args[1].as_ref(), "detailMessage", "Ljava/lang/String;");
                 let mtxt = match &msg {
                     Some(Value::Ref(r)) if r != &ggava_runtime::NULL => {
@@ -12650,17 +12721,67 @@ fn promise_complete(
                         vm.classes.get(*class).name.to_string(),
                     _ => "noninst".to_string(),
                 }).unwrap_or_else(|| "swept".to_string());
-                let cause_r = get_inst_field_st(vm, args[1].as_ref(), "cause", "Ljava/lang/Throwable;");
-                let ctxt = match &cause_r {
-                    Some(Value::Ref(r)) if r != &ggava_runtime::NULL => vm.heap.get(*r).map(|o| match o {
-                        ggava_runtime::Obj::Instance { class, .. } => vm.classes.get(*class).name.to_string(),
-                        _ => "noninst".to_string(),
-                    }).unwrap_or_else(|| "swept".to_string()),
-                    _ => "<null>".to_string(),
-                };
                 let callers: Vec<String> = vm.capture_frames_structured().into_iter()
                     .take(8).map(|(c, m, _, _, _)| format!("{c}.{m}")).collect();
-                eprintln!("[promise] bind-cause cls={tcls} cause={ctxt} msg={mtxt} chain={}", callers.join("<-"));
+                eprintln!("[promise] bind-cause cls={tcls} msg={mtxt} chain={}", callers.join("<-"));
+                // The catch frame holds the LIVE exception in locals/stack
+                // (roots, never swept): dump object classes there.
+                use std::sync::atomic::{AtomicU64 as AU64};
+                static FDUMP_N: AU64 = AU64::new(0);
+                if FDUMP_N.load(std::sync::atomic::Ordering::Relaxed) < 2 {
+                    FDUMP_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let frame_vals: Vec<Value> = vm.frames.iter().rev().take(8)
+                        .flat_map(|f| f.locals.iter().chain(f.stack.iter()).cloned())
+                        .collect();
+{
+    let mut parts: Vec<String> = Vec::new();
+    let mut task_probe: Option<ggava_runtime::Ref> = None;
+    for v in frame_vals.iter() {
+        if let Value::Ref(r) = v {
+            if r == &ggava_runtime::NULL { continue; }
+            let cn = vm.heap.get(*r).map(|o| match o {
+                ggava_runtime::Obj::Instance { class, .. } =>
+                    vm.classes.get(*class).name.to_string(),
+                ggava_runtime::Obj::RefArray { .. } => "Ref[]".into(),
+                _ => "prim[]".into(),
+            });
+            let cn = match cn { Some(c) => c, None => { parts.push("SWEPT-REF".into()); continue; } };
+            if cn.contains("Exception") || cn.contains("Error") {
+                let m = get_inst_field_st(vm, *r, "detailMessage", "Ljava/lang/String;")
+                    .and_then(|mv| if let Value::Ref(mr) = mv {
+                        if mr != ggava_runtime::NULL { Some(vm.str_to_string(mr)) } else { None }
+                    } else { None })
+                    .unwrap_or_default();
+                parts.push(format!("{cn}[{r:x}]={mtxt}", mtxt = m));
+            } else if cn.contains("$1") {
+                task_probe = Some(*r);
+                parts.push(format!("task={cn}[{r:x}]"));
+            }
+        }
+    }
+    eprintln!("[promise] frame-dump nroots={} {}", vm.extra_gc_roots.len(), parts.join(" | "));
+    if let Some(tr) = task_probe {
+        if let Some(ggava_runtime::Obj::Instance { fields, .. }) = vm.heap.get(tr) {
+            let fs: Vec<String> = fields.iter().take(6).map(|fv| match fv {
+                Value::Ref(r2) if r2 != &ggava_runtime::NULL => {
+                    let c2 = vm.heap.get(*r2).map(|o| match o {
+                        ggava_runtime::Obj::Instance { class, .. } =>
+                            vm.classes.get(*class).name.to_string(),
+                        _ => "arr".into(),
+                    }).unwrap_or_else(|| "SWEPT".into());
+                    format!("{c2}[{r2:x}]")
+                }
+                Value::Ref(_) => "null".into(),
+                Value::Int(i) => format!("i{}", i),
+                _ => "v".into(),
+            }).collect();
+            eprintln!("[promise] task-fields: {}", fs.join(", "));
+        } else {
+            eprintln!("[promise] task-fields: TASK SWEPT");
+        }
+    }
+}
+                }
             }
         }
     }
@@ -12718,6 +12839,24 @@ pub(crate) fn promise_set_success(vm: &mut Vm, args: &[Value]) -> Result<Value, 
     )
 }
 
+pub(crate) fn promise_try_success(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // Same machinery as setSuccess; the return value differs (true if WE
+    // completed it, false if already done). register0 completes the channel
+    // regFuture via trySuccess — without coverage its completion is
+    // invisible and doBind sees a never-done promise (Netty25 repro).
+    let recv = args[0].as_ref();
+    let r = promise_complete(vm, args, false, "trySuccess",
+        "(Ljava/lang/Object;)Z")?;
+    let _ = recv;
+    Ok(Value::Int(1))
+}
+
+pub(crate) fn promise_try_failure(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    promise_complete(vm, args, true, "tryFailure",
+        "(Ljava/lang/Throwable;)Z")?;
+    Ok(Value::Int(1))
+}
+
 pub(crate) fn promise_set_failure(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     promise_complete(
         vm,
@@ -12741,10 +12880,29 @@ fn lbq_store() -> &'static std::sync::Mutex<std::collections::HashMap<u64, std::
     S.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
+/// GC sync: the side-store lives outside the heap, so every pushed/popped
+/// ref must move through vm.extra_gc_roots (seeded by the mark phase).
+/// b207: task objects parked in the native LBQ were swept mid-chain.
+fn root_push(vm: &mut Vm, v: &Value) {
+    vm.extra_gc_roots.push(v.clone());
+}
+
+fn root_pop(vm: &mut Vm, v: &Value) {
+    if let Some(pos) = vm.extra_gc_roots.iter().position(|x| x == v) {
+        vm.extra_gc_roots.swap_remove(pos);
+    }
+}
+
 pub(crate) fn lbq_offer(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
     let mut g = lbq_store().lock().unwrap();
     g.entry(recv as u64).or_default().push_back(args[1].clone());
+    root_push(vm, &args[1]);
+    if std::env::var("GGAVA_SHUT_DBG").ok().as_deref() == Some("1") {
+        eprintln!("[lbq-offer] q={recv:x} v={:x} depth={}",
+            args[1].as_ref(),
+            g.entry(recv as u64).or_default().len());
+    }
     Ok(Value::Int(1))
 }
 
@@ -12755,7 +12913,14 @@ pub(crate) fn lbq_put(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
 pub(crate) fn lbq_poll(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
     let mut g = lbq_store().lock().unwrap();
-    Ok(g.entry(recv as u64).or_default().pop_front().unwrap_or(Value::null()))
+    let popped = g.entry(recv as u64).or_default().pop_front();
+    if let Some(ref v) = popped {
+        root_pop(vm, v);
+    }
+    if std::env::var("GGAVA_SHUT_DBG").ok().as_deref() == Some("1") {
+        eprintln!("[lbq-poll] q={recv:x} got={:?}", popped.is_some());
+    }
+    Ok(popped.unwrap_or(Value::null()))
 }
 
 pub(crate) fn lbq_take(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
@@ -12788,7 +12953,10 @@ pub(crate) fn lbq_remove(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let mut g = lbq_store().lock().unwrap();
     let q = g.entry(recv as u64).or_default();
     if let Some(pos) = q.iter().position(|v| *v == args[1]) {
-        q.remove(pos);
+        let v = q.remove(pos).unwrap();
+        drop(q);
+        drop(g);
+        root_pop(vm, &v);
         return Ok(Value::Int(1));
     }
     Ok(Value::Int(0))
@@ -12807,6 +12975,7 @@ pub(crate) fn lbq_drain_to(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> 
         };
         match v {
             Some(v) if moved < max => {
+                root_pop(vm, &v);
                 let _ = interp::call_virtual_general_st(vm, args[1].as_ref(), "add",
                     "(Ljava/lang/Object;)Z", &[args[1].clone(), v]);
                 moved += 1;
@@ -12836,13 +13005,18 @@ pub(crate) fn pq_offer(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
     let mut g = pq_store().lock().unwrap();
     g.entry(recv as u64).or_default().push_back(args[1].clone());
+    root_push(vm, &args[1]);
     Ok(Value::Int(1))
 }
 
 pub(crate) fn pq_poll(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
     let mut g = pq_store().lock().unwrap();
-    Ok(g.entry(recv as u64).or_default().pop_front().unwrap_or(Value::null()))
+    let popped = g.entry(recv as u64).or_default().pop_front();
+    if let Some(ref v) = popped {
+        root_pop(vm, v);
+    }
+    Ok(popped.unwrap_or(Value::null()))
 }
 
 pub(crate) fn pq_peek(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
@@ -12870,17 +13044,46 @@ pub(crate) fn pq_remove(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let mut g = pq_store().lock().unwrap();
     let q = g.entry(recv as u64).or_default();
     if let Some(pos) = q.iter().position(|v| *v == args[1]) {
-        q.remove(pos);
+        let v = q.remove(pos).unwrap();
+        drop(q);
+        drop(g);
+        root_pop(vm, &v);
         return Ok(Value::Int(1));
     }
     Ok(Value::Int(0))
 }
 
 pub(crate) fn nio_is_shutting_down(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // The bounded TRUE is ONLY for the loop's own while-check (caller =
+    // SingleThreadIoEventLoop.run / SingleThreadEventExecutor.run). Every
+    // other caller — notably netty's execute() reject check on a foreign
+    // thread (the bind task submission!) — gets the REAL answer: false.
+    // Without this gate the reject check saw the batch-bound TRUE and
+    // threw RejectedExecutionException: event executor terminate, killing
+    // the bind submission before the task ever reached the queue (b215).
+    let callers = vm.capture_frames_structured();
+    // Body contexts: the loop's own run() AND its cleanup tail ($5.run's
+    // for(;;) confirmShutdown/runAllTasks loop). Outside callers — the
+    // execute() reject check on a foreign thread — get the real answer.
+    let in_body = callers.iter().any(|(c, m, ..)| {
+        m == "run"
+            && (c.ends_with("SingleThreadIoEventLoop")
+                || c.ends_with("SingleThreadEventExecutor")
+                || c.ends_with("SingleThreadEventExecutor$5")
+                || c.ends_with("ThreadExecutorMap$2")
+                || c.ends_with("FastThreadLocalRunnable"))
+    });
+    if !in_body {
+        return Ok(Value::Int(0));
+    }
     let mut g = stee_shut_counts().lock().unwrap();
     let n = g.entry(args[0].as_ref()).or_insert(0);
     *n += 1;
-    Ok(Value::Int((*n >= 2) as i32))
+    let v = (*n >= 2) as i32;
+    if std::env::var("GGAVA_SHUT_DBG").ok().as_deref() == Some("1") && *n < 6 {
+        eprintln!("[shut] recv={:x} n={n} -> {}", args[0].as_ref(), v);
+    }
+    Ok(Value::Int(v))
 }
 
 /// Reset the per-instance isShuttingDown counter before a fresh run()
@@ -12915,6 +13118,85 @@ pub(crate) fn stee_reset_all() {
 /// Without sharing, batch -> setSuccess -> listener -> isDone -> drain ->
 /// batch -> ... recursed to a stack overflow (b194).
 static PROMISE_DRAIN_GUARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Run ONE netty event-loop body pass (the promise_is_done drain, in
+/// miniature): pick the first eligible io/netty-wrapped thread body, adopt
+/// the loop thread, reset the batch bound, call exec.run() once. Used by
+/// obj_wait: a blind real-thread block starves the cooperative VM —
+/// netty's await parks the caller while the loop body must run to progress
+/// (Netty25 repro: the whole VM deadlocked in Object.wait).
+/// obj_wait's own token: it may fire while a promise-driven body pass is
+/// already running (the pass's monitor waits are exactly what obj_wait
+/// serves). Sharing PROMISE_DRAIN_GUARD deadlocked the register flow at
+/// 250ms per wait (Netty25 repro crawled, never finished).
+static OBJ_WAIT_GUARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn drain_netty_once(vm: &mut Vm) -> bool {
+    use std::sync::atomic::Ordering;
+    if OBJ_WAIT_GUARD.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let recs: Vec<(ggava_runtime::Ref, ggava_runtime::Ref, bool, bool)> = vm
+        .thread_recs
+        .iter()
+        .map(|(t, (r, s, d))| (*t, *r, *s, *d))
+        .collect();
+    let mut ran = false;
+    for (t, runnable, started, done_flag) in recs {
+        if !started || done_flag || t == vm.current_thread {
+            continue;
+        }
+        let rcls = vm
+            .heap
+            .get(runnable)
+            .map(|o| match o {
+                ggava_runtime::Obj::Instance { class, .. } => {
+                    vm.classes.get(*class).name.to_string()
+                }
+                _ => String::new(),
+            })
+            .unwrap_or_default();
+        if rcls != "io/netty/util/internal/ThreadExecutorMap$2" {
+            continue;
+        }
+        let exec = match get_inst_field_st(
+            vm,
+            runnable,
+            "val$eventExecutor",
+            "Lio/netty/util/concurrent/EventExecutor;",
+        ) {
+            Some(Value::Ref(x)) if x != ggava_runtime::NULL => x,
+            _ => continue,
+        };
+        let saved_boot = vm.boot_thread;
+        let saved_cur = vm.current_thread;
+        vm.boot_thread = t;
+        vm.current_thread = t;
+        let adopt = match get_inst_field_st(vm, exec, "thread", "Ljava/lang/Thread;") {
+            Some(Value::Ref(x)) => x == ggava_runtime::NULL,
+            Some(Value::Vacant) => true,
+            None => true,
+            _ => false,
+        };
+        if adopt {
+            set_inst_field(vm, exec, "thread", "Ljava/lang/Thread;", Value::Ref(t));
+        }
+        stee_reset_shut(vm, exec);
+        if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
+            eprintln!("[drain-netty] rec={t:x} exec={exec:x} -> run pass");
+        }
+        let r = interp::call_virtual_general_st(vm, exec, "run", "()V", &[Value::Ref(exec)]);
+        if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
+            eprintln!("[drain-netty] rec={t:x} exec={exec:x} <- run done {:?}", r.is_ok());
+        }
+        vm.boot_thread = saved_boot;
+        vm.current_thread = saved_cur;
+        ran = true;
+        break;
+    }
+    OBJ_WAIT_GUARD.store(false, Ordering::SeqCst);
+    ran
+}
 
 pub(crate) fn promise_is_done(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     use std::sync::atomic::{AtomicUsize, Ordering};

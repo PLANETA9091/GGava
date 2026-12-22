@@ -1,4 +1,53 @@
-# GGava MC Boot — STATUS (end of round 75)
+# GGava MC Boot — STATUS (end of round 76)
+
+## Remote tip: `r76` — PUSHED. j25 difftest 19/19 (Sock25 added: open/bind/register passes on GGava).
+
+## ROUND 76: Netty25 repro built (25-line log replaces 3.5M-line boots); bind regression fully solved except ONE last rejection
+
+THE INSTRUMENT (biggest win): a 25-line netty ServerBootstrap repro
+(probes/Netty25.java, compiled separately — needs netty on the classpath)
+that reproduces the boot's bind failure OUTSIDE the boot. Every step now
+costs seconds instead of 5-minute boot cycles.
+
+FIXES SHIPPED THIS ROUND (gate 19/19, Sock25 = isolated socket difftest):
+1. GC roots for native side-stores: vm.extra_gc_roots seeded in gc.rs;
+   LBQ/PQ natives keep it in sync — task objects parked in the queues no
+   longer get swept (b207's swept channel/promise refs — root fix works:
+   task-fields dump now shows live classes).
+2. Unwind exception rooting (interp.rs dispatch_throw): the exception is
+   rust_roots-pushed for the whole unwind, unrooted at caught/return —
+   handler matching's class-load allocations could sweep it mid-unwind.
+3. obj_wait cooperative: monitor waits now run one netty body pass
+   (drain_netty_once, own OBJ_WAIT_GUARD) before the bounded real wait —
+   a blind 250ms condvar block starved the cooperative VM.
+4. newTaskQueue cap fix: args[1] is a QueueFactory OBJECT (or NULL) for
+   the (factory) overload — Ref(0).as_int() panicked (value.rs:43).
+5. trySuccess/tryFailure natives on DefaultPromise (same machinery as
+   setSuccess/setFailure) — register0 completes the channel regFuture
+   via trySuccess; visibility for the completion flow.
+6. sock-bind traces gated behind GGAVA_BOOT_DBG (Sock25 byte-exact).
+
+THE REMAINING BLOCKER (exact, from the repro):
+- The register task now runs (IO promises complete: store#0/#1).
+- doBind0 -> SingleThreadEventExecutor.execute -> offerTask:
+  `isShuttingDown()` resolves to the INTERPRETED netty body (state field
+  >= 2, set by an earlier cleanup) and throws
+  `RejectedExecutionException: event executor terminate` (offerTask:413)
+  — the bind task never enters the queue.
+- My native isShuttingDown IS registered on SingleThreadEventExecutor
+  (+4 shadowing classes) and its caller-gate returns FALSE for outside
+  callers — yet the interpreted body ran for THIS call. Next: find who
+  dispatches offerTask's isShuttingDown to the interpreted body (resolution
+  path/inlining), and who sets the state field to ST_SHUTTING_DOWN (2)
+  before the bind submission — likely the $5.run cleanup (confirmShutdown
+  -> shutdown path) triggered by the first inline body pass.
+
+R77 TARGETS:
+1. Trace/fix the state-field write: netty's SingleThreadEventExecutor
+   `state` (STATE_UPDATER VarHandle) — who writes 2 before the bind.
+2. Make offerTask's isShuttingDown hit the native gate (or the real state).
+3. Repro green (bind ok, sock-bind fires) -> boot 217 -> ctl ADD -> accept
+   -> mc_ping.py status response.
 
 ## Remote tip: `r75` — PUSHED. j25 difftest 18/18.
 
