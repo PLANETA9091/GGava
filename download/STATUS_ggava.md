@@ -41,7 +41,15 @@ CHANGES SHIPPED THIS ROUND (all gated 18/18):
 - Caller-frame traces at the no-op and first-store sites ([promise]
   noop#/store#/bind-cause).
 
+b206 addendum: at GC_INTERVAL=800000 the sweep is UNCHANGED (structural,
+not timing), and [sock-socket] count = 0 — the server channel's fd is
+never even CREATED this boot: the bind chain fails at channel-OPEN
+(ServerSocketChannelImpl init / fd registration), before Net.bind. The
+opened fd/exception objects die as Rust-local refs. r76 must fix the
+root gap, then re-verify the open path first.
+
 R76 TARGETS (in order):
+0. Verify fd creation path: [sock-socket] must fire (channel open).
 1. GC roots for Rust-local refs during interpreted chains: track refs
    passed to / returned by native helpers (a pinned-refs set with
    dereg, or conservative scan of the native-call stack). The bind
