@@ -1472,3 +1472,26 @@ JCA before it).
   never finished booting = -92.4% cumulative.
 - Suites: 18/18 + 19/19; ShapeTest/ImTest/OpTruth/IsFull/Dal/Merger all
   byte-exact vs Temurin.
+
+### Session 41 — netty 4.2 bind chain fixed; Netty25 repro green (r81)
+
+- Sandbox wiped between rounds (r77-r80 lost, unpushed). Re-provisioned via
+  restore_toolchain.sh (now REPO-aware: /home/z/my-project/ggava); gates
+  rebuilt from scratch: probes + j25 both green before the first fix.
+- THE INSTRUMENT paid off: the 25-line Netty25 repro reproduced every
+  failure in seconds. Each of the five root causes was decoded by javap on
+  the REAL netty 4.2 classfiles (STEE, $5, DefaultPromise, offerTask,
+  SingleThreadIoEventLoop.run, register0) rather than assumed from 4.1
+  knowledge — 4.2 changed the state constants (ST_SHUTTING_DOWN=5), made
+  register0 fully async (continuation = listener on the inner regPromise),
+  renamed the promise fields (listener/listeners), and moved the run loop
+  into SingleThreadIoEventLoop with a prepareToDestroy tail.
+- NEW MECHANISM: strong native overrides (Vm::strong_overrides +
+  strong_names pre-filter) — consulted BEFORE the vtable and itable so a
+  classfile body can be REPLACED, not just filled in on miss. Needed
+  because every previous override only won on vtable miss.
+- Bind green end-to-end: `netty bind ok=true / local!=null true / closed /
+  done` byte-exact vs Temurin 25 (exit 0). Gates: 18/18 probes (Netty25 in
+  the gate) + 19/19 j25.
+- Boot b239 started at r81 on the default GGAVA_GC_INTERVAL — the ladder
+  resumes at the worldgen/registry grind (see STATUS for the live tail).

@@ -1,6 +1,64 @@
-# GGava MC Boot — STATUS (end of round 76)
+# GGava MC Boot — STATUS (end of round 81)
 
-## Remote tip: `r76` — PUSHED. j25 difftest 19/19 (Sock25 added: open/bind/register passes on GGava).
+## Remote tip: `r81` — PUSHED. Netty25 repro GREEN (`netty bind ok=true`,
+## byte-exact vs HotSpot incl. exit code). Gates: probe battery 18/18
+## (Netty25 joined the gate) + j25 difftest 19/19.
+
+## ROUND 81: the netty 4.2 bind chain is FIXED — five root causes, all
+## decoded from the 25-line repro, each verified by the repro before/after.
+
+Note: the sandbox was wiped between rounds 76 and 81; the unpushed
+r77-r80 work died with it. Everything below was re-derived this round.
+restore_toolchain.sh now points REPO at /home/z/my-project/ggava (new
+clone location).
+
+ROOT CAUSES (each a distinct bug behind "bind fails"):
+1. netty 4.2 STEE$5.run interpreted body runs a SUSPEND-OR-SHUTDOWN
+   dance after every inner run() pass: canSuspend is false for the NIO
+   loop, so each pass CASes state 4 -> ST_SHUTTING_DOWN (5), and the
+   finally's confirmShutdown advances to ST_SHUTDOWN + cleanup. In real
+   netty run() returning means the loop died; under GGava it returns
+   every batch. NEW DISPATCH FEATURE: strong native overrides
+   (Vm::strong_overrides, consulted BEFORE the vtable AND the itable —
+   both dispatch funnels; (name,desc) pre-filter keeps hot-path dispatch
+   free of the chain walk). $5.run is strong-overridden: one inner run()
+   pass, no state mutation.
+2. Sentinel NAME: promise_complete/promise_is_done looked up static
+   "UNCANCELLED"; netty 4.1 AND 4.2 call it UNCANCELLABLE. With unc=None,
+   is_done_v treated the pending UNCANCELLABLE state as DONE: trySuccess
+   no-oped (regFuture stuck UNCANCELLABLE forever) and isDone fired
+   early (the bind task ran before the register completed, read
+   isSuccess=false + cause=null and failed the bind with a null cause).
+3. Batch bound MOVED off isShuttingDown onto confirmShutdown: the old
+   counter made isShuttingDown TRUE on the 2nd in-body call, and netty
+   4.2's SingleThreadIoEventLoop.run tail runs prepareToDestroy() when
+   isShuttingDown — the SELECTOR was closed after the very first pass.
+   confirmShutdown is the tail's only clean exit (`if (!confirmShutdown())
+   { if (!canSuspend()) continue; } return;`): strong override with the
+   counter (1st call false, 2nd true) ends each pass cleanly; outside
+   the run tail it answers the real state check.
+4. Drain blind spot: netty's ThreadFactory wraps the event-loop body —
+   FastThreadLocalRunnable.runnable -> ThreadExecutorMap$2 -> $5 — so the
+   rcls == ThreadExecutorMap$2 special case never matched; the generic
+   branch ran the wrapper chain once and marked the body DONE, starving
+   every later task. Both drains now unwrap the wrapper AND run one pass
+   for EVERY eligible body (the first-match-only drain drained the
+   GlobalEventExecutor forever while the bind task sat in the
+   NioEventLoop's queue).
+5. Listener fire: netty 4.2 DefaultPromise fields are `listener` (first
+   listener) + `listeners` (DefaultFutureListeners holder whose
+   `listeners` RefArray carries the rest) — there is NO `li` field. The
+   old lookup matched nothing, so ZERO listeners ever fired: register0's
+   async tail (invokeHandlerAddedIfNeeded + safeSetSuccess(regFuture) —
+   register0 is FULLY async in 4.2: the continuation is a listener on the
+   inner regPromise) never ran. This was b237's "initializer's register
+   callback lost". promise_complete now fires `listener` + the holder
+   array (+ legacy `li` fallback).
+Plus: promise_is_success native (SUCCESS sentinel = success; the
+interpreted isSuccess returned false for trySuccess(null) results).
+Drain forensics gated behind GGAVA_BOOT_DBG (byte-exact outputs).
+probe_battery: 18 probes — Netty25 joins the gate (compiled with
+mc-classes, run byte-exact vs HotSpot).
 
 ## ROUND 76: Netty25 repro built (25-line log replaces 3.5M-line boots); bind regression fully solved except ONE last rejection
 
