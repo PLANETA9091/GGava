@@ -1369,8 +1369,47 @@ fn slot_want(vm: &Vm, slot: MSlot) -> usize {
     if slot.is_static() { pw } else { 1 + pw }
 }
 
+/// STRONG native overrides beat any classfile body (Vm::strong_overrides):
+/// consulted BEFORE vtable/itable resolution so an interpreted classfile
+/// method can be replaced entirely, not just filled in on miss. The
+/// (name, desc) pre-filter keeps the class-chain walk off hot-path
+/// dispatch.
+fn strong_override_slot(vm: &mut Vm, recv: Ref, nid: Sid, did: Sid) -> Option<MSlot> {
+    if vm.strong_names.is_empty() {
+        return None;
+    }
+    let name_s = vm.name_int(nid).to_string();
+    let desc_s = vm.name_int(did).to_string();
+    if !vm.strong_names.contains(&(name_s.clone(), desc_s.clone())) {
+        return None;
+    }
+    let c0 = runtime_class_of_ref(vm, recv).ok()?;
+    let mut cur: Option<u32> = Some(c0);
+    while let Some(c) = cur {
+        let cname = vm.classes.get(c).name.to_string();
+        if let Some(&nk) = vm
+            .strong_overrides
+            .get(&(cname, name_s.clone(), desc_s.clone()))
+        {
+            return Some(MSlot {
+                class_idx: u32::MAX,
+                method_idx: 0,
+                flags: ggava_classfile::acc::PUBLIC,
+                name_id: nid,
+                desc_id: did,
+                kind: nk,
+            });
+        }
+        cur = vm.classes.get(c).super_idx;
+    }
+    None
+}
+
 fn virtual_slot_for(vm: &mut Vm, recv: Ref, nid: Sid, did: Sid) -> Result<MSlot, Throw> {
     if let Some(slot) = native_spliterator_override(vm, recv, nid, did) {
+        return Ok(slot);
+    }
+    if let Some(slot) = strong_override_slot(vm, recv, nid, did) {
         return Ok(slot);
     }
     // Annotation proxy Object-methods (toString/hashCode/equals): the
@@ -1575,6 +1614,9 @@ fn virtual_slot_for(vm: &mut Vm, recv: Ref, nid: Sid, did: Sid) -> Result<MSlot,
 
 pub fn itable_lookup_for(vm: &mut Vm, recv: Ref, nid: Sid, did: Sid) -> Result<MSlot, Throw> {
     if let Some(slot) = native_spliterator_override(vm, recv, nid, did) {
+        return Ok(slot);
+    }
+    if let Some(slot) = strong_override_slot(vm, recv, nid, did) {
         return Ok(slot);
     }
     let key = (nid, did);

@@ -2457,6 +2457,51 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
 pub fn install(vm: &mut Vm, jdk_dir: &std::path::Path) -> Result<(), ggava_runtime::error::VmError> {
     vm.jdk_dir = Some(jdk_dir.to_path_buf());
     vm.native_overrides = overrides();
+    // STRONG override: netty 4.2 SingleThreadEventExecutor$5.run (b238).
+    // Its interpreted body wraps every inner run() pass in a
+    // suspend-or-shutdown dance — canSuspend is false for the NIO loop, so
+    // each pass CASes state 4→ST_SHUTTING_DOWN — and the finally's
+    // confirmShutdown (isShuttingDown true → quiet period 0 → true) runs
+    // cleanup; offerTask's isShutdown (state≥ST_SHUTDOWN) then rejects every
+    // later execute() from the bind chain. Under real netty run() returning
+    // means the loop died; under GGava it returns every batch. The native
+    // body-pass runner runs ONE inner run() pass and leaves the state
+    // machine alone.
+    vm.strong_overrides.insert(
+        (
+            "io/netty/util/concurrent/SingleThreadEventExecutor$5".to_string(),
+            "run".to_string(),
+            "()V".to_string(),
+        ),
+        MethodKind::Native(stee5_body_pass),
+    );
+    vm.strong_names.insert((
+        "run".to_string(),
+        "()V".to_string(),
+    ));
+    // b238: isSuccess must read netty 4.2's SUCCESS sentinel as success —
+    // see promise_is_success for the interpreted-body failure it fixes.
+    vm.strong_overrides.insert(
+        (
+            "io/netty/util/concurrent/DefaultPromise".to_string(),
+            "isSuccess".to_string(),
+            "()Z".to_string(),
+        ),
+        MethodKind::Native(promise_is_success),
+    );
+    vm.strong_names.insert(("isSuccess".to_string(), "()Z".to_string()));
+    // b238: confirmShutdown is the ONLY clean batch exit in netty 4.2's
+    // SingleThreadIoEventLoop.run tail (canSuspend is false for the NIO
+    // loop) — see stee_confirm_shutdown for the counter semantics.
+    vm.strong_overrides.insert(
+        (
+            "io/netty/util/concurrent/SingleThreadEventExecutor".to_string(),
+            "confirmShutdown".to_string(),
+            "()Z".to_string(),
+        ),
+        MethodKind::Native(stee_confirm_shutdown),
+    );
+    vm.strong_names.insert(("confirmShutdown".to_string(), "()Z".to_string()));
     // Boot java.lang.System: its overridden <clinit> builds the real
     // PrintStream instances and stores them into the real static fields.
     let sys = vm.resolve_class("java/lang/System")?;
@@ -12593,7 +12638,13 @@ fn promise_complete(
             .position(|sf| vm.name_int(sf.name_id) == name);
         s.map(|s| vm.classes.get(cls).statics[s].value.clone())
     };
-    let unc = stat_of("UNCANCELLED");
+    // b238: netty's sentinel is UNCANCELLABLE (both 4.1 and 4.2; the old
+    // "UNCANCELLED" lookup never matched) — with unc=None, is_done_v treated
+    // the pending UNCANCELLABLE state as done, so trySuccess became a no-op
+    // and the regFuture stuck at UNCANCELLABLE forever (bind read
+    // isSuccess=false, cause=null). UNCANCELLABLE is NOT done: setValue0's
+    // second CAS transitions UNCANCELLABLE → value.
+    let unc = stat_of("UNCANCELLABLE").or_else(|| stat_of("UNCANCELLED"));
     let success_sentinel = stat_of("SUCCESS");
     let is_done_v = |v: &Value| -> bool {
         match v {
@@ -12776,6 +12827,27 @@ fn promise_complete(
                 _ => "v".into(),
             }).collect();
             eprintln!("[promise] task-fields: {}", fs.join(", "));
+            // b238: the bind task's FIRST field is val$regFuture — dump its
+            // DefaultPromise.result so the spurious isDone verdict is visible.
+            if let Some(&Value::Ref(rf)) = fields.first() {
+                if rf != ggava_runtime::NULL {
+                    let res = get_inst_field_st(vm, rf, "result", "Ljava/lang/Object;");
+                    let res_s = match res {
+                        Some(Value::Ref(rr)) if rr != ggava_runtime::NULL => {
+                            let c = vm.heap.get(rr).map(|o| match o {
+                                ggava_runtime::Obj::Instance { class, .. } =>
+                                    vm.classes.get(*class).name.to_string(),
+                                _ => "arr".into(),
+                            }).unwrap_or_else(|| "SWEPT".into());
+                            format!("ref{rr:x}({c})")
+                        }
+                        Some(Value::Ref(_)) => "null".into(),
+                        Some(v) => format!("{v:?}"),
+                        None => "NOFIELD".into(),
+                    };
+                    eprintln!("[promise] regFuture[{rf:x}] result={res_s}");
+                }
+            }
         } else {
             eprintln!("[promise] task-fields: TASK SWEPT");
         }
@@ -12791,30 +12863,73 @@ fn promise_complete(
     // keeps the chain free of interpreted re-entry (b194/b195 stack
     // overflows came from delegating setSuccess into interpreted code).
     let mut to_fire: Vec<ggava_runtime::Ref> = Vec::new();
-    // netty 4.2 DefaultPromise stores listeners in `li` (a
-    // DefaultFutureListeners holder); the holder keeps the listener in its
-    // FIRST ref field. b196/b197: looking for a "listeners" Object field
-    // missed entirely, zero fires, bind starved behind the reg promise.
-    if let Some(Value::Ref(lr)) = get_inst_field_st(
+    // netty 4.2 DefaultPromise listener fields (b238): the FIRST listener
+    // lands in `listener` (GenericFutureListener), further ones in a
+    // `listeners` DefaultFutureListeners holder whose `listeners` RefArray
+    // carries them. The old `li` lookup never matched this shape, so the
+    // regPromise's continuation listener (register0's async tail:
+    // invokeHandlerAddedIfNeeded + safeSetSuccess(regFuture)) never fired —
+    // the bind starved behind a forever-UNCANCELLABLE regFuture
+    // (Netty25 repro: zero [promise] fire lines, b237's lost callback).
+    if let Some(Value::Ref(l1)) = get_inst_field_st(
         vm,
         recv,
-        "li",
+        "listener",
+        "Lio/netty/util/concurrent/GenericFutureListener;",
+    ) {
+        if l1 != ggava_runtime::NULL {
+            to_fire.push(l1);
+        }
+    }
+    if let Some(Value::Ref(lrs)) = get_inst_field_st(
+        vm,
+        recv,
+        "listeners",
         "Lio/netty/util/concurrent/DefaultFutureListeners;",
     ) {
-        if lr != ggava_runtime::NULL {
-            if let Some(ggava_runtime::Obj::Instance { fields, .. }) = vm.heap.get(lr) {
-                let snapshot: Vec<Value> = fields.clone();
-                for f in &snapshot {
-                    if let Value::Ref(x) = f {
-                        if *x != ggava_runtime::NULL {
-                            to_fire.push(*x);
-                            break;
+        if lrs != ggava_runtime::NULL {
+            let arr = get_inst_field_st(
+                vm,
+                lrs,
+                "listeners",
+                "[Lio/netty/util/concurrent/GenericFutureListener;",
+            )
+            .and_then(|v| match v {
+                Value::Ref(r) if r != ggava_runtime::NULL => Some(r),
+                _ => None,
+            });
+            if let Some(arr) = arr {
+                if let Some(Obj::RefArray { elems, .. }) = vm.heap.get(arr) {
+                    for &x in elems.clone().iter() {
+                        if x != ggava_runtime::NULL {
+                            to_fire.push(x);
                         }
                     }
                 }
             }
-            if to_fire.is_empty() {
-                to_fire.push(lr);
+        }
+    }
+    if to_fire.is_empty() {
+        // Legacy `li` holder shape (older netty): the holder keeps the
+        // listener in its FIRST ref field.
+        if let Some(Value::Ref(lr)) = get_inst_field_st(
+            vm,
+            recv,
+            "li",
+            "Lio/netty/util/concurrent/DefaultFutureListeners;",
+        ) {
+            if lr != ggava_runtime::NULL {
+                if let Some(Obj::Instance { fields, .. }) = vm.heap.get(lr) {
+                    let snapshot: Vec<Value> = fields.clone();
+                    for f in &snapshot {
+                        if let Value::Ref(x) = f {
+                            if *x != ggava_runtime::NULL {
+                                to_fire.push(*x);
+                                break;
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -13054,36 +13169,90 @@ pub(crate) fn pq_remove(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
 }
 
 pub(crate) fn nio_is_shutting_down(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
-    // The bounded TRUE is ONLY for the loop's own while-check (caller =
-    // SingleThreadIoEventLoop.run / SingleThreadEventExecutor.run). Every
-    // other caller — notably netty's execute() reject check on a foreign
-    // thread (the bind task submission!) — gets the REAL answer: false.
-    // Without this gate the reject check saw the batch-bound TRUE and
-    // threw RejectedExecutionException: event executor terminate, killing
-    // the bind submission before the task ever reached the queue (b215).
+    // REAL semantics only (b238): netty's isShuttingDown is a plain state
+    // check (state >= ST_SHUTTING_DOWN). The old per-instance counter made
+    // it true on the 2nd in-body call to bound each batch — but netty 4.2's
+    // SingleThreadIoEventLoop.run tail then ran prepareToDestroy() +
+    // confirmShutdown's shutdown logic EVERY pass, closing the selector
+    // after the first pass (Netty25 repro: `closed` vh-write, dead loop).
+    // The batch bound now lives in the confirmShutdown strong override; this
+    // native just reports the state field.
+    let state = get_inst_field_st(vm, args[0].as_ref(), "state", "I");
+    let v = match state {
+        Some(Value::Int(s)) => (s >= 5) as i32,
+        _ => 0,
+    };
+    Ok(Value::Int(v))
+}
+
+/// STRONG override for SingleThreadEventExecutor.confirmShutdown (b238).
+/// netty 4.2's SingleThreadIoEventLoop.run tail: `if (!confirmShutdown())
+/// { if (!canSuspend()) continue; } return;` — confirmShutdown TRUE is the
+/// ONLY clean batch exit (canSuspend is false for the NIO loop). Counter
+/// semantics per pass: 1st call FALSE (loop continues → runIo/runAllTasks
+/// once more), 2nd call TRUE (run returns, no shutdown side effects).
+/// Callers OUTSIDE the run tail get the real answer (isShuttingDown's
+/// state check) so genuine shutdown paths keep their semantics.
+pub(crate) fn stee_confirm_shutdown(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let callers = vm.capture_frames_structured();
-    // Body contexts: the loop's own run() AND its cleanup tail ($5.run's
-    // for(;;) confirmShutdown/runAllTasks loop). Outside callers — the
-    // execute() reject check on a foreign thread — get the real answer.
     let in_body = callers.iter().any(|(c, m, ..)| {
         m == "run"
             && (c.ends_with("SingleThreadIoEventLoop")
-                || c.ends_with("SingleThreadEventExecutor")
-                || c.ends_with("SingleThreadEventExecutor$5")
-                || c.ends_with("ThreadExecutorMap$2")
-                || c.ends_with("FastThreadLocalRunnable"))
+                || c.ends_with("SingleThreadEventLoop")
+                || c.ends_with("SingleThreadEventExecutor"))
     });
     if !in_body {
-        return Ok(Value::Int(0));
+        let state = get_inst_field_st(vm, args[0].as_ref(), "state", "I");
+        return Ok(Value::Int(match state {
+            Some(Value::Int(s)) => (s >= 5) as i32,
+            _ => 0,
+        }));
     }
     let mut g = stee_shut_counts().lock().unwrap();
     let n = g.entry(args[0].as_ref()).or_insert(0);
     *n += 1;
     let v = (*n >= 2) as i32;
     if std::env::var("GGAVA_SHUT_DBG").ok().as_deref() == Some("1") && *n < 6 {
-        eprintln!("[shut] recv={:x} n={n} -> {}", args[0].as_ref(), v);
+        eprintln!("[cshut] recv={:x} n={n} -> {}", args[0].as_ref(), v);
     }
     Ok(Value::Int(v))
+}
+
+/// STRONG override for netty 4.2 SingleThreadEventExecutor$5.run (b238).
+/// The interpreted body wraps the inner run() in a suspend-or-shutdown
+/// dance: canSuspend is false for the NIO loop, so after EVERY pass it
+/// CASes state 4→ST_SHUTTING_DOWN (5), and the finally's confirmShutdown
+/// (isShuttingDown → runAllTasks → quiet period 0 → true) advances to
+/// ST_SHUTDOWN + cleanup — one batch pass later, offerTask's isShutdown
+/// (state≥ST_SHUTDOWN) rejects every execute() from the bind chain
+/// (Netty25 repro: RejectedExecutionException "event executor terminated"
+/// from AbstractBootstrap.doBind0). Real netty only reaches this code when
+/// the loop truly died; GGava's cooperative body returns every batch. This
+/// native runs ONE inner run() pass (batch-bounded by the isShuttingDown
+/// counter) and returns without touching the state machine.
+pub(crate) fn stee5_body_pass(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let exec = match get_inst_field_st(
+        vm,
+        recv,
+        "this$0",
+        "Lio/netty/util/concurrent/SingleThreadEventExecutor;",
+    ) {
+        Some(Value::Ref(x)) if x != ggava_runtime::NULL => x,
+        _ => {
+            return Err(throw_new(
+                vm,
+                "java/lang/InternalError",
+                Some("SingleThreadEventExecutor$5 missing this$0"),
+            ))
+        }
+    };
+    stee_reset_shut(vm, exec);
+    if std::env::var("GGAVA_BOOT_DBG").is_ok() {
+        eprintln!("[stee5] body pass exec={exec:x}");
+    }
+    interp::call_virtual_general_st(vm, exec, "run", "()V", &[Value::Ref(exec)])?;
+    Ok(Value::null())
 }
 
 /// Reset the per-instance isShuttingDown counter before a fresh run()
@@ -13142,9 +13311,34 @@ pub(crate) fn drain_netty_once(vm: &mut Vm) -> bool {
         .map(|(t, (r, s, d))| (*t, *r, *s, *d))
         .collect();
     let mut ran = false;
-    for (t, runnable, started, done_flag) in recs {
+    for (t, runnable0, started, done_flag) in recs {
         if !started || done_flag || t == vm.current_thread {
             continue;
+        }
+        // Same FastThreadLocalRunnable unwrap as the promise drain: netty's
+        // ThreadFactory wraps the body, and this filter would otherwise
+        // never see the ThreadExecutorMap$2 underneath (b238).
+        let mut runnable = runnable0;
+        {
+            let rcls0 = vm
+                .heap
+                .get(runnable)
+                .map(|o| match o {
+                    ggava_runtime::Obj::Instance { class, .. } => {
+                        vm.classes.get(*class).name.to_string()
+                    }
+                    _ => String::new(),
+                })
+                .unwrap_or_default();
+            if rcls0 == "io/netty/util/concurrent/FastThreadLocalRunnable" {
+                if let Some(Value::Ref(inner)) =
+                    get_inst_field_st(vm, runnable, "runnable", "Ljava/lang/Runnable;")
+                {
+                    if inner != ggava_runtime::NULL {
+                        runnable = inner;
+                    }
+                }
+            }
         }
         let rcls = vm
             .heap
@@ -13192,10 +13386,73 @@ pub(crate) fn drain_netty_once(vm: &mut Vm) -> bool {
         vm.boot_thread = saved_boot;
         vm.current_thread = saved_cur;
         ran = true;
-        break;
+        // b238: NO break — run ONE bounded pass for EVERY eligible body.
+        // Picking only the first rec drained the GlobalEventExecutor body
+        // forever while the bind task sat in the NioEventLoop's queue (the
+        // repro spun: [drain-netty] exec=d0f pass after pass, queue empty).
     }
     OBJ_WAIT_GUARD.store(false, Ordering::SeqCst);
     ran
+}
+
+/// STRONG override for DefaultPromise.isSuccess (b238): the interpreted
+/// body returned FALSE for a promise whose result is netty 4.2's SUCCESS
+/// sentinel (the bare java/lang/Object stored by trySuccess(null) in
+/// AbstractUnsafe.safeSetSuccess), so AbstractBootstrap$1.run took the
+/// regFuture.cause() branch and failed the bind with a null cause
+/// (Netty25 repro: bind ok=false, setFailure(Ref(0))). Real netty 4.2
+/// verdict: result != null && result != UNCANCELLABLE &&
+/// !(result instanceof CauseHolder).
+pub(crate) fn promise_is_success(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let result = get_inst_field_st(vm, recv, "result", "Ljava/lang/Object;");
+    let mut verdict = false;
+    let mut why = "noresult";
+    if let Some(Value::Ref(r)) = &result {
+        if *r != ggava_runtime::NULL {
+            let cls_name = vm.heap.get(*r).map(|o| match o {
+                Obj::Instance { class, .. } => vm.classes.get(*class).name.to_string(),
+                _ => String::new(),
+            }).unwrap_or_default();
+            if cls_name.ends_with("DefaultPromise$CauseHolder") {
+                why = "causeholder";
+            } else {
+                // UNCANCELLABLE is a plain Object static; compare against it
+                // only when the static actually holds one (clinit order).
+                let uncv = static_of_uncancellable(vm);
+                match uncv {
+                    Some(Value::Ref(u)) if u == *r => why = "uncancellable",
+                    _ => {
+                        verdict = true;
+                        why = "success";
+                    }
+                }
+            }
+        }
+    }
+    if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
+        eprintln!("[promise] isSuccess recv={recv:x} -> {verdict} ({why})");
+    }
+    Ok(Value::Int(verdict as i32))
+}
+
+/// The netty 4.2 DefaultPromise.UNCA[N]CELLABLE static (field was renamed
+/// across versions; look it up by either name).
+fn static_of_uncancellable(vm: &mut Vm) -> Option<Value> {
+    let cls = rcls(vm, "io/netty/util/concurrent/DefaultPromise").ok()?;
+    vm.ensure_init(cls).ok()?;
+    for name in ["UNCANCELLABLE", "UNCANCELLED"] {
+        if let Some(s) = vm
+            .classes
+            .get(cls)
+            .statics
+            .iter()
+            .position(|sf| vm.name_int(sf.name_id) == name)
+        {
+            return Some(vm.classes.get(cls).statics[s].value.clone());
+        }
+    }
+    None
 }
 
 pub(crate) fn promise_is_done(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
@@ -13211,7 +13468,15 @@ pub(crate) fn promise_is_done(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
             .get(cls)
             .statics
             .iter()
-            .position(|sf| vm.name_int(sf.name_id) == "UNCANCELLED");
+            .position(|sf| {
+                // b238: the sentinel is UNCANCELLABLE in netty 4.1/4.2; the
+                // old "UNCANCELLED" lookup never matched, so a pending
+                // UNCANCELLABLE promise reported isDone=true (the bind task
+                // ran before the register completed, read isSuccess=false
+                // and failed the bind with a null cause).
+                let n = vm.name_int(sf.name_id);
+                n == "UNCANCELLABLE" || n == "UNCANCELLED"
+            });
         s.map(|s| vm.classes.get(cls).statics[s].value.clone())
     };
     let is_done_v = |v: Value| -> bool {
@@ -13266,9 +13531,43 @@ pub(crate) fn promise_is_done(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
         .iter()
         .map(|(t, (r, s, d))| (*t, *r, *s, *d))
         .collect();
-    for (t, runnable, started, done_flag) in recs {
+    for (t, runnable0, started, done_flag) in recs {
         if !started || done_flag || t == vm.current_thread {
+            if std::env::var("GGAVA_DRAIN_DBG").ok().as_deref() == Some("1") {
+                let rcls_d = vm.heap.get(runnable0).map(|o| match o {
+                    Obj::Instance { class, .. } => vm.classes.get(*class).name.to_string(),
+                    _ => String::new(),
+                }).unwrap_or_default();
+                eprintln!("[drain-skip] t={t:x} rcls={rcls_d} started={started} done={done_flag} cur={:x} (promise-drain)", vm.current_thread);
+            }
             continue;
+        }
+        // netty's ThreadFactory wraps the event-loop body in
+        // FastThreadLocalRunnable (field `runnable` → ThreadExecutorMap$2 →
+        // $5). Unwrap so the event-loop special case below matches: the
+        // generic branch ran the wrapper chain once and then marked the
+        // body DONE, so the bind task starved in the queue forever
+        // (b238 Netty25 repro: one [stee5] pass, then awaitUninterruptibly
+        // spins to timeout).
+        let mut runnable = runnable0;
+        {
+            let rcls0 = vm
+                .heap
+                .get(runnable)
+                .map(|o| match o {
+                    Obj::Instance { class, .. } => vm.classes.get(*class).name.to_string(),
+                    _ => String::new(),
+                })
+                .unwrap_or_default();
+            if rcls0 == "io/netty/util/concurrent/FastThreadLocalRunnable" {
+                if let Some(Value::Ref(inner)) =
+                    get_inst_field_st(vm, runnable, "runnable", "Ljava/lang/Runnable;")
+                {
+                    if inner != ggava_runtime::NULL {
+                        runnable = inner;
+                    }
+                }
+            }
         }
         let rcls = vm
             .heap
@@ -13315,7 +13614,7 @@ pub(crate) fn promise_is_done(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
                             _ => -2,
                         }
                     };
-                    if pn % 50 == 0 {
+                    if pn % 50 == 0 && std::env::var("GGAVA_BOOT_DBG").is_ok() {
                         let mut forensics = String::new();
                         if let Some(Value::Ref(qr)) = get_inst_field_st(vm, exec, "taskQueue", "Ljava/util/Queue;") {
                             if qr != ggava_runtime::NULL {
@@ -13415,7 +13714,7 @@ pub(crate) fn promise_is_done(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
                     if adopt {
                         set_inst_field(vm, exec, "thread", "Ljava/lang/Thread;", Value::Ref(t));
                     }
-                    if pn % 50 == 0 {
+                    if pn % 50 == 0 && std::env::var("GGAVA_BOOT_DBG").is_ok() {
                         let t2 = get_inst_field_st(vm, exec, "thread", "Ljava/lang/Thread;");
                         let iel = interp::call_virtual_general_st(vm, exec, "inEventLoop", "()Z", &[Value::Ref(exec)]);
                         let iel_s = match iel { Ok(v) => format!("{}", v.as_int()), Err(ref th) => {
@@ -13432,7 +13731,7 @@ pub(crate) fn promise_is_done(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
                         "()V",
                         &[Value::Ref(exec)],
                     );
-                    if pn % 50 == 0 {
+                    if pn % 50 == 0 && std::env::var("GGAVA_BOOT_DBG").is_ok() {
                         let qsz2 = match get_inst_field_st(vm, exec, "taskQueue", "Ljava/util/Queue;") {
                             Some(Value::Ref(qr)) => match interp::call_virtual_general_st(vm, qr, "size", "()I", &[Value::Ref(qr)]) {
                                 Ok(v) => v.as_int(),
@@ -13467,7 +13766,7 @@ pub(crate) fn promise_is_done(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
                                     "()Ljava/lang/Object;",
                                     &[Value::Ref(qr)],
                                 );
-                                if pn % 50 == 0 {
+                                if pn % 50 == 0 && std::env::var("GGAVA_BOOT_DBG").is_ok() {
                                     let desc = match &t {
                                         Ok(Value::Ref(r)) => format!("ref{}({})", r, if *r == ggava_runtime::NULL { "NULL".to_string() } else {
                                             let mut snap = vm.heap.get(*r).map(|o| match o {
@@ -13529,6 +13828,14 @@ pub(crate) fn promise_is_done(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
                                 }
                                 match t {
                                     Ok(Value::Ref(tr)) if tr != ggava_runtime::NULL => {
+                                        if std::env::var("GGAVA_DRAIN_DBG").ok().as_deref() == Some("1") {
+                                            let tc = vm.heap.get(tr).map(|o| match o {
+                                                Obj::Instance { class, .. } => vm.classes.get(*class).name.to_string(),
+                                                Obj::Lambda { ifname, .. } => format!("Lambda({ifname})"),
+                                                _ => "?".to_string(),
+                                            }).unwrap_or_else(|| "SWEPT".into());
+                                            eprintln!("[task-drain] exec={exec} run task={tr:x} cls={tc}");
+                                        }
                                         let rr = interp::call_virtual_general_st(
                                             vm,
                                             tr,
@@ -15871,7 +16178,13 @@ fn vh_write(vm: &mut Vm, recv: Ref, obj: Ref, v: Value) {
     let off = vh_field_offset(vm, idx, &fname);
     if let Some(o) = off {
         if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
-            eprintln!("[ggava-t] vh-write fname={fname} obj={obj:?} off={o:?} v={v:?}");
+            if fname == "closed" {
+                let callers: Vec<String> = vm.capture_frames_structured().into_iter()
+                    .take(6).map(|(c, m, _, _, _)| format!("{c}.{m}")).collect();
+                eprintln!("[ggava-t] vh-write fname={fname} obj={obj:?} off={o:?} v={v:?} <- {}", callers.join(" <- "));
+            } else {
+                eprintln!("[ggava-t] vh-write fname={fname} obj={obj:?} off={o:?} v={v:?}");
+            }
         }
         if let Some(Obj::Instance { fields, .. }) = vm.heap.get_mut(obj) {
             if (o as usize) < fields.len() {

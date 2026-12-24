@@ -190,6 +190,19 @@ pub struct Vm {
     /// class name → ((method name, desc) → native kind).
     pub native_overrides:
         HashMap<String, HashMap<(String, String), MethodKind>>,
+    /// STRONG native overrides: (class, name, desc) → native kind. Unlike
+    /// native_overrides (consulted only on vtable miss), strong entries WIN
+    /// over any classfile body — for methods whose interpreted body must
+    /// never run under the cooperative VM (netty 4.2
+    /// SingleThreadEventExecutor$5.run: its suspend-or-shutdown dance CASes
+    /// state 4→ST_SHUTTING_DOWN after every batch pass, then the finally's
+    /// confirmShutdown advances to ST_SHUTDOWN and offerTask rejects every
+    /// later execute()).
+    pub strong_overrides: HashMap<(String, String, String), MethodKind>,
+    /// Fast pre-filter for strong_overrides: (name, desc) pairs — virtual
+    /// dispatch walks the receiver's class chain only for these names, so
+    /// hot-path methods pay nothing.
+    pub strong_names: std::collections::HashSet<(String, String)>,
     /// Values backing IntStreams built by the jsonops_get_int_stream native;
     /// the IntPipeline.toArray/sum natives read them by receiver ref.
     /// Keyed by ref — entries may go stale after GC ref reuse (values are
@@ -321,6 +334,8 @@ impl Vm {
             stderr_ref: NULL,
             jdk_dir: None,
             native_overrides: HashMap::new(),
+            strong_overrides: HashMap::new(),
+            strong_names: std::collections::HashSet::new(),
             int_stream_vals: HashMap::new(),
             print_streams: HashMap::new(),
             boot_thread: NULL,

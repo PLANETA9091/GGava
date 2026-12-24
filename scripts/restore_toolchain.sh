@@ -3,6 +3,7 @@
 # Env: GGava clone already present at /home/z/my-project/GGava (repo is authoritative).
 set -euo pipefail
 ROOT=/home/z/my-project
+REPO=$ROOT/ggava
 TOOLS=$ROOT/tools
 JDK_DIR=$TOOLS/jdk-25.0.5.1+2
 
@@ -39,23 +40,23 @@ if [ ! -f "$ROOT/jdk25-base/java/lang/String.class" ]; then
 fi
 
 # 4. MC classes: if gitignored *.class are missing, re-extract from the official server.jar
-if [ "$(find "$ROOT/mc-test/mc-classes" -name '*.class' 2>/dev/null | wc -l)" -lt 30000 ]; then
+if [ "$(find "$REPO/mc-test/mc-classes" -name '*.class' 2>/dev/null | wc -l)" -lt 30000 ]; then
   SHA=33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c   # 26.3 bundler, verified
   curl -s -o /tmp/server.jar "https://piston-data.mojang.com/v1/objects/$SHA/server.jar"
   echo "$SHA  /tmp/server.jar" | sha1sum -c -
   rm -rf /tmp/mcx && mkdir -p /tmp/mcx
   (cd /tmp/mcx && unzip -q /tmp/server.jar 'META-INF/libraries/*' 'META-INF/versions/*')
   for j in $(find /tmp/mcx/META-INF/libraries -name '*.jar') /tmp/mcx/META-INF/versions/26.3/server-26.3.jar; do
-    unzip -qon "$j" -d "$ROOT/mc-test/mc-classes/"
+    unzip -qon "$j" -d "$REPO/mc-test/mc-classes/"
   done
 fi
 
 # 5. Harness classes + corpus
 mkdir -p /tmp/restore/sht /tmp/restore/imt
-(cd "$ROOT/mc-test" && "$JDK_DIR/bin/javac" -cp mc-classes -d /tmp/restore/sht ShapeTest.java SH.java OpTT.java && \
+(cd "$REPO/mc-test" && "$JDK_DIR/bin/javac" -cp mc-classes -d /tmp/restore/sht ShapeTest.java SH.java OpTT.java && \
  "$JDK_DIR/bin/javac" -cp mc-classes -d /tmp/restore/imt ImTest.java && \
  "$JDK_DIR/bin/java" -cp mc-classes:/tmp/restore/sht ShapeTest > /tmp/restore/sht/expected.txt 2>&1 && \
  "$JDK_DIR/bin/java" -cp mc-classes:/tmp/restore/imt ImTest > /tmp/restore/imt/expected.txt 2>&1)
 (cd "$ROOT" && JAVAC="$JDK_DIR/bin/javac" bash scripts/build_corpus.sh)
 
-echo "restore done: $(find "$ROOT/jdk25-base" -name '*.class' | wc -l) base classes, $(find "$ROOT/mc-test/mc-classes" -name '*.class' | wc -l) mc classes"
+echo "restore done: $(find "$ROOT/jdk25-base" -name '*.class' | wc -l) base classes, $(find "$REPO/mc-test/mc-classes" -name '*.class' | wc -l) mc classes"
