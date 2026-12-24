@@ -1761,6 +1761,18 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
             e.insert((m.to_string(), "(Ljava/lang/Object;I)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get_and_add));
             e.insert((m.to_string(), "(Ljava/lang/Object;J)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get_and_add));
         }
+        // getAndBitwiseOr: JDK 25 Socket.state close path (b240) — same
+        // shapes as getAndAdd plus the exact primitive desc the call site
+        // emits (Ljava/net/Socket;I)I normalizes to (Ljava/lang/Object;I)I).
+        for m in ["getAndBitwiseOr", "getAndBitwiseOrAcquire", "getAndBitwiseOrRelease"] {
+            e.insert((m.to_string(), "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get_and_or));
+            e.insert((m.to_string(), "([Ljava/lang/Object;I)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get_and_or));
+            e.insert((m.to_string(), "(Ljava/lang/Object;I)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get_and_or));
+            e.insert((m.to_string(), "(Ljava/lang/Object;J)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get_and_or));
+            for v in ["I", "J"] {
+                e.insert((m.to_string(), format!("(Ljava/lang/Object;){v}){v}")), MethodKind::Native(vh_get_and_or));
+            }
+        }
         for m in vh_cas_modes {
             e.insert((m.to_string(), "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z".to_string()), MethodKind::Native(vh_compare_and_set));
             e.insert((m.to_string(), "([Ljava/lang/Object;ILjava/lang/Object;Ljava/lang/Object;)Z".to_string()), MethodKind::Native(vh_compare_and_set));
@@ -14915,6 +14927,35 @@ pub(crate) fn vh_add_vals(a: &Value, d: &Value) -> Value {
         (Value::Double(x), Value::Double(y)) => Value::Double(x + y),
         (a, _) => a.clone(),
     }
+}
+
+fn vh_or_vals(a: &Value, d: &Value) -> Value {
+    match (a, d) {
+        (Value::Long(x), Value::Long(y)) => Value::Long(x | y),
+        (Value::Int(x), Value::Int(y)) => Value::Int(x | y),
+        (a, _) => a.clone(),
+    }
+}
+
+/// VarHandle.getAndBitwiseOr access modes (b240: JDK 25 java.net.Socket
+/// keeps its `state` in a VarHandle; close() does getAndBitwiseOr — the
+/// mode was unregistered and the ctor threw NoSuchMethodError).
+pub(crate) fn vh_get_and_or(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let is_array = vh_target(vm, recv).map(|(_, f)| f == "[]").unwrap_or(false);
+    if is_array {
+        // (VH, array, index, value)
+        let idx = args[2].as_int();
+        let old = vh_array_read(vm, args[1].as_ref(), idx);
+        let nv = vh_or_vals(&old, &args[3]);
+        vh_array_write(vm, args[1].as_ref(), idx, nv);
+        return Ok(old);
+    }
+    // (VH, owner, value)
+    let old = vh_get(vm, args)?;
+    let nv = vh_or_vals(&old, &args[2]);
+    vh_write(vm, recv, args[1].as_ref(), nv);
+    Ok(old)
 }
 
 pub(crate) fn vh_get_and_add(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {

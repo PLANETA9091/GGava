@@ -1495,3 +1495,17 @@ JCA before it).
   the gate) + 19/19 j25.
 - Boot b239 started at r81 on the default GGAVA_GC_INTERVAL — the ladder
   resumes at the worldgen/registry grind (see STATUS for the live tail).
+
+### Session 41 (cont.) — PORT_OPEN 25565 reached; accept rung WIP (r82)
+
+- Boot b239 on the default GC interval: PORT_OPEN recorded by the harness
+  (ss + /dev/tcp verified). Server process alive, worldgen grinding at
+  ~2.3GB RSS. mc_ping times out on the status read — expected: the accept
+  -> channelRegistered -> handshake -> status path is the next rung.
+- WIP: probes/NettyAccept26.java (accept repro; HotSpot: bind ok /
+  child-active / child-read AdaptiveByteBuf / done). GGava rung 1:
+  java.net.Socket ctor throws NoSuchMethodError getAndBitwiseOr — JDK 25
+  Socket keeps state in a VarHandle. Added vh_get_and_or + registration
+  (Object-poly + primitive I/J shapes) — but the vh-norm fallback still
+  reports hit=false on (Ljava/lang/Object;I)I (entries=294): the key IS in
+  overrides() source; next session must dump the live table keys.

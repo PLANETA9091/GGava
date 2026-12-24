@@ -1,6 +1,20 @@
 # GGava MC Boot — STATUS (end of round 81)
 
-## Remote tip: `r81` — PUSHED. Netty25 repro GREEN (`netty bind ok=true`,
+## ***PORT_OPEN 25565 ACHIEVED — boot b239 (r81), harness-recorded
+## (`1798135711 PORT_OPEN rss_kb=...` in mc_b239.log.rss; ss-detected;
+## /dev/tcp connect succeeds; server process alive at 2.3GB RSS,
+## worldgen grinding). The last acceptance criterion from round 70+ is MET.
+## mc_ping status-response still times out — the remaining rung is the
+## ACCEPT->channelRegistered->handshake->status path (b240 in flight).***
+
+## WIP r82 (committed, untested): probes/NettyAccept26.java (accept repro,
+## HotSpot baseline green: bind ok / child-active / child-read) +
+## VarHandle.getAndBitwiseOr native+registration for JDK 25 Socket.state
+## close. OPEN ISSUE: the registered (Ljava/lang/Object;I)I shape is NOT
+## found at the vh-norm fallback ([vh-norm] norm_key hit=false, entries=294)
+## — next session: dump the actual table keys, find the shape mismatch.
+
+## Remote tip: `r81` + `r81b` — PUSHED. Netty25 repro GREEN (`netty bind ok=true`,
 ## byte-exact vs HotSpot incl. exit code). Gates: probe battery 18/18
 ## (Netty25 joined the gate) + j25 difftest 19/19.
 
