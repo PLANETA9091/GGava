@@ -7,12 +7,19 @@
 ## mc_ping status-response still times out — the remaining rung is the
 ## ACCEPT->channelRegistered->handshake->status path (b240 in flight).***
 
-## WIP r82 (committed, untested): probes/NettyAccept26.java (accept repro,
-## HotSpot baseline green: bind ok / child-active / child-read) +
-## VarHandle.getAndBitwiseOr native+registration for JDK 25 Socket.state
-## close. OPEN ISSUE: the registered (Ljava/lang/Object;I)I shape is NOT
-## found at the vh-norm fallback ([vh-norm] norm_key hit=false, entries=294)
-## — next session: dump the actual table keys, find the shape mismatch.
+## r82 PUSHED (c1fd8846): selector machinery GREEN. SockSel26 (new j25
+## gate test): registered -> select(1000) -> accept, byte-exact vs HotSpot
+## — j25 difftest 20/20. Fixes: (1) EPollEventRaw to the real kernel ABI
+## (16B, data@8 — the 12B layout made the kernel register data=0, so the
+## selector matched no key); (2) Unsafe.getInt(J)/getLong(J) raw off-heap
+## forms (EPoll.getDescriptor/getEvents read the pollArray through them);
+## (3) VarHandle.getAndBitwiseOr for JDK 25 Socket.state + the malformed
+## "(Ljava/lang/Object;){v}){v}" format fixed in getAndAdd too (those
+## primitive shapes never existed!); (4) [itable-miss] print gated.
+## OPEN RUNG: probes/NettyAccept26.java — bind ok=true on GGava, but
+## child-active/child-read never fire (netty NioIoHandler select-processing
+## -> accept -> child register -> fireChannelActive). The probe is IN the
+## battery as the canary (18/19).
 
 ## Remote tip: `r81` + `r81b` — PUSHED. Netty25 repro GREEN (`netty bind ok=true`,
 ## byte-exact vs HotSpot incl. exit code). Gates: probe battery 18/18
