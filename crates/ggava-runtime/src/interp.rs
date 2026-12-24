@@ -1554,6 +1554,13 @@ fn virtual_slot_for(vm: &mut Vm, recv: Ref, nid: Sid, did: Sid) -> Result<MSlot,
                             let hit = vh_ov.map(|ov| ov.contains_key(&norm_key)).unwrap_or(false);
                             eprintln!("[vh-norm] norm_key={:?} entries={} hit={}", norm_key, vh_ov.map(|ov| ov.len()).unwrap_or(0), hit);
                         }
+                        if std::env::var("GGAVA_OVR").ok().as_deref() == Some("3") {
+                            if let Some(ov) = vh_ov {
+                                let mut ks: Vec<_> = ov.keys().filter(|(n, _)| n.contains("getAndBitwise")).collect();
+                                ks.sort();
+                                eprintln!("[vh-norm3] bitwise keys: {:?}", ks);
+                            }
+                        }
                         // Void-return discard sites (javac emits V for a
                         // dropped polymorphic result, e.g. a bare
                         // `vh.getAndAdd(t, 1);` statement) must match the
@@ -1676,7 +1683,9 @@ pub fn itable_lookup_for(vm: &mut Vm, recv: Ref, nid: Sid, did: Sid) -> Result<M
             },
             None => "gone".to_string(),
         };
-        eprintln!("[itable-miss] recv={} kind={} iface={} method={}{}", recv, rk, ifn, vm.name_int(nid), vm.name_int(did));
+        if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
+            eprintln!("[itable-miss] recv={} kind={} iface={} method={}{}", recv, rk, ifn, vm.name_int(nid), vm.name_int(did));
+        }
         return Err(throw_new(
             vm,
             "java/lang/UnsupportedOperationException",

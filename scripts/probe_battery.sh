@@ -13,14 +13,14 @@ OUT=/tmp/probe-classes
 
 mkdir -p "$OUT"
 # All probes EXCEPT Netty25 share the plain classpath.
-find "$SRC" -maxdepth 1 -name '*.java' ! -name 'Netty25.java' -exec "$JAVA25/javac" -d "$OUT" {} + || exit 1
-"$JAVA25/javac" -cp "$MC_CLASSES" -d "$OUT" "$SRC/Netty25.java" || exit 1
+find "$SRC" -maxdepth 1 -name '*.java' ! -name 'Netty25.java' ! -name 'NettyAccept26.java' -exec "$JAVA25/javac" -d "$OUT" {} + || exit 1
+"$JAVA25/javac" -cp "$MC_CLASSES" -d "$OUT" "$SRC/Netty25.java" "$SRC/NettyAccept26.java" || exit 1
 
 pass=0; fail=0
 for f in "$SRC"/*.java; do
   app="$(basename "$f" .java)"
   # Netty25 needs the netty classes (from the MC libraries) at runtime too.
-  if [ "$app" = "Netty25" ]; then
+  if [ "$app" = "Netty25" ] || [ "$app" = "NettyAccept26" ]; then
     CP="$OUT:$MC_CLASSES"
   else
     CP="$OUT"

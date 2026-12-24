@@ -1558,6 +1558,9 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("getAndAddInt", "(Ljava/lang/Object;JI)I", unsafe_get_and_add_int),
         ("getAndSetInt", "(Ljava/lang/Object;JI)I", unsafe_get_and_set_int),
         ("compareAndSwapInt", "(Ljava/lang/Object;JII)Z", unsafe_cas_int),
+        // RAW off-heap address forms (b240): the epoll event array reads.
+        ("getInt", "(J)I", unsafe_get_int_raw),
+        ("getLong", "(J)J", unsafe_get_long_raw),
         ("compareAndSetInt", "(Ljava/lang/Object;JII)Z", unsafe_cas_int),
         ("compareAndSetReference", "(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Z", unsafe_cas_reference),
         ("compareAndExchangeInt", "(Ljava/lang/Object;JII)I", unsafe_cas_x_int),
@@ -1770,7 +1773,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
             e.insert((m.to_string(), "(Ljava/lang/Object;I)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get_and_or));
             e.insert((m.to_string(), "(Ljava/lang/Object;J)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get_and_or));
             for v in ["I", "J"] {
-                e.insert((m.to_string(), format!("(Ljava/lang/Object;){v}){v}")), MethodKind::Native(vh_get_and_or));
+                e.insert((m.to_string(), format!("(Ljava/lang/Object;{v}){v}")), MethodKind::Native(vh_get_and_or));
             }
         }
         for m in vh_cas_modes {
@@ -1796,7 +1799,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         }
         for m in ["getAndAdd", "getAndAddAcquire", "getAndAddRelease"] {
             for v in ["I", "J"] {
-                e.insert((m.to_string(), format!("(Ljava/lang/Object;){v}){v}")), MethodKind::Native(vh_get_and_add));
+                e.insert((m.to_string(), format!("(Ljava/lang/Object;{v}){v}")), MethodKind::Native(vh_get_and_add));
             }
         }
         for m in vh_gas_modes {
@@ -4035,7 +4038,7 @@ pub(crate) fn native_mem() -> &'static std::sync::Mutex<Vec<u8>> {
     M.get_or_init(|| std::sync::Mutex::new(Vec::new()))
 }
 
-fn nm_idx(addr: u64) -> usize {
+pub(crate) fn nm_idx(addr: u64) -> usize {
     (addr - NMEM_BASE) as usize
 }
 
@@ -17743,6 +17746,42 @@ fn unsafe_put_field_sz(vm: &mut Vm, args: &[Value], v: Value, sz: usize) -> Resu
 
 pub(crate) fn unsafe_get_int_volatile(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
     Ok(Value::Int(unsafe_get_field(vm, a)?.as_int()))
+}
+
+/// Unsafe.getInt(long) — RAW off-heap address form (b240): netty's
+/// EPollSelectorImpl.getDescriptor/getEvents read the epoll event array
+/// through Unsafe.getInt(pollArrayAddress + offset); only the (Object,J)
+/// shapes were registered, so the raw form returned garbage (0) and the
+/// selector never matched a key (SockSel26: raw epoll fired, selected=0).
+/// Reads the simulated off-heap store.
+pub(crate) fn unsafe_get_int_raw(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let addr = a[1].as_long() as u64;
+    let mut mem = native_mem().lock().unwrap();
+    let i = nm_idx(addr);
+    let v = if i + 4 <= mem.len() {
+        i32::from_le_bytes([mem[i], mem[i + 1], mem[i + 2], mem[i + 3]])
+    } else {
+        0
+    };
+    drop(mem);
+    let _ = vm;
+    Ok(Value::Int(v))
+}
+
+pub(crate) fn unsafe_get_long_raw(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
+    let addr = a[1].as_long() as u64;
+    let mut mem = native_mem().lock().unwrap();
+    let i = nm_idx(addr);
+    let v = if i + 8 <= mem.len() {
+        let mut b = [0u8; 8];
+        b.copy_from_slice(&mem[i..i + 8]);
+        i64::from_le_bytes(b)
+    } else {
+        0
+    };
+    drop(mem);
+    let _ = vm;
+    Ok(Value::Long(v))
 }
 pub(crate) fn unsafe_put_int_volatile(vm: &mut Vm, a: &[Value]) -> Result<Value, Throw> {
     let v = Value::Int(a[3].as_int());

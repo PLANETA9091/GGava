@@ -39,12 +39,17 @@ struct SockaddrIn {
     zero: [u8; 8],
 }
 
+/// REAL kernel ABI (b240): struct epoll_event { u32 events; u64 data; } is
+/// 16 bytes with data at offset 8. The old 12-byte layout made the kernel
+/// register data from OUR pad field (0), so every returned event carried
+/// fd=0 and the interpreted EPollSelectorImpl matched no key — SockSel26:
+/// raw epoll fired (n=1, fd readable) but selected=0.
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 struct EPollEventRaw {
     events: u32,
-    data: u32,
-    pad: u32,
+    _pad: u32,
+    data: u64,
 }
 
 #[repr(C)]
@@ -801,8 +806,8 @@ pub(crate) fn epoll_ctl_nat(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
     let events = args[4].as_int() as u32;
     let mut ev = EPollEventRaw {
         events,
-        data: fd as u32,
-        pad: 0,
+        _pad: 0,
+        data: fd as u64,
     };
     if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
         let ops = ["ADD", "DEL", "MOD"];
@@ -824,6 +829,11 @@ pub(crate) fn epoll_wait_nat(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     let timeout = args[4].as_int().clamp(0, 100);
     let mut evs = vec![EPollEventRaw::default(); num as usize];
     let n = unsafe { epoll_wait(epfd, evs.as_mut_ptr(), num, timeout) };
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        let callers: Vec<String> = vm.capture_frames_structured().into_iter()
+            .take(6).map(|(c, m, _, _, _)| format!("{c}.{m}")).collect();
+        eprintln!("[epoll-wait] epfd={epfd} num={num} timeout={timeout} -> n={n} callers={}", callers.join("<-"));
+    }
     if n < 0 {
         return Ok(Value::Int(-1));
     }
@@ -832,17 +842,32 @@ pub(crate) fn epoll_wait_nat(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
             .map(|e| format!("{:x}/{}", e.data, e.events)).collect();
         eprintln!("[epoll] epfd={} n={} fds={}", epfd, n, fds.join(","));
     }
+    // Kernel-ABI layout: 16 bytes/event, data at offset 8 — the JDK's
+    // eventSize/dataOffset queries (b240) must match, and the events land
+    // in the JDK's off-heap array at `address`.
     for (i, e) in evs.iter().take(n as usize).enumerate() {
-        let mut bytes = [0u8; 12];
+        let mut bytes = [0u8; 16];
         bytes[0..4].copy_from_slice(&e.events.to_ne_bytes());
-        bytes[4..8].copy_from_slice(&e.data.to_ne_bytes());
-        nm_write(address + (i as i64 * 12), &bytes);
+        bytes[8..16].copy_from_slice(&e.data.to_ne_bytes());
+        nm_write(address + (i as i64 * 16), &bytes);
+    }
+    if n > 0 && std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        let mut back = [0u8; 16];
+        {
+            let mut mem = crate::jdk25::native_mem().lock().unwrap();
+            let i = crate::jdk25::nm_idx(address as u64);
+            if i + 16 <= mem.len() {
+                back.copy_from_slice(&mem[i..i + 16]);
+            }
+        }
+        eprintln!("[epoll-back] addr={:x} bytes={:02x?}", address, back);
     }
     Ok(Value::Int(n))
 }
 
 pub(crate) fn epoll_event_size(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
-    Ok(Value::Int(12))
+    // real kernel ABI (b240): sizeof(struct epoll_event) = 16
+    Ok(Value::Int(16))
 }
 
 pub(crate) fn epoll_events_offset(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
@@ -850,7 +875,8 @@ pub(crate) fn epoll_events_offset(vm: &mut Vm, _args: &[Value]) -> Result<Value,
 }
 
 pub(crate) fn epoll_data_offset(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
-    Ok(Value::Int(4))
+    // offsetof(struct epoll_event, data) = 8 (b240)
+    Ok(Value::Int(8))
 }
 
 
