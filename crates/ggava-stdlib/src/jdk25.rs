@@ -302,6 +302,12 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("registerNatives", "()V", obj_register_natives),
         ("sleep", "(J)V", thr_sleep),
         ("onSpinWait", "()V", obj_register_natives),
+        // b254: keep the INLINE start (the proven MC boot path: the boot's
+        // netty loops run their first segment at start, self-register at
+        // their first park, and are re-served by the root's drains). The
+        // in-process ping probe relies on the SAME semantics: its loop body
+        // runs attempt 1 inline at start, parks (self-registering the rec),
+        // and is re-served during the server's tick sleeps.
         ("start", "()V", thr_start),
         ("join", "(J)V", thr_join),
         ("yield", "()V", obj_register_natives),
@@ -3581,8 +3587,14 @@ pub(crate) fn serve_pending_bodies(vm: &mut Vm) -> Result<Value, Throw> {
             eprintln!("[drain-run] t={:x} runnable={:x}", t, runnable);
         }
         vm.running_bodies.insert(t);
-        if runnable_is_loop_body(vm, runnable) {
-            stee_reset_all();
+        // Only the netty wrapper needs the STEE reset (its isShuttingDown
+        // override caches per-batch state). Running it for EVERY loop body
+        // thrashed all quick-caches on each ping pass (b254: 127MB of
+        // [warm] traces in 90s).
+        if let Some(ggava_runtime::Obj::Instance { class, .. }) = vm.heap.get(runnable) {
+            if vm.classes.get(*class).name.as_ref() == "io/netty/util/internal/ThreadExecutorMap$2" {
+                stee_reset_all();
+            }
         }
         let r = interp::call_virtual_general_st(vm, runnable, "run", "()V", &[Value::Ref(runnable)]);
         vm.running_bodies.remove(&t);
@@ -16636,7 +16648,11 @@ fn runnable_is_loop_body(vm: &ggava_runtime::Vm, r: ggava_runtime::Ref) -> bool 
             // override (one false, then exit). Util$9 is an UNBOUNDED loop —
             // admitting it made the lib drain spin forever inside its run()
             // and the server body never started (b187: props=0, 500M interns).
+            // b254: the in-process ping probe's state-machine body — one
+            // connect/read step per serve pass, so the server boot (a
+            // long-running body) progresses between passes.
             n == "io/netty/util/internal/ThreadExecutorMap$2"
+                || n == "MCPingInProc26$PingLoop"
         }
         _ => false,
     }
