@@ -2306,6 +2306,11 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("getEvents", "(J)I", sock::epoll_get_events),
     ]);
     add(&mut t, "sun/nio/ch/IOUtil", &[
+        // b253: bufferAddress static seam — the interpreted
+        // IOUtil.bufferAddress routes through JavaNioAccess.getBufferAddress,
+        // whose seam broke netty's DefaultChannelId clinit (jmxPid NCDFE).
+        // Intercept the static directly instead.
+        ("bufferAddress", "(Ljava/nio/ByteBuffer;)J", nio_get_buffer_address),
         ("load", "()V", load_library_noop),
         ("initIDs", "()V", load_library_noop),
         ("drain", "(Ljava/io/FileDescriptor;)V", thread_noop),
@@ -2459,6 +2464,14 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     ]);
     add(&mut t, "jdk/internal/misc/ScopedMemoryAccess", &[
         ("registerNatives", "()V", obj_register_natives),
+        // b253: the interpreted DirectByteBuffer put/get lands here.
+        ("copyMemory", "(Ljdk/internal/foreign/MemorySessionImpl;Ljdk/internal/foreign/MemorySessionImpl;Ljava/lang/Object;JLjava/lang/Object;JJ)V", sma_copy_mem),
+        ("getByte", "(Ljdk/internal/foreign/MemorySessionImpl;Ljava/lang/Object;J)B", sma_get_byte),
+        ("putByte", "(Ljdk/internal/foreign/MemorySessionImpl;Ljava/lang/Object;JB)V", sma_put_byte),
+        ("getInt", "(Ljdk/internal/foreign/MemorySessionImpl;Ljava/lang/Object;J)I", sma_get_int),
+        ("putInt", "(Ljdk/internal/foreign/MemorySessionImpl;Ljava/lang/Object;JI)V", sma_put_int),
+        ("getLong", "(Ljdk/internal/foreign/MemorySessionImpl;Ljava/lang/Object;J)J", sma_get_long),
+        ("putLong", "(Ljdk/internal/foreign/MemorySessionImpl;Ljava/lang/Object;JJ)V", sma_put_long),
     ]);
     add(&mut t, "jdk/internal/loader/BootLoader", &[
         // VM-injected bookkeeping of the boot unnamed module: no external
@@ -3972,6 +3985,136 @@ fn native_iface(vm: &mut Vm, ifname: &str) -> Result<Value, Throw> {
     let r = vm.alloc(Obj::NativeIface { ifname: Box::from(ifname) });
     vm.native_ifaces.insert(ifname.to_string(), r);
     Ok(Value::Ref(r))
+}
+
+/// JavaNioAccess.getBufferAddress: the direct buffer's `address` field.
+/// b253: unregistered -> IOUtil.bufferAddress returned garbage -> the
+/// SocketDispatcher read landed in the wrong NMEM block and netty read
+/// stale bytes ("PRET") instead of the payload.
+pub(crate) fn nio_get_buffer_address(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let r = args[1].as_ref();
+    if r == NULL {
+        return Ok(Value::Long(0));
+    }
+    let addr = ggava_runtime::helpers::get_instance_field(vm, r, "address", "J").as_long();
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        let cls = match vm.heap.get(r) {
+            Some(ggava_runtime::Obj::Instance { class, .. }) => {
+                vm.classes.get(*class).name.to_string()
+            }
+            _ => "other".to_string(),
+        };
+        let peek = {
+            let mem = native_mem().lock().unwrap();
+            let i = nm_idx(addr as u64);
+            if i + 4 <= mem.len() { format!("{:02x?}", &mem[i..i + 4]) } else { "oob".into() }
+        };
+        eprintln!("[buf-addr] buf={r:x} cls={cls} address={addr} peek={peek}");
+    }
+    Ok(Value::Long(addr))
+}
+
+pub(crate) fn shared_nio_access(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
+    native_iface(vm, "jdk/internal/access/JavaNioAccess")
+}
+
+/// ScopedMemoryAccess primitives (b253): the interpreted DirectByteBuffer
+/// put/get routes through these; unregistered, every bulk put silently
+/// no-op'd and the socket write sent stale slab bytes ("PRET" instead of
+/// "ping"). The session args are dropped — single-threaded VM.
+fn sma_mem_read(vm: &mut Vm, obj: ggava_runtime::Ref, off: i64, width: usize) -> Vec<u8> {
+    if obj == NULL {
+        let i = nm_idx(off as u64);
+        let m = native_mem().lock().unwrap();
+        let lo = i.min(m.len());
+        let hi = (i + width).min(m.len());
+        let mut v = m[lo..hi].to_vec();
+        v.resize(width, 0);
+        return v;
+    }
+    match vm.heap.get(obj) {
+        Some(ggava_runtime::Obj::ByteArray(a)) => {
+            let i = (off as usize).saturating_sub(16);
+            let lo = i.min(a.len());
+            let hi = (i + width).min(a.len());
+            let mut v: Vec<u8> = a[lo..hi].iter().map(|b| *b as u8).collect();
+            v.resize(width, 0);
+            v
+        }
+        _ => vec![0u8; width],
+    }
+}
+
+fn sma_mem_write(vm: &mut Vm, obj: ggava_runtime::Ref, off: i64, bytes: &[u8]) {
+    if obj == NULL {
+        let mut m = native_mem().lock().unwrap();
+        let i = nm_idx(off as u64);
+        if i + bytes.len() <= m.len() {
+            m[i..i + bytes.len()].copy_from_slice(bytes);
+        }
+        return;
+    }
+    if let Some(ggava_runtime::Obj::ByteArray(a)) = vm.heap.get_mut(obj) {
+        let i = (off as usize).saturating_sub(16);
+        if i + bytes.len() <= a.len() {
+            for (k, b) in bytes.iter().enumerate() {
+                a[i + k] = *b as i8;
+            }
+        }
+    }
+}
+
+pub(crate) fn sma_copy_mem(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let src = args[3].as_ref();
+    let soff = args[4].as_long();
+    let dst = args[5].as_ref();
+    let doff = args[6].as_long();
+    let len = args[7].as_long().max(0) as usize;
+    // chunk through sma_mem_read/write so heap sources and NMEM targets
+    // both work (nm_copy only handles NMEM-to-NMEM and heap-to-heap).
+    if src == NULL && dst == NULL {
+        nm_copy(vm, NULL, soff, NULL, doff, len);
+        return Ok(Value::null());
+    }
+    let chunk = 4096usize;
+    let mut done = 0usize;
+    while done < len {
+        let n = (len - done).min(chunk);
+        let bytes = sma_mem_read(vm, src, soff + done as i64, n);
+        sma_mem_write(vm, dst, doff + done as i64, &bytes);
+        done += n;
+    }
+    Ok(Value::null())
+}
+
+pub(crate) fn sma_get_byte(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let b = sma_mem_read(vm, args[2].as_ref(), args[3].as_long(), 1);
+    Ok(Value::Int(b[0] as i8 as i32))
+}
+
+pub(crate) fn sma_put_byte(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    sma_mem_write(vm, args[2].as_ref(), args[3].as_long(), &[args[4].as_int() as u8]);
+    Ok(Value::null())
+}
+
+pub(crate) fn sma_get_int(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let b = sma_mem_read(vm, args[2].as_ref(), args[3].as_long(), 4);
+    Ok(Value::Int(i32::from_le_bytes([b[0], b[1], b[2], b[3]])))
+}
+
+pub(crate) fn sma_put_int(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    sma_mem_write(vm, args[2].as_ref(), args[3].as_long(), &args[4].as_int().to_le_bytes());
+    Ok(Value::null())
+}
+
+pub(crate) fn sma_get_long(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let b = sma_mem_read(vm, args[2].as_ref(), args[3].as_long(), 8);
+    Ok(Value::Long(i64::from_le_bytes(b.try_into().unwrap())))
+}
+
+pub(crate) fn sma_put_long(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    sma_mem_write(vm, args[2].as_ref(), args[3].as_long(), &args[4].as_long().to_le_bytes());
+    Ok(Value::null())
 }
 
 pub(crate) fn shared_access(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
@@ -15010,10 +15153,14 @@ pub(crate) fn lookup_array_vh(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
     };
     if cls_i != 0 {
         let cname = vm.classes.get(cls_i).name.to_string();
-        // byteArrayViewVarHandle([S, BO): byte-array viewing as another
-        // primitive type — width comes from the view class, endianness
-        // from the ByteOrder argument.
-        let fname = if cname.len() == 2 && cname.starts_with('[') {
+        // arrayElementVarHandle(Class): element handle, fname "[]" — the
+        // accessor reads the element kind from the heap array object.
+        // b253: this path used to treat [I as a byte VIEW (len==2 check),
+        // so AtomicIntegerArray.get returned null and every
+        // MpscIntQueue/AtomicIntegerArray consumer crashed.
+        let fname = if args.len() == 2 && cname.len() == 2 && cname.starts_with('[') {
+            "[]".to_string()
+        } else if cname.len() == 2 && cname.starts_with('[') {
             let view = cname.chars().nth(1).unwrap();
             let endian = match args.get(2).and_then(|b| {
                 let br = b.as_ref();
@@ -16431,6 +16578,11 @@ pub(crate) fn vh_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
             Some(Obj::ByteArray(a)) => Value::Int(a.get(idx as usize).copied().unwrap_or(0) as i32),
             Some(Obj::IntArray(a)) => Value::Int(a.get(idx as usize).copied().unwrap_or(0)),
             Some(Obj::LongArray(a)) => Value::Long(a.get(idx as usize).copied().unwrap_or(0)),
+            Some(Obj::ShortArray(a)) => Value::Int(a.get(idx as usize).copied().unwrap_or(0) as i32),
+            Some(Obj::CharArray(a)) => Value::Int(a.get(idx as usize).copied().unwrap_or(0) as i32),
+            Some(Obj::BoolArray(a)) => Value::Int(a.get(idx as usize).copied().unwrap_or(0) as i32),
+            Some(Obj::FloatArray(a)) => Value::Float(a.get(idx as usize).copied().unwrap_or(0.0)),
+            Some(Obj::DoubleArray(a)) => Value::Double(a.get(idx as usize).copied().unwrap_or(0.0)),
             _ => Value::null(),
         });
     }

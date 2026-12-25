@@ -713,7 +713,16 @@ pub(crate) fn sockdisp_read0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     let n = unsafe { read(fd, buf.as_mut_ptr(), len) };
     if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
         if n > 0 {
-            eprintln!("[sock-read] fd={} len={}", fd, n);
+            let back: Vec<String> = buf[..n as usize].iter().map(|b| format!("{b:02x}")).collect();
+            eprintln!("[sock-read] fd={} len={} addr={} data={}", fd, n, addr, back.join(" "));
+            let mem = crate::jdk25::native_mem().lock().unwrap();
+            let i = crate::jdk25::nm_idx(addr as u64);
+            if i + (n as usize) <= mem.len() {
+                let after: Vec<String> = mem[i..i + n as usize].iter().map(|b| format!("{b:02x}")).collect();
+                eprintln!("[sock-read] landed idx={i}: {}", after.join(" "));
+            } else {
+                eprintln!("[sock-read] landed OOB idx={i} memlen={}", mem.len());
+            }
         } else if n < 0 {
             eprintln!("[sock-read] fd={} err={}", fd, std::io::Error::last_os_error());
         }
@@ -732,6 +741,10 @@ pub(crate) fn sockdisp_write0(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
     let addr = args[2].as_long();
     let len = args[3].as_int().max(0) as usize;
     let buf = nm_slice(addr, len);
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") && len < 32 {
+        let hex: Vec<String> = buf.iter().map(|b| format!("{b:02x}")).collect();
+        eprintln!("[sock-write] fd={} addr={} len={} data={}", fd, addr, len, hex.join(" "));
+    }
     let n = unsafe { write(fd, buf.as_ptr(), buf.len()) };
     if n < 0 {
         return Ok(Value::Int(-1));
