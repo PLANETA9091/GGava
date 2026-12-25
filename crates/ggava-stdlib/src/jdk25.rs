@@ -1778,6 +1778,40 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
             e.insert((m.to_string(), "(Ljava/lang/Object;I)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get_and_add));
             e.insert((m.to_string(), "(Ljava/lang/Object;J)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get_and_add));
         }
+        // b254: concrete BYTE-ARRAY-VIEW shapes — the MC server's boot
+        // path calls a byte-view VarHandle put with the exact ([BIS)V
+        // desc; only the generic Object shapes were registered, so the
+        // server thread died on the resolve miss ~2s into the boot.
+        for m in vh_get_modes {
+            e.insert((m.to_string(), "([BI)B".to_string()), MethodKind::Native(vh_get));
+            e.insert((m.to_string(), "([BI)S".to_string()), MethodKind::Native(vh_get));
+            e.insert((m.to_string(), "([BI)C".to_string()), MethodKind::Native(vh_get));
+            e.insert((m.to_string(), "([BI)I".to_string()), MethodKind::Native(vh_get));
+            e.insert((m.to_string(), "([BI)J".to_string()), MethodKind::Native(vh_get));
+            e.insert((m.to_string(), "([BI)F".to_string()), MethodKind::Native(vh_get));
+            e.insert((m.to_string(), "([BI)D".to_string()), MethodKind::Native(vh_get));
+            e.insert((m.to_string(), "([BI)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get));
+        }
+        for m in vh_set_modes {
+            e.insert((m.to_string(), "([BIB)V".to_string()), MethodKind::Native(vh_set));
+            e.insert((m.to_string(), "([BIS)V".to_string()), MethodKind::Native(vh_set));
+            e.insert((m.to_string(), "([BIC)V".to_string()), MethodKind::Native(vh_set));
+            e.insert((m.to_string(), "([BII)V".to_string()), MethodKind::Native(vh_set));
+            e.insert((m.to_string(), "([BIJ)V".to_string()), MethodKind::Native(vh_set));
+            e.insert((m.to_string(), "([BIF)V".to_string()), MethodKind::Native(vh_set));
+            e.insert((m.to_string(), "([BID)V".to_string()), MethodKind::Native(vh_set));
+            e.insert((m.to_string(), "([BILjava/lang/Object;)V".to_string()), MethodKind::Native(vh_set));
+        }
+        for m in vh_gas_modes {
+            e.insert((m.to_string(), "([BIS)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get_and_set));
+            e.insert((m.to_string(), "([BII)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get_and_set));
+            e.insert((m.to_string(), "([BIJ)Ljava/lang/Object;".to_string()), MethodKind::Native(vh_get_and_set));
+        }
+        for m in ["getAndAdd", "getAndAddAcquire", "getAndAddRelease"] {
+            e.insert((m.to_string(), "([BIS)S".to_string()), MethodKind::Native(vh_get_and_add));
+            e.insert((m.to_string(), "([BII)I".to_string()), MethodKind::Native(vh_get_and_add));
+            e.insert((m.to_string(), "([BIJ)J".to_string()), MethodKind::Native(vh_get_and_add));
+        }
         // getAndBitwiseOr: JDK 25 Socket.state close path (b240) — same
         // shapes as getAndAdd plus the exact primitive desc the call site
         // emits (Ljava/net/Socket;I)I normalizes to (Ljava/lang/Object;I)I).
@@ -3406,9 +3440,13 @@ pub(crate) fn thread_join(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
 /// reentrancy: a body that parks itself mid-run does not recurse.
 pub(crate) fn unsafe_park(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
     use std::sync::atomic::{AtomicBool, Ordering};
-    if IN_PARK_DRAIN.swap(true, Ordering::SeqCst) {
-        return Ok(Value::null());
-    }
+    // b254: NO early-return on the guard. The serving loop already skips
+    // running_bodies and the current thread, so nested serving terminates;
+    // early-returning here stranded a body whose predicate needed another
+    // body that the guard then refused to serve (the in-process MC ping
+    // deadlock: sleep-drain serves server-main, server-main parks, park
+    // early-returns, predicate spins forever).
+    IN_PARK_DRAIN.store(true, Ordering::SeqCst);
     if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
         let callers: Vec<String> = vm
             .capture_frames_structured()
@@ -3495,6 +3533,18 @@ pub(crate) fn fjp_execute(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
 static IN_PARK_DRAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(crate) fn serve_pending_bodies(vm: &mut Vm) -> Result<Value, Throw> {
+    static SERVE_DBG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if std::env::var("GGAVA_BOOT_DBG").is_ok()
+        && SERVE_DBG.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3
+    {
+        let n = vm.thread_recs.len();
+        let rows: Vec<String> = vm
+            .thread_recs
+            .iter()
+            .map(|(t, (r, st, dn))| format!("{t:x}/{}:{}:{}", r, st, dn))
+            .collect();
+        eprintln!("[serve] recs={} cur={:x} rows={}", n, vm.current_thread, rows.join(","));
+    }
     let recs: Vec<(ggava_runtime::Ref, ggava_runtime::Ref, bool, bool)> = vm
         .thread_recs
         .iter()
@@ -3551,18 +3601,24 @@ pub(crate) fn serve_pending_bodies(vm: &mut Vm) -> Result<Value, Throw> {
     Ok(Value::null())
 }
 
-/// Thread.sleep: bounded real slice + one body-serving pass.
+/// Thread.sleep: real wall-clock sleep, sliced into <=50ms chunks with a
+/// body-serving pass between chunks (b254: a single capped 50ms return made
+/// sleep(12000) finish instantly — probes died before their own listeners
+/// could be connected to, and the MC server's tick pacing collapsed).
 pub(crate) fn thread_sleep_drain(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
-    let ms = args[1].as_long().max(0).min(50);
-    if !IN_PARK_DRAIN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    let mut left = args[1].as_long().max(0);
+    loop {
         let r = serve_pending_bodies(vm);
-        IN_PARK_DRAIN.store(false, std::sync::atomic::Ordering::SeqCst);
         r?;
+        let slice = left.min(50);
+        if slice > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(slice as u64));
+            left -= slice;
+        }
+        if left <= 0 {
+            return Ok(Value::null());
+        }
     }
-    if ms > 0 {
-        std::thread::sleep(std::time::Duration::from_millis(ms as u64));
-    }
-    Ok(Value::null())
 }
 
 
@@ -11873,9 +11929,12 @@ pub(crate) fn thr_current(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> 
     Ok(Value::Ref(vm.boot_thread))
 }
 
-pub(crate) fn thr_sleep(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
-    let _ = vm;
-    Ok(Value::null())
+pub(crate) fn thr_sleep(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // b254: java/lang/Thread.sleep was a pure no-op — every cooperative
+    // waiter (the ping probe's connect retry loop, the MC server's tick
+    // loop) spun and never drove the body-serving drains. The drain
+    // version was previously registered ONLY on BaseVirtualThread.
+    thread_sleep_drain(vm, args)
 }
 
 pub(crate) fn thr_start(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {

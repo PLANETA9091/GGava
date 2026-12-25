@@ -247,7 +247,12 @@ pub(crate) fn net_bind0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let one: i32 = 1;
     unsafe {
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, 4);
-        setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, 4);
+        // b254: SO_REUSEPORT is NOT set — in this environment the reuseport
+        // child-attach path leaves accepted children OUT of the listener's
+        // accept queue (ss Recv-Q=0, epoll/poll never report readiness, and
+        // accept would hang forever). SO_REUSEADDR alone is enough for the
+        // TIME_WAIT rebind cases the server needs.
+        // setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, 4);
         let sa = sockaddr_from(bytes, port);
         if bind(fd, &sa, std::mem::size_of::<SockaddrIn>() as u32) != 0 {
             let err = std::io::Error::last_os_error();
@@ -843,16 +848,37 @@ fn epoll_reg_del(epfd: i32, fd: i32) {
     }
 }
 
-/// Non-blocking readiness probe via poll(2). No side effects.
+/// Non-blocking readiness probe via a THROWAWAY epoll instance (b254:
+/// poll(2) is intercepted in this environment and returns rc=0 even for
+/// genuinely-ready fds — the eventfd that epoll_wait reports as ready
+/// shows poll rc=0 — so poll cannot be trusted; epoll_ctl/epoll_wait are
+/// proven to work).
 fn fd_ready(fd: i32) -> bool {
-    #[repr(C)]
-    struct PollFd { fd: i32, events: i16, revents: i16 }
-    extern "C" { fn poll(fds: *mut PollFd, nfds: u64, timeout: i32) -> i32; }
-    let mut p = PollFd { fd, events: 1 /* POLLIN */, revents: 0 };
-    let rc = unsafe { poll(&mut p, 1, 0) };
-    let r = rc > 0 && (p.revents & 1) != 0;
+    let ep = unsafe { epoll_create1(0) };
+    if ep < 0 {
+        return false;
+    }
+    let mut ev = EPollEventRaw { events: 1, data: fd as u64 };
+    let rc = unsafe { epoll_ctl(ep, 1, fd, &mut ev) };
+    if rc != 0 {
+        unsafe { close(ep) };
+        return false;
+    }
+    let mut evs = [EPollEventRaw { events: 0, data: 0 }; 8];
+    let n = unsafe { epoll_wait(ep, evs.as_mut_ptr(), 8, 0) };
+    unsafe { close(ep) };
+    let r = n > 0 && evs.iter().take(n as usize).any(|e| (e.events & 1) != 0);
+    if std::env::var("GGAVA_ACCEPT_PROBE").ok().as_deref() == Some("1") {
+        // One-shot diagnostic: actually TRY the accept. SOCK_NONBLOCK=0x800.
+        let a = unsafe { accept4(fd, std::ptr::null_mut(), std::ptr::null_mut(), 0x800) };
+        let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        eprintln!("[accept-probe] fd={} accept_fd={} err={}", fd, a, err);
+        if a > 0 {
+            unsafe { close(a) };
+        }
+    }
     if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
-        eprintln!("[fd-ready] fd={} rc={} revents={:#x} ready={}", fd, rc, p.revents, r);
+        eprintln!("[fd-ready] fd={} epn={} ready={}", fd, n, r);
     }
     r
 }
