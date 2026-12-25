@@ -307,6 +307,9 @@ pub(crate) fn net_accept(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     };
     let mut len = std::mem::size_of::<SockaddrIn>() as u32;
     let cfd = unsafe { accept4(fd, &mut sa, &mut len, SOCK_CLOEXEC) };
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("2") {
+        eprintln!("[srv-accept] listen_fd={} -> cfd={}", fd, cfd);
+    }
     if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
         eprintln!("[sock-accept] lfd={} -> cfd={}", fd, cfd);
     }
@@ -863,6 +866,18 @@ pub(crate) fn epoll_wait_nat(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
         eprintln!("[epoll-back] addr={:x} bytes={:02x?}", address, back);
     }
     Ok(Value::Int(n))
+}
+
+/// Direct kernel arm for netty's deferred interest updates (b240): the
+/// interpreted processUpdateQueue drops updates behind its isValid gate,
+/// so nio_reg_submit arms EPoll itself. op: 1=ADD 2=DEL 3=MOD.
+pub(crate) fn epoll_ctl_raw(epfd: i32, op: i32, fd: i32, events: u32) -> i32 {
+    let mut ev = EPollEventRaw {
+        events,
+        _pad: 0,
+        data: fd as u64,
+    };
+    unsafe { epoll_ctl(epfd, op, fd, &mut ev) }
 }
 
 pub(crate) fn epoll_event_size(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {

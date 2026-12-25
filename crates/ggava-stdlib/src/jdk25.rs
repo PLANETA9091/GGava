@@ -1290,6 +1290,10 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     // static newTaskQueue0(int) (PlatformDependent.newMpscQueue) — the Mpsc
     // path we must not take. Override both here (for the static form args[0]
     // IS the capacity, args.len()==1 -> our native uses i32::MAX).
+    // b240: force netty's NIO interest arming (see nio_reg_submit).
+    add(&mut t, "io/netty/channel/nio/NioIoHandler$DefaultNioRegistration", &[
+        ("submit", "(Lio/netty/channel/IoOps;)J", nio_reg_submit),
+    ]);
     add(&mut t, "io/netty/channel/SingleThreadIoEventLoop", &[
         ("newTaskQueue", "(I)Ljava/util/Queue;", stee_new_task_queue),
         ("newTaskQueue0", "(I)Ljava/util/Queue;", stee_new_task_queue),
@@ -10708,6 +10712,12 @@ pub(crate) fn field_set(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let key = (vm.sid(&name), vm.sid(&desc));
     let obj = args[1].as_ref();
     let v = unbox_value(vm, args[2], &desc);
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("2") {
+        let rc_name = if obj != NULL {
+            vm.heap.class_of(obj).map(|ci| vm.classes.get(ci).name.clone()).unwrap_or_default()
+        } else { "(static)".into() };
+        eprintln!("[fset] {}.{} on {} fdcls={}", vm.classes.get(c).name, name, rc_name, vm.classes.get(c).name);
+    }
     if obj == NULL {
         let (ci, s) = vm
             .classes
@@ -13245,8 +13255,162 @@ pub(crate) fn stee_confirm_shutdown(vm: &mut Vm, args: &[Value]) -> Result<Value
 /// the loop truly died; GGava's cooperative body returns every batch. This
 /// native runs ONE inner run() pass (batch-bounded by the isShuttingDown
 /// counter) and returns without touching the state machine.
-pub(crate) fn stee5_body_pass(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+/// Native netty DefaultNioRegistration.submit (b240): netty 4.2's
+/// interest arming goes doBeginRead -> addAndSubmit -> registration.submit
+/// -> `if (!isValid()) return -1` -> `key.interestOps(ops)`. On GGava the
+/// isValid() guard returned false inside the register0 tail, the submit
+/// silently returned -1, the SelectionKey kept interest 0, and the epoll
+/// events were always skipped at processReadyEvents (ready & 0 == 0) —
+/// the listener never entered selectedKeys and the accept never fired
+/// (every isolated probe was green: SockSel26/SockRepl26/SockAtt26/Sock2p26).
+/// This override forces the interest set through the interpreted
+/// SelectionKeyImpl.interestOps (which also runs setEventOps -> EPoll ctl).
+pub(crate) fn nio_reg_submit(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
+    let ops_obj = args[1].as_ref();
+    let key = match get_inst_field_st(vm, recv, "key", "Ljava/nio/channels/SelectionKey;") {
+        Some(Value::Ref(k)) if k != ggava_runtime::NULL => k,
+        _ => return Ok(Value::Long(-1)),
+    };
+    let ops = match get_inst_field_st(vm, ops_obj, "value", "I") {
+        Some(v) => v.as_int(),
+        None => return Ok(Value::Long(-1)),
+    };
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        eprintln!("[nio-submit] key={key:x} ops={ops}");
+    }
+    let r = interp::call_virtual_general_st(
+        vm,
+        key,
+        "interestOps",
+        "(I)Ljava/nio/channels/SelectionKey;",
+        &[Value::Ref(key), Value::Int(ops)],
+    );
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        match &r {
+            Ok(_) => eprintln!("[nio-submit] interestOps ok"),
+            Err(th) => {
+                let (h, _) = ggava_runtime::helpers::jdk25_throwable_report(vm, th.exc);
+                eprintln!("[nio-submit] interestOps THREW: {h}");
+            }
+        }
+    }
+    match r {
+        Ok(_) => {
+            // b240: ALSO arm the kernel directly. The interpreted
+            // processUpdateQueue flush (setEventOps -> updateKeys deque ->
+            // processUpdateQueue at the next doSelect) drops updates behind
+            // its isValid gate, so the MOD never reached EPoll. Netty ops:
+            // READ=1, ACCEPT=16 -> EPOLLIN(1); WRITE=4, CONNECT=8 -> EPOLLOUT.
+            let ev: u32 = if (ops & (1 | 16)) != 0 {
+                1
+            } else if (ops & (4 | 8)) != 0 {
+                4
+            } else {
+                0
+            };
+            if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                eprintln!("[nio-arm] ops={ops} ev={ev}");
+            }
+            if ev != 0 {
+                if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                    eprintln!("[nio-arm] calling channel()");
+                }
+                let ch = interp::call_virtual_general_st(
+                    vm, key, "channel", "()Ljava/nio/channels/SelectableChannel;",
+                    &[Value::Ref(key)],
+                );
+                match &ch {
+                    Ok(Value::Ref(r)) if *r == ggava_runtime::NULL => {
+                        if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                            eprintln!("[nio-arm] channel() returned NULL");
+                        }
+                    }
+                    Ok(_) => {
+                        if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                            eprintln!("[nio-arm] channel() non-ref");
+                        }
+                    }
+                    Err(_) => {
+                        if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                            eprintln!("[nio-arm] channel() THREW");
+                        }
+                    }
+                }
+                if let Ok(Value::Ref(ch)) = ch {
+                    if ch != ggava_runtime::NULL {
+                        // the fd_side table is keyed by the FileDescriptor
+                        // object, not the channel — resolve ch.fd first.
+                        let cls_name = vm.heap.class_of(ch)
+                            .map(|ci| vm.classes.get(ci).name.to_string())
+                            .unwrap_or_default();
+                        let fd = match get_inst_field_st(vm, ch, "fd", "Ljava/io/FileDescriptor;") {
+                            Some(Value::Ref(f)) if f != ggava_runtime::NULL => {
+                                // fd_side (the socket natives' table) is the
+                                // AUTHORITATIVE fd: the interpreted
+                                // FileDescriptor.fd int field can diverge (the
+                                // netty flow opened fd_side=4 while the field
+                                // said 6 — arming 6 hit ENOENT). Prefer the
+                                // side table, fall back to the int field.
+                                let s = fd_num_of(f);
+                                let n = if s >= 0 {
+                                    s
+                                } else {
+                                    // ServerSocketChannelImpl caches the
+                                    // registered fd in its int fdVal field —
+                                    // that IS the fd the interpreted register
+                                    // armed (the FileDescriptor.fd int field
+                                    // can hold a different number entirely).
+                                    match get_inst_field_st(vm, ch, "fdVal", "I") {
+                                        Some(v) => v.as_int(),
+                                        None => -1,
+                                    }
+                                };
+                                if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                                    eprintln!("[nio-arm] ch cls={cls_name} fd(n)={n}");
+                                }
+                                n
+                            }
+                            _ => {
+                                if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                                    eprintln!("[nio-arm] ch cls={cls_name} NO fd field");
+                                }
+                                -1
+                            }
+                        };
+                        if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                            eprintln!("[nio-arm] ch={ch:x} fd={fd}");
+                        }
+                        if fd >= 0 {
+                            let sel = interp::call_virtual_general_st(
+                                vm, key, "selector", "()Ljava/nio/channels/Selector;",
+                                &[Value::Ref(key)],
+                            );
+                            if let Ok(Value::Ref(sel)) = sel {
+                                if sel != ggava_runtime::NULL {
+                                    if let Some(Value::Int(epfd)) =
+                                        get_inst_field_st(vm, sel, "epfd", "I")
+                                    {
+                                        let rc = crate::sock::epoll_ctl_raw(epfd, 3, fd, ev);
+                                        if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                                            eprintln!("[nio-arm] MOD epfd={epfd} fd={fd} ev={ev} rc={rc}");
+                                        }
+                                    } else if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                                        eprintln!("[nio-arm] NO epfd field on sel");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(Value::Long(ops as i64))
+        }
+        Err(_) => Ok(Value::Long(-1)),
+    }
+}
+
+pub(crate) fn stee5_body_pass(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {    let recv = args[0].as_ref();
     let exec = match get_inst_field_st(
         vm,
         recv,
@@ -13398,6 +13562,15 @@ pub(crate) fn drain_netty_once(vm: &mut Vm) -> bool {
         if std::env::var("GGAVA_BOOT_DBG").ok().as_deref() == Some("1") {
             eprintln!("[drain-netty] rec={t:x} exec={exec:x} <- run done {:?}", r.is_ok());
         }
+        // b240: a SECOND bounded pass. netty's run() order is select ->
+        // processKeys -> tasks, so pass N's select can never see the
+        // interestOps=16 that pass N's tasks armed (register0 tail ->
+        // doBeginRead): the key always had interest 0 while the events
+        // were pending, and the accept never dispatched. A second pass
+        // re-selects with the interest armed -> the key enters the netty
+        // selectedKeys set -> accept fires.
+        stee_reset_shut(vm, exec);
+        let _ = interp::call_virtual_general_st(vm, exec, "run", "()V", &[Value::Ref(exec)]);
         vm.boot_thread = saved_boot;
         vm.current_thread = saved_cur;
         ran = true;
@@ -13740,6 +13913,21 @@ pub(crate) fn promise_is_done(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
                     }
                     stee_reset_shut(vm, exec);
                     let r = interp::call_virtual_general_st(
+                        vm,
+                        exec,
+                        "run",
+                        "()V",
+                        &[Value::Ref(exec)],
+                    );
+                    // b240: a SECOND bounded pass here too (mirror of the
+                    // drain_netty_once fix). netty's run() is select ->
+                    // processKeys -> tasks: pass N's select can never see
+                    // the interestOps=16 that pass N's register0 tail armed,
+                    // so the listener key stayed interest-0 while its event
+                    // was pending and the accept never dispatched. The second
+                    // pass re-selects with the interest armed.
+                    stee_reset_shut(vm, exec);
+                    let _ = interp::call_virtual_general_st(
                         vm,
                         exec,
                         "run",
