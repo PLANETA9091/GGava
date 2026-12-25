@@ -88,6 +88,13 @@ extern "C" {
     fn epoll_wait(epfd: i32, evs: *mut EPollEventRaw, n: i32, to: i32) -> i32;
 }
 
+/// b254b: per-epfd wait census for the cheap [epoll-wait1] trace.
+fn wait_census() -> &'static std::sync::Mutex<std::collections::HashMap<i32, i32>> {
+    static C: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<i32, i32>>> =
+        std::sync::OnceLock::new();
+    C.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
 /// Set of fds created through this module (for close bookkeeping with the
 /// file-side unix_fds map).
 fn sock_fds() -> &'static std::sync::Mutex<std::collections::HashSet<i32>> {
@@ -315,16 +322,30 @@ pub(crate) fn net_accept(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
         zero: [0; 8],
     };
     let mut len = std::mem::size_of::<SockaddrIn>() as u32;
-    let cfd = unsafe { accept4(fd, &mut sa, &mut len, SOCK_CLOEXEC) };
-    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("2") {
-        eprintln!("[srv-accept] listen_fd={} -> cfd={}", fd, cfd);
-    }
-    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+    // b254c: a connection consumed by fd_ready's accept4 probe is cached
+    // here — deliver it instead of calling accept4 again (the kernel queue
+    // may look empty by now).
+    let cached = pending_accepts().lock().unwrap().get_mut(&fd).and_then(|v| {
+        if v.is_empty() { None } else { Some(v.remove(0)) }
+    });
+    let cfd = match cached {
+        Some(c) => {
+            if std::env::var("GGAVA_EPOLL_DBG").ok().as_deref() == Some("1") {
+                eprintln!("[sock-accept] lfd={} -> cfd={} (cached)", fd, c);
+            }
+            c
+        }
+        None => unsafe { accept4(fd, &mut sa, &mut len, SOCK_CLOEXEC) },
+    };
+    if std::env::var("GGAVA_EPOLL_DBG").ok().as_deref() == Some("1")
+        || std::env::var("GGAVA_OVR").ok().as_deref() == Some("1")
+    {
         eprintln!("[sock-accept] lfd={} -> cfd={}", fd, cfd);
     }
     if cfd < 0 {
         return Err(throw_err(vm, "accept(2) failed"));
     }
+    accepted_cfds().lock().unwrap().push(cfd);
     sock_fds().lock().unwrap().insert(cfd);
     // setfdVal(newfd, cfd): write the fd int field directly.
     set_fd_field(vm, newfd, cfd);
@@ -894,11 +915,42 @@ fn epoll_reg_del(epfd: i32, fd: i32) {
     }
 }
 
+/// b254c: accepted connection fds. The interpreted registration of an
+/// accepted channel drops its kernel epoll_ctl behind an isValid gate, so
+/// these sockets are in NO epoll and the worker loop never sees them. The
+/// epoll_wait synth cross-injects their readiness instead.
+pub(crate) fn accepted_cfds() -> &'static std::sync::Mutex<Vec<i32>> {
+    static A: std::sync::OnceLock<std::sync::Mutex<Vec<i32>>> = std::sync::OnceLock::new();
+    A.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+/// b254c: connections consumed by the fd_ready accept4 probe, per listen
+/// fd. The interpreted accept drains this first so a connection used for a
+/// readiness probe is never lost.
+fn pending_accepts() -> &'static std::sync::Mutex<std::collections::HashMap<i32, Vec<i32>>> {
+    static P: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<i32, Vec<i32>>>> =
+        std::sync::OnceLock::new();
+    P.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
 /// Non-blocking readiness probe via a THROWAWAY epoll instance (b254:
 /// poll(2) is intercepted in this environment and returns rc=0 even for
 /// genuinely-ready fds — the eventfd that epoll_wait reports as ready
 /// shows poll rc=0 — so poll cannot be trusted; epoll_ctl/epoll_wait are
 /// proven to work).
+///
+/// b254c: the b254 premise broke on the MC server. Kernel ground truth this
+/// session: python in the SAME sandbox shows poll/epoll/accept working on
+/// listeners (timeout=0 included), the listener fd IS registered in the
+/// accept loop's kernel epoll (fdinfo events=19) with hundreds of pending
+/// connections (/proc/net/tcp rx queue 590) — yet the loop's epoll_wait
+/// reports ONLY the wakeup eventfd, and this throwaway-epoll probe ALSO
+/// reports not-ready. Whatever the sandbox quirk is, readiness for a TCP
+/// listener must not be decided by epoll here. Final fallback: a direct
+/// nonblocking accept4 — on a listener with pending work it returns the
+/// connection instantly (ENOENT/EAGAIN otherwise); the consumed connection
+/// is cached in pending_accepts and handed to the interpreted accept, so
+/// nothing is lost.
 fn fd_ready(fd: i32) -> bool {
     let ep = unsafe { epoll_create1(0) };
     if ep < 0 {
@@ -913,20 +965,27 @@ fn fd_ready(fd: i32) -> bool {
     let mut evs = [EPollEventRaw { events: 0, data: 0 }; 8];
     let n = unsafe { epoll_wait(ep, evs.as_mut_ptr(), 8, 0) };
     unsafe { close(ep) };
-    let r = n > 0 && evs.iter().take(n as usize).any(|e| (e.events & 1) != 0);
-    if std::env::var("GGAVA_ACCEPT_PROBE").ok().as_deref() == Some("1") {
-        // One-shot diagnostic: actually TRY the accept. SOCK_NONBLOCK=0x800.
-        let a = unsafe { accept4(fd, std::ptr::null_mut(), std::ptr::null_mut(), 0x800) };
-        let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-        eprintln!("[accept-probe] fd={} accept_fd={} err={}", fd, a, err);
-        if a > 0 {
-            unsafe { close(a) };
+    if n > 0 && evs.iter().take(n as usize).any(|e| (e.events & 1) != 0) {
+        return true;
+    }
+    // b254c: direct accept4 probe (consumes+caches one connection if any).
+    let dbg = std::env::var("GGAVA_EPOLL_DBG").ok().as_deref() == Some("1");
+    let a = unsafe { accept4(fd, std::ptr::null_mut(), std::ptr::null_mut(), 0x800) };
+    if a > 0 {
+        pending_accepts().lock().unwrap().entry(fd).or_default().push(a);
+        if dbg {
+            eprintln!("[fd-ready] fd={} epoll_n={n} accept_probe=READY cfd={a} cached", fd);
         }
+        return true;
     }
-    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
-        eprintln!("[fd-ready] fd={} epn={} ready={}", fd, n, r);
+    let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+    if dbg {
+        // b254c: print EVERY not-ready probe result while diagnosing the
+        // accept stall; EAGAIN(11) on a listener with a nonempty kernel
+        // queue would be the smoking gun.
+        eprintln!("[fd-ready] fd={} epoll_n={n} accept_err={err}", fd);
     }
-    r
+    false
 }
 
 pub(crate) fn epoll_ctl_nat(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
@@ -944,7 +1003,9 @@ pub(crate) fn epoll_ctl_nat(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
         2 => epoll_reg_del(epfd, fd),
         _ => {}
     }
-    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+    if std::env::var("GGAVA_EPOLL_DBG").ok().as_deref() == Some("1")
+        || std::env::var("GGAVA_OVR").ok().as_deref() == Some("1")
+    {
         let ops = ["ADD", "DEL", "MOD"];
         let oi = ((op - 1) as usize).min(2);
         eprintln!("[epoll-ctl] epfd={} {} fd={} ev={:x}", epfd, ops[oi], fd, events);
@@ -962,8 +1023,28 @@ pub(crate) fn epoll_wait_nat(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     // event-loop run() runs INLINE inside the park drain). Netty tolerates
     // spurious wakeups; 100ms keeps the loop live without wedging.
     let timeout = args[4].as_int().clamp(0, 100);
+    // b254b: cheap wait census — first 3 waits per epfd + every non-empty
+    // wait, under GGAVA_EPOLL_DBG. Reveals which epfd the accept loop
+    // actually selects on without flooding (OVR prints every wait).
+    let dbg_ep = std::env::var("GGAVA_EPOLL_DBG").ok().as_deref() == Some("1");
+    if dbg_ep {
+        let c = wait_census().lock().unwrap();
+        let first = *c.get(&epfd).unwrap_or(&0) < 3;
+        drop(c);
+        if first {
+            wait_census().lock().unwrap().entry(epfd).and_modify(|v| *v += 1).or_insert(1);
+            let callers: Vec<String> = vm.capture_frames_structured().into_iter()
+                .take(6).map(|(cl, m, _, _, _)| format!("{cl}.{m}")).collect();
+            eprintln!("[epoll-wait1] epfd={epfd} num={num} timeout={timeout} callers={}", callers.join("<-"));
+        }
+    }
     let mut evs = vec![EPollEventRaw::default(); num as usize];
     let n = unsafe { epoll_wait(epfd, evs.as_mut_ptr(), num, timeout) };
+    if dbg_ep && n > 0 {
+        let fds: Vec<String> = evs.iter().take(n as usize)
+            .map(|e| format!("fd={}", (e.data & 0xFFFFFFFF) as u32)).collect();
+        eprintln!("[epoll-waitN] epfd={epfd} n={n} fds={}", fds.join(","));
+    }
     if n == 0 {
         // b254: the wait timed out with nothing ready. The calling loop
         // (netty's select) re-runs immediately and would spin inside its
@@ -1027,11 +1108,38 @@ pub(crate) fn epoll_wait_nat(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
                 bytes[4..12].copy_from_slice(&packed.to_ne_bytes());
                 nm_write(address + (n_eff as i64 * 12), &bytes);
                 n_eff += 1;
-                if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                if dbg_ep {
                     eprintln!("[epoll-synth] epfd={} fd={} injected", epfd, fd);
                 }
             }
         }
+        // b254c: accepted-connection readiness cross-injection. The accepted
+        // channel's kernel registration is dropped by the interpreted
+        // isValid gate, so its fd sits in NO epoll — but its SelectionKey IS
+        // in the selector's fdToKey map. Inject readiness here and the
+        // interpreted doSelect resolves it normally.
+        {
+            let cfds: Vec<i32> = accepted_cfds().lock().unwrap().clone();
+            for fd in cfds {
+                if returned.contains(&(fd as u32)) {
+                    continue;
+                }
+                if fd_ready(fd) {
+                    let packed = ((fd as u64) << 32) | 1u64;
+                    let mut bytes = [0u8; 12];
+                    bytes[0..4].copy_from_slice(&1u32.to_ne_bytes());
+                    bytes[4..12].copy_from_slice(&packed.to_ne_bytes());
+                    nm_write(address + (n_eff as i64 * 12), &bytes);
+                    n_eff += 1;
+                    if dbg_ep {
+                        eprintln!("[epoll-acceptsynth] epfd={} cfd={} injected", epfd, fd);
+                    }
+                }
+            }
+        }
+    if dbg_ep && n_eff > n as usize {
+        eprintln!("[epoll-final] epfd={epfd} kernel_n={n} eff_n={n_eff}");
+    }
     }
     Ok(Value::Int(n_eff as i32))
 }

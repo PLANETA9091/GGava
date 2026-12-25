@@ -13566,15 +13566,25 @@ pub(crate) fn sk_is_valid(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
 pub(crate) fn nio_reg_submit(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
     let ops_obj = args[1].as_ref();
+    let dbg_ep = std::env::var("GGAVA_EPOLL_DBG").ok().as_deref() == Some("1");
+    if dbg_ep {
+        let ops_v = match args.get(1) { Some(Value::Int(i)) => *i, _ => 0 };
+        eprintln!("[nio-submit] ENTER recv={recv:x} ops={ops_v}");
+    }
     let key = match get_inst_field_st(vm, recv, "key", "Ljava/nio/channels/SelectionKey;") {
         Some(Value::Ref(k)) if k != ggava_runtime::NULL => k,
-        _ => return Ok(Value::Long(-1)),
+        _ => {
+            if dbg_ep {
+                eprintln!("[nio-submit] NO key -> -1");
+            }
+            return Ok(Value::Long(-1));
+        }
     };
     let ops = match get_inst_field_st(vm, ops_obj, "value", "I") {
         Some(v) => v.as_int(),
         None => return Ok(Value::Long(-1)),
     };
-    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+    if dbg_ep {
         eprintln!("[nio-submit] key={key:x} ops={ops}");
     }
     let r = interp::call_virtual_general_st(
@@ -13607,11 +13617,11 @@ pub(crate) fn nio_reg_submit(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
             } else {
                 0
             };
-            if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+            if dbg_ep {
                 eprintln!("[nio-arm] ops={ops} ev={ev}");
             }
             if ev != 0 {
-                if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                if dbg_ep {
                     eprintln!("[nio-arm] calling channel()");
                 }
                 let ch = interp::call_virtual_general_st(
@@ -13620,17 +13630,17 @@ pub(crate) fn nio_reg_submit(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
                 );
                 match &ch {
                     Ok(Value::Ref(r)) if *r == ggava_runtime::NULL => {
-                        if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                        if dbg_ep {
                             eprintln!("[nio-arm] channel() returned NULL");
                         }
                     }
                     Ok(_) => {
-                        if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                        if dbg_ep {
                             eprintln!("[nio-arm] channel() non-ref");
                         }
                     }
                     Err(_) => {
-                        if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                        if dbg_ep {
                             eprintln!("[nio-arm] channel() THREW");
                         }
                     }
@@ -13664,19 +13674,19 @@ pub(crate) fn nio_reg_submit(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
                                         None => -1,
                                     }
                                 };
-                                if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                                if dbg_ep {
                                     eprintln!("[nio-arm] ch cls={cls_name} fd(n)={n}");
                                 }
                                 n
                             }
                             _ => {
-                                if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                                if dbg_ep {
                                     eprintln!("[nio-arm] ch cls={cls_name} NO fd field");
                                 }
                                 -1
                             }
                         };
-                        if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                        if dbg_ep {
                             eprintln!("[nio-arm] ch={ch:x} fd={fd}");
                         }
                         if fd >= 0 {
@@ -13698,13 +13708,13 @@ pub(crate) fn nio_reg_submit(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
                                         let mut rc = crate::sock::epoll_ctl_raw(epfd, 3, fd, ev);
                                         if rc < 0 {
                                             rc = crate::sock::epoll_ctl_raw(epfd, 1, fd, ev);
-                                            if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                                            if dbg_ep {
                                                 eprintln!("[nio-arm] ADD fallback epfd={epfd} fd={fd} ev={ev} rc={rc}");
                                             }
-                                        } else if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                                        } else if dbg_ep {
                                             eprintln!("[nio-arm] MOD epfd={epfd} fd={fd} ev={ev} rc={rc}");
                                         }
-                                    } else if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                                    } else if dbg_ep {
                                         eprintln!("[nio-arm] NO epfd field on sel");
                                     }
                                 }
