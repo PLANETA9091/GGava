@@ -33,8 +33,12 @@ public class MCPingInProc26 {
         // server's tick sleeps re-serve it every pass. Then the server
         // boots on the ROOT body (the proven boot path) and its per-tick
         // Thread.sleep drains drive everything.
-        Thread ping = new Thread(new PingLoop(), "mc-ping-loop");
+        System.out.println("[main] before ping start");
+        System.out.flush();
+        PingThread ping = new PingThread("mc-ping-loop");
         ping.start();
+        System.out.println("[main] after ping start");
+        System.out.flush();
         net.minecraft.server.Main.main(new String[]{"--nogui"});
     }
 
@@ -46,26 +50,41 @@ public class MCPingInProc26 {
         }
     }
 
-    public static class PingLoop implements Runnable {
+    public static class PingThread extends Thread {
+        // The MC boot's log4j init replaces System.out and swallows our
+        // milestones; the result file is the reliable channel.
+        static java.io.FileOutputStream result;
+        static void say(String s) {
+            try {
+                if (result == null) result = new java.io.FileOutputStream("ping-result.txt");
+                result.write((s + "\n").getBytes("UTF-8"));
+                result.flush();
+            } catch (Exception e) {}
+            System.out.println(s);
+        }
         static int attempts = 0;
         static Socket sock;
         static InputStream in;
         static ByteArrayOutputStream acc = new ByteArrayOutputStream();
         static boolean finished = false;
 
+        public PingThread(String name) { super(name); }
+
         public void run() {
             if (finished) return;
+            say("[ping-enter] n=" + attempts);
             try {
-                java.util.concurrent.locks.LockSupport.parkNanos(1);
+                // NO park here: the park's drain nests a serve chain that can
+                // wedge inside a netty loop's infinite run(), deadlocking this
+                // body inside its own park. thread_start already marks the rec
+                // schedulable, so the serve passes reach us without parking.
                 if (attempts < 8 || attempts % 25 == 0) {
-                    System.out.println("[ping-pass] n=" + attempts + " sock=" + (sock != null));
-                    System.out.flush();
+                    say("[ping-pass] n=" + attempts + " sock=" + (sock != null));
                 }
                 if (sock == null) {
                     attempts++;
                     if (attempts > 600) {
-                        System.out.println("PING FAIL after " + attempts + " attempts");
-                        System.out.flush();
+                        say("PING FAIL after " + attempts + " attempts");
                         finished = true;
                         return;
                     }
@@ -120,9 +139,8 @@ public class MCPingInProc26 {
                 }
                 if (q + slen > p + flen) return; // json incomplete
                 String status = new String(all, q, slen, StandardCharsets.UTF_8);
-                System.out.println("STATUS len=" + slen);
-                System.out.println(status.length() > 400 ? status.substring(0, 400) + "..." : status);
-                System.out.flush();
+                say("STATUS len=" + slen);
+                say(status.length() > 400 ? status.substring(0, 400) + "..." : status);
                 // ping/pong
                 OutputStream out = sock.getOutputStream();
                 ByteArrayOutputStream f2 = new ByteArrayOutputStream();
@@ -143,10 +161,9 @@ public class MCPingInProc26 {
                         && (pa[1] & 0xFF) == 0x01) {
                         long pong = 0;
                         for (int i = 0; i < 8; i++) pong = (pong << 8) | (pa[2 + i] & 0xFF);
-                        System.out.println("PONG id=1 payload=" + Long.toHexString(pong)
+                        say("PONG id=1 payload=" + Long.toHexString(pong)
                             + (pong == 0x1122334455667788L ? " MATCH" : " MISMATCH"));
-                        System.out.println("PING DONE");
-                        System.out.flush();
+                        say("PING DONE");
                         finished = true;
                     }
                 }
@@ -154,14 +171,14 @@ public class MCPingInProc26 {
                 // the sandbox's optimistic connect fails at the first read
                 // with ENOTCONN when the port is not open yet: drop the
                 // socket; the next pass retries with a fresh one.
-                System.out.println("[ping-ioerr] n=" + attempts + " " + e);
-                System.out.flush();
+                say("[ping-ioerr] n=" + attempts + " " + e);
                 try { if (sock != null) sock.close(); } catch (IOException ignore) {}
                 sock = null;
                 in = null;
                 acc.reset();
             } catch (Exception e) {
-                System.out.println("ping-loop error: " + e);
+                say("ping-loop error: " + e);
+                e.printStackTrace(System.out);
                 System.out.flush();
                 finished = true;
             }

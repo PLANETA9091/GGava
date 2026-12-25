@@ -3360,6 +3360,27 @@ pub(crate) fn thread_noop_obj(_vm: &mut Vm, args: &[Value]) -> Result<Value, Thr
 /// task/restraint machinery our native core does not model).
 pub(crate) fn thread_run(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
+    // b254: a Thread subclass that DECLARES run() must reach its own body.
+    // This native is registered on java/lang/Thread, so a serve pass that
+    // resolves "run" on a subclass instance lands here and previously fell
+    // straight through to the target field (null for subclasses) — the
+    // in-process ping probe's Thread-subclass body never executed.
+    let nid = vm.sid("run");
+    let did = vm.sid("()V");
+    let class_idx = ggava_runtime::interp::runtime_class_of_ref(vm, this)?;
+    let declared = {
+        let cls = vm.classes.get(class_idx);
+        let hit = cls.method_index.get(&(nid, did)).map(|&idx| cls.methods[idx as usize]);
+        if std::env::var("GGAVA_TRUN_DBG").is_ok() {
+            let mlen = cls.method_index.len();
+            eprintln!("[trun] cls={} midx={mlen} hit={}", cls.name.as_ref(), hit.is_some());
+        }
+        hit
+    };
+    if let Some(slot) = declared {
+        interp::call_slot(vm, slot, &[Value::Ref(this)])?;
+        return Ok(Value::null());
+    }
     let target = get_field_value_local_st(vm, this, "target", "Ljava/lang/Runnable;");
     if let Value::Ref(r) = target {
         if r != ggava_runtime::NULL {
@@ -3558,12 +3579,18 @@ pub(crate) fn serve_pending_bodies(vm: &mut Vm) -> Result<Value, Throw> {
         .collect();
     for (t, runnable, started, done) in recs {
         if !started || done || t == vm.current_thread {
+            if std::env::var("GGAVA_SERVE_SKIP").is_ok() {
+                eprintln!("[skip1] t={:x} started={started} done={done} cur={:x}", t, vm.current_thread);
+            }
             continue;
         }
         // A body already on the stack (this very park may sit INSIDE it) must
         // not be re-run from scratch: skip it and let its park return so it
         // resumes where it suspended.
         if vm.running_bodies.contains(&t) {
+            if std::env::var("GGAVA_SERVE_SKIP").is_ok() {
+                eprintln!("[skip2] t={:x} in running_bodies", t);
+            }
             continue;
         }
         // Daemon bodies are infinite idle loops on HotSpot (CleanerImpl,
@@ -3581,6 +3608,9 @@ pub(crate) fn serve_pending_bodies(vm: &mut Vm) -> Result<Value, Throw> {
         // override, so scheduling them cannot hold the VM hostage
         // (b186: daemon skip left accept unarmed forever).
         if daemon && !runnable_is_loop_body(vm, runnable) {
+            if std::env::var("GGAVA_SERVE_SKIP").is_ok() {
+                eprintln!("[skip3] t={:x} daemon=true not-loop-body", t);
+            }
             continue;
         }
         if std::env::var("GGAVA_BOOT_DBG").is_ok() {
@@ -16652,7 +16682,7 @@ fn runnable_is_loop_body(vm: &ggava_runtime::Vm, r: ggava_runtime::Ref) -> bool 
             // connect/read step per serve pass, so the server boot (a
             // long-running body) progresses between passes.
             n == "io/netty/util/internal/ThreadExecutorMap$2"
-                || n == "MCPingInProc26$PingLoop"
+                || n == "MCPingInProc26$PingThread"
         }
         _ => false,
     }

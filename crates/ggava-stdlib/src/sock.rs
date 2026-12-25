@@ -716,7 +716,41 @@ pub(crate) fn sockdisp_read0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     let addr = args[2].as_long();
     let len = args[3].as_int().max(0) as usize;
     let mut buf = vec![0u8; len];
-    let n = unsafe { read(fd, buf.as_mut_ptr(), len) };
+    // b254: a blocking-fd read must not wedge the whole cooperative VM for
+    // the duration of the wait. Netty's event-loop sockets are O_NONBLOCK —
+    // their EAGAIN is the documented protocol and returns -1 immediately.
+    // Blocking sockets (Socket.getInputStream in the in-process ping probe)
+    // previously starved the very bodies that must run to produce the data:
+    // the server's accept loop could only run inside its own epoll_wait
+    // slots while the client's read held the interpreter. Loop with 20ms
+    // readiness slices on a throwaway epoll (poll(2) is unreliable in this
+    // sandbox — fd_ready's pattern is the proven shape) plus a body-serving
+    // pass between attempts, bounded by a 10s deadline.
+    let nonblock = {
+        let fl = unsafe { fcntl(fd, F_GETFL, 0) };
+        fl >= 0 && (fl & O_NONBLOCK) != 0
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut n = unsafe { read(fd, buf.as_mut_ptr(), len) };
+    let mut rerr = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+    if n < 0 && (rerr == 11 || rerr == 4) && !nonblock {
+        while std::time::Instant::now() < deadline {
+            let ep = unsafe { epoll_create1(0) };
+            if ep >= 0 {
+                let mut ev = EPollEventRaw { events: 1, data: fd as u64 };
+                unsafe { epoll_ctl(ep, 1, fd, &mut ev) };
+                let mut evs = [EPollEventRaw { events: 0, data: 0 }; 2];
+                unsafe { epoll_wait(ep, evs.as_mut_ptr(), 2, 20) };
+                unsafe { close(ep) };
+            }
+            crate::jdk25::serve_pending_bodies(vm)?;
+            n = unsafe { read(fd, buf.as_mut_ptr(), len) };
+            rerr = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            if n >= 0 || (rerr != 11 && rerr != 4) {
+                break;
+            }
+        }
+    }
     if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
         if n > 0 {
             let back: Vec<String> = buf[..n as usize].iter().map(|b| format!("{b:02x}")).collect();
@@ -753,7 +787,19 @@ pub(crate) fn sockdisp_write0(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
     }
     let n = unsafe { write(fd, buf.as_ptr(), buf.len()) };
     if n < 0 {
-        return Ok(Value::Int(-1));
+        // b254: the JDK's interpreted write loop (NioSocketImpl.write)
+        // treats the dispatcher's return as a byte count and assumes it is
+        // never negative (the real nd.write throws instead). Returning -1
+        // made pos += -1 and the next chunk (len+1) trip
+        // Objects.checkFromIndexSize with from=-1 — the ping probe's
+        // "Range [-1, 21 + 20)" IndexOutOfBounds. A failed write must
+        // throw, exactly like the real dispatcher.
+        let err = std::io::Error::last_os_error();
+        return Err(ggava_runtime::helpers::throw_new(
+            vm,
+            "java/io/IOException",
+            Some(&format!("write failed on fd={}: {}", fd, err)),
+        ));
     }
     Ok(Value::Int(n as i32))
 }
@@ -918,6 +964,14 @@ pub(crate) fn epoll_wait_nat(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     let timeout = args[4].as_int().clamp(0, 100);
     let mut evs = vec![EPollEventRaw::default(); num as usize];
     let n = unsafe { epoll_wait(epfd, evs.as_mut_ptr(), num, timeout) };
+    if n == 0 {
+        // b254: the wait timed out with nothing ready. The calling loop
+        // (netty's select) re-runs immediately and would spin inside its
+        // serve slot forever, starving every other rec. Serve pending
+        // bodies here so the cooperative scheduler advances during the
+        // loop's idle waits.
+        crate::jdk25::serve_pending_bodies(vm)?;
+    }
     if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
         let callers: Vec<String> = vm.capture_frames_structured().into_iter()
             .take(6).map(|(c, m, _, _, _)| format!("{c}.{m}")).collect();

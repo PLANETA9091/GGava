@@ -281,7 +281,12 @@ pub fn drain_non_daemon_threads(vm: &mut Vm) {
                 match vm.heap.get(runnable) {
                     Some(Obj::Instance { class, .. }) => {
                         let n: &str = &vm.classes.get(*class).name;
+                        // Keep in sync with runnable_is_loop_body in
+                        // ggava-stdlib/jdk25.rs: the in-process ping probe's
+                        // state-machine body must stay schedulable here too,
+                        // else this drain marks it done after one pass.
                         n == "io/netty/util/internal/ThreadExecutorMap$2"
+                            || n == "MCPingInProc26$PingThread"
                     }
                     _ => false,
                 }
