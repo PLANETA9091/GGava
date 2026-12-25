@@ -833,7 +833,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         // cooperative body-runner must cover both descriptors.
         ("join", "(J)V", thread_join),
         ("join", "(J)V", thread_join),
-        ("sleep", "(J)V", thread_sleep),
+        ("sleep", "(J)V", thread_sleep_drain),
         ("currentThread", "()Ljava/lang/Thread;", thread_current),
         ("getThreadGroup", "()Ljava/lang/ThreadGroup;", thread_get_thread_group),
         ("isAlive", "()Z", thread_is_alive),
@@ -3406,7 +3406,6 @@ pub(crate) fn thread_join(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
 /// reentrancy: a body that parks itself mid-run does not recurse.
 pub(crate) fn unsafe_park(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
     use std::sync::atomic::{AtomicBool, Ordering};
-    static IN_PARK_DRAIN: AtomicBool = AtomicBool::new(false);
     if IN_PARK_DRAIN.swap(true, Ordering::SeqCst) {
         return Ok(Value::null());
     }
@@ -3463,6 +3462,39 @@ pub(crate) fn unsafe_park(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> 
             }
         }
     }
+    serve_pending_bodies(vm)?;
+    IN_PARK_DRAIN.store(false, Ordering::SeqCst);
+    Ok(Value::null())
+}
+
+/// ForkJoinPool.execute: same cooperative-inline treatment as
+/// ThreadPoolExecutor.execute. CompletableFuture's internal AsyncPool
+/// (default executor for supplyAsync/runAsync without an explicit executor)
+/// extends ForkJoinPool; its submissions otherwise queue forever with no
+/// worker thread to take them.
+pub(crate) fn fjp_execute(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let task = args[1].as_ref();
+    if task == ggava_runtime::NULL {
+        return Ok(Value::null());
+    }
+    let r = ggava_runtime::interp::call_virtual_general_st(vm, task, "run", "()V", &[Value::Ref(task)]);
+    if let Err(th) = r {
+        let (header, trace) = ggava_runtime::helpers::jdk25_throwable_report(vm, th.exc);
+        eprintln!("Exception in thread \"common pool\" {header}");
+        eprint!("{trace}");
+        vm.flush_err();
+    }
+    Ok(Value::null())
+}
+
+/// Serve every started-but-unfinished thread body once (b253): the same
+/// cooperative serving the park does. thread_sleep calls this so the MC
+/// server thread's idle loop (Thread.sleep between ticks) keeps the netty
+/// event loops fed — a no-op sleep starved them and no ping ever got a
+/// response after PORT_OPEN.
+static IN_PARK_DRAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn serve_pending_bodies(vm: &mut Vm) -> Result<Value, Throw> {
     let recs: Vec<(ggava_runtime::Ref, ggava_runtime::Ref, bool, bool)> = vm
         .thread_recs
         .iter()
@@ -3516,33 +3548,24 @@ pub(crate) fn unsafe_park(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> 
             vm.flush_err();
         }
     }
-    IN_PARK_DRAIN.store(false, Ordering::SeqCst);
     Ok(Value::null())
 }
 
-/// ForkJoinPool.execute: same cooperative-inline treatment as
-/// ThreadPoolExecutor.execute. CompletableFuture's internal AsyncPool
-/// (default executor for supplyAsync/runAsync without an explicit executor)
-/// extends ForkJoinPool; its submissions otherwise queue forever with no
-/// worker thread to take them.
-pub(crate) fn fjp_execute(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
-    let task = args[1].as_ref();
-    if task == ggava_runtime::NULL {
-        return Ok(Value::null());
+/// Thread.sleep: bounded real slice + one body-serving pass.
+pub(crate) fn thread_sleep_drain(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let ms = args[1].as_long().max(0).min(50);
+    if !IN_PARK_DRAIN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        let r = serve_pending_bodies(vm);
+        IN_PARK_DRAIN.store(false, std::sync::atomic::Ordering::SeqCst);
+        r?;
     }
-    let r = ggava_runtime::interp::call_virtual_general_st(vm, task, "run", "()V", &[Value::Ref(task)]);
-    if let Err(th) = r {
-        let (header, trace) = ggava_runtime::helpers::jdk25_throwable_report(vm, th.exc);
-        eprintln!("Exception in thread \"common pool\" {header}");
-        eprint!("{trace}");
-        vm.flush_err();
+    if ms > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(ms as u64));
     }
     Ok(Value::null())
 }
 
-pub(crate) fn thread_sleep(_vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
-    Ok(Value::null())
-}
+
 
 /// ThreadPoolExecutor.execute(Runnable) runs the task INLINE in this
 /// cooperative single-thread VM: the pool worker's body would otherwise sit

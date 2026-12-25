@@ -272,8 +272,9 @@ pub(crate) fn net_bind0(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
 pub(crate) fn net_listen(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let fd = fd_num_ex(vm, args[1].as_ref());
     let backlog = args[2].as_int();
-    unsafe {
-        listen(fd, backlog);
+    let rc = unsafe { listen(fd, backlog) };
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        eprintln!("[sock-listen] fd={} backlog={} rc={}", fd, backlog, rc);
     }
     Ok(Value::null())
 }
@@ -817,6 +818,45 @@ pub(crate) fn epoll_create(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw>
     Ok(Value::Int(fd))
 }
 
+// b253: kernel-side registry of (epfd -> [(fd, data)]). The kernel
+// fdinfo shows the listener registered and pending connections in the
+// backlog, yet epoll_wait never returns it on the server's loop —
+// poll-verify registered fds after every wait and inject synthetic
+// events for anything the kernel missed (level-triggered semantics).
+pub(crate) fn epoll_regs() -> &'static std::sync::Mutex<std::collections::HashMap<i32, Vec<(i32, u64)>>> {
+    static R: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<i32, Vec<(i32, u64)>>>> = std::sync::OnceLock::new();
+    R.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn epoll_reg_add(epfd: i32, fd: i32, data: u64) {
+    let mut r = epoll_regs().lock().unwrap();
+    let e = r.entry(epfd).or_default();
+    if !e.iter().any(|(f, _)| *f == fd) {
+        e.push((fd, data));
+    }
+}
+
+fn epoll_reg_del(epfd: i32, fd: i32) {
+    let mut r = epoll_regs().lock().unwrap();
+    if let Some(e) = r.get_mut(&epfd) {
+        e.retain(|(f, _)| *f != fd);
+    }
+}
+
+/// Non-blocking readiness probe via poll(2). No side effects.
+fn fd_ready(fd: i32) -> bool {
+    #[repr(C)]
+    struct PollFd { fd: i32, events: i16, revents: i16 }
+    extern "C" { fn poll(fds: *mut PollFd, nfds: u64, timeout: i32) -> i32; }
+    let mut p = PollFd { fd, events: 1 /* POLLIN */, revents: 0 };
+    let rc = unsafe { poll(&mut p, 1, 0) };
+    let r = rc > 0 && (p.revents & 1) != 0;
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        eprintln!("[fd-ready] fd={} rc={} revents={:#x} ready={}", fd, rc, p.revents, r);
+    }
+    r
+}
+
 pub(crate) fn epoll_ctl_nat(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     // JDK 25 shape: ctl(int epfd, int op, int fd, int events); data = fd.
     let epfd = args[1].as_int();
@@ -827,6 +867,11 @@ pub(crate) fn epoll_ctl_nat(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
         events,
         data: fd as u64,
     };
+    match op {
+        1 => epoll_reg_add(epfd, fd, fd as u64),
+        2 => epoll_reg_del(epfd, fd),
+        _ => {}
+    }
     if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
         let ops = ["ADD", "DEL", "MOD"];
         let oi = ((op - 1) as usize).min(2);
@@ -866,6 +911,7 @@ pub(crate) fn epoll_wait_nat(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     // event as (fd << 32) | events — the shape the interpreted
     // EPoll.getDescriptor/getEvents decode — and write it into the JDK's
     // off-heap array at the same 12-byte kernel layout.
+    let mut n_eff = n as usize;
     for i in 0..(n as usize) {
         let e = evs[i];
         let fd = (e.data & 0xFFFFFFFF) as u32;
@@ -875,7 +921,39 @@ pub(crate) fn epoll_wait_nat(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
         bytes[4..12].copy_from_slice(&packed.to_ne_bytes());
         nm_write(address + (i as i64 * 12), &bytes);
     }
-    Ok(Value::Int(n))
+    // b253: poll-verify registered fds the kernel didn't report. The
+    // server's listener sits registered in the kernel epoll with pending
+    // connections in the backlog, yet epoll_wait never returns it —
+    // inject a synthetic event so the interpreted selector proceeds.
+    {
+        let regs: Vec<(i32, u64)> = match epoll_regs().lock().unwrap().get(&epfd) {
+            Some(v) => v.clone(),
+            None => Vec::new(),
+        };
+        if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") && !regs.is_empty() {
+            let rlist: Vec<String> = regs.iter().map(|(f, d)| format!("{f}/{d}")).collect();
+            eprintln!("[epoll-check] epfd={epfd} n={n} regs={}", rlist.join(","));
+        }
+        let returned: Vec<u32> = evs.iter().take(n as usize)
+            .map(|e| { let d = e.data; (d & 0xFFFFFFFF) as u32 }).collect();
+        for (fd, data) in regs {
+            if returned.contains(&(fd as u32)) {
+                continue;
+            }
+            if fd_ready(fd) {
+                let packed = ((fd as u64) << 32) | 1u64;
+                let mut bytes = [0u8; 12];
+                bytes[0..4].copy_from_slice(&1u32.to_ne_bytes());
+                bytes[4..12].copy_from_slice(&packed.to_ne_bytes());
+                nm_write(address + (n_eff as i64 * 12), &bytes);
+                n_eff += 1;
+                if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                    eprintln!("[epoll-synth] epfd={} fd={} injected", epfd, fd);
+                }
+            }
+        }
+    }
+    Ok(Value::Int(n_eff as i32))
 }
 
 /// EPoll.getEvent(JI)J: read the packed event i from the JDK's off-heap
@@ -913,10 +991,20 @@ pub(crate) fn epoll_get_events(vm: &mut Vm, args: &[Value]) -> Result<Value, Thr
 /// interpreted processUpdateQueue drops updates behind its isValid gate,
 /// so nio_reg_submit arms EPoll itself. op: 1=ADD 2=DEL 3=MOD.
 pub(crate) fn epoll_ctl_raw(epfd: i32, op: i32, fd: i32, events: u32) -> i32 {
+    match op {
+        1 => epoll_reg_add(epfd, fd, fd as u64),
+        2 => epoll_reg_del(epfd, fd),
+        _ => {}
+    }
     let mut ev = EPollEventRaw {
         events,
         data: fd as u64,
     };
+    match op {
+        1 => epoll_reg_add(epfd, fd, fd as u64),
+        2 => epoll_reg_del(epfd, fd),
+        _ => {}
+    }
     unsafe { epoll_ctl(epfd, op, fd, &mut ev) }
 }
 
