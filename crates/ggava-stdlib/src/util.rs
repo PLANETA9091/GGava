@@ -817,6 +817,63 @@ pub(crate) fn hm_put(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     Ok(Value::Ref(old))
 }
 
+/// NavigableMap entry family on the HashMap substitute (b249): GGava
+/// substitutes java.util.concurrent.ConcurrentSkipListMap with HashMap,
+/// but IOWorker.storePendingChunk calls pollFirstEntry() on it — the
+/// receiver is a HashMap with no such method and the chunk-store worker
+/// died with IncompatibleClassChangeError on every chunk write (b241-b250
+/// boot stall at PlayerSpawnFinder.getLevelRespawnPos -> managedBlock).
+/// These four mirror the ConcurrentSkipListMap semantics over the side
+/// store: iter_order's first/last live entry, removed when polling.
+fn hm_entry_obj(vm: &mut Vm, key: ggava_runtime::Ref, val: ggava_runtime::Ref) -> Result<Value, Throw> {
+    let ci = vm.resolve_class("java/util/AbstractMap$SimpleImmutableEntry")
+        .map_err(|_| throw_new(vm, "java/lang/InternalError", Some("SimpleImmutableEntry missing")))?;
+    let obj = ggava_runtime::interp::alloc_special(vm, ci);
+    crate::jdk25::sh_set_field_st(vm, obj, "key", "Ljava/lang/Object;", Value::Ref(key))?;
+    crate::jdk25::sh_set_field_st(vm, obj, "value", "Ljava/lang/Object;", Value::Ref(val))?;
+    Ok(Value::Ref(obj))
+}
+
+fn hm_edge_entry(vm: &mut Vm, args: &[Value], last: bool, remove: bool) -> Result<Value, Throw> {
+    let this = args[0].as_ref();
+    let order = hm::iter_order(vm, this);
+    let idx = if last { order.last().copied() } else { order.first().copied() };
+    let Some(idx) = idx else { return Ok(Value::null()) };
+    let (key, val) = {
+        match vm.heap.get_mut(this) {
+            Some(ggava_runtime::Obj::HashMap { entries, .. }) => {
+                let e = &entries[idx];
+                (e.key, e.val)
+            }
+            _ => return Ok(Value::null()),
+        }
+    };
+    if key == ggava_runtime::NULL || val == ggava_runtime::NULL {
+        return Ok(Value::null());
+    }
+    if remove {
+        let hash = call_hash_code(vm, key)?;
+        let _ = hm::remove(vm, this, hash, key)?;
+    }
+    hm_entry_obj(vm, key, val)
+}
+
+pub(crate) fn hm_poll_first_entry(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    hm_edge_entry(vm, args, false, true)
+}
+
+pub(crate) fn hm_poll_last_entry(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    hm_edge_entry(vm, args, true, true)
+}
+
+pub(crate) fn hm_first_entry(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    hm_edge_entry(vm, args, false, false)
+}
+
+pub(crate) fn hm_last_entry(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    hm_edge_entry(vm, args, true, false)
+}
+
 pub(crate) fn hm_put_all(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let this = args[0].as_ref();
     let m = args[1].as_ref();
@@ -878,6 +935,21 @@ pub(crate) fn chm_put_val(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
 
 pub(crate) fn hm_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let key = args[1].as_ref();
+    // b252: fdToKey.get(fd) visibility — the interpreted processEvents
+    // looks up ready fds through this native; print small-int keys.
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        if let Some(Obj::Instance { class, .. }) = vm.heap.get(key) {
+            let cn = vm.classes.get(*class).name.to_string();
+            if cn == "java/lang/Integer" {
+                if let Some(v) = crate::jdk25::get_inst_field_st(vm, key, "value", "I") {
+                    let iv = v.as_int();
+                    if (0..16).contains(&iv) {
+                        eprintln!("[hm-get] fd={iv} map={}", args[0].as_ref());
+                    }
+                }
+            }
+        }
+    }
     if std::env::var("GGAVA_DBG").ok().as_deref() == Some("1") {
         let kdesc = match args[1] {
             Value::Ref(r) => match vm.heap.get(r) {

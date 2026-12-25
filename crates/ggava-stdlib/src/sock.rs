@@ -44,11 +44,14 @@ struct SockaddrIn {
 /// register data from OUR pad field (0), so every returned event carried
 /// fd=0 and the interpreted EPollSelectorImpl matched no key — SockSel26:
 /// raw epoll fired (n=1, fd readable) but selected=0.
-#[repr(C)]
+/// Kernel ABI: sizeof(struct epoll_event) = 12 on x86_64 linux —
+/// {__u32 events; __u64 data} is PACKED (data at offset 4). The old
+/// 16-byte padded struct made every ctl store data = fd<<32 and misread
+/// event 2+ of every wait (b251-acc18 raw bytes).
+#[repr(C, packed(1))]
 #[derive(Default, Clone, Copy)]
 struct EPollEventRaw {
     events: u32,
-    _pad: u32,
     data: u64,
 }
 
@@ -809,7 +812,6 @@ pub(crate) fn epoll_ctl_nat(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw>
     let events = args[4].as_int() as u32;
     let mut ev = EPollEventRaw {
         events,
-        _pad: 0,
         data: fd as u64,
     };
     if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
@@ -842,30 +844,56 @@ pub(crate) fn epoll_wait_nat(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
     }
     if n > 0 && std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
         let fds: Vec<String> = evs.iter().take(n as usize)
-            .map(|e| format!("{:x}/{}", e.data, e.events)).collect();
+            .map(|e| { let d = e.data; let v = e.events; format!("fd={}/ev={}", (d & 0xFFFFFFFF) as u32, v) })
+            .collect();
         eprintln!("[epoll] epfd={} n={} fds={}", epfd, n, fds.join(","));
     }
-    // Kernel-ABI layout: 16 bytes/event, data at offset 8 — the JDK's
-    // eventSize/dataOffset queries (b240) must match, and the events land
-    // in the JDK's off-heap array at `address`.
-    for (i, e) in evs.iter().take(n as usize).enumerate() {
-        let mut bytes = [0u8; 16];
+    // Kernel ABI (b252): struct epoll_event is 12 BYTES (packed), data at
+    // offset 4. The kernel stored data = fd (set by ctl). Re-pack each
+    // event as (fd << 32) | events — the shape the interpreted
+    // EPoll.getDescriptor/getEvents decode — and write it into the JDK's
+    // off-heap array at the same 12-byte kernel layout.
+    for i in 0..(n as usize) {
+        let e = evs[i];
+        let fd = (e.data & 0xFFFFFFFF) as u32;
+        let packed = ((fd as u64) << 32) | (e.events as u64);
+        let mut bytes = [0u8; 12];
         bytes[0..4].copy_from_slice(&e.events.to_ne_bytes());
-        bytes[8..16].copy_from_slice(&e.data.to_ne_bytes());
-        nm_write(address + (i as i64 * 16), &bytes);
-    }
-    if n > 0 && std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
-        let mut back = [0u8; 16];
-        {
-            let mut mem = crate::jdk25::native_mem().lock().unwrap();
-            let i = crate::jdk25::nm_idx(address as u64);
-            if i + 16 <= mem.len() {
-                back.copy_from_slice(&mem[i..i + 16]);
-            }
-        }
-        eprintln!("[epoll-back] addr={:x} bytes={:02x?}", address, back);
+        bytes[4..12].copy_from_slice(&packed.to_ne_bytes());
+        nm_write(address + (i as i64 * 12), &bytes);
     }
     Ok(Value::Int(n))
+}
+
+/// EPoll.getEvent(JI)J: read the packed event i from the JDK's off-heap
+/// array (12-byte kernel layout, data at offset 4). The interpreted
+/// processEvents calls this for every returned event (b252: these three
+/// natives were unregistered and silently returned 0 — no event ever
+/// decoded, so the listener key was never looked up).
+pub(crate) fn epoll_get_event(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // getEvent(long address, int i)
+    let address = args[1].as_long();
+    let i = args[2].as_int();
+    let off = address + (i as i64) * 12 + 4;
+    let mut b = [0u8; 8];
+    {
+        let mem = crate::jdk25::native_mem().lock().unwrap();
+        let idx = crate::jdk25::nm_idx(off as u64);
+        if idx + 8 <= mem.len() {
+            b.copy_from_slice(&mem[idx..idx + 8]);
+        }
+    }
+    Ok(Value::Long(u64::from_le_bytes(b) as i64))
+}
+
+pub(crate) fn epoll_get_descriptor(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // getDescriptor(long packed) = (int)(packed >> 32)
+    Ok(Value::Int((args[1].as_long() >> 32) as i32))
+}
+
+pub(crate) fn epoll_get_events(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    // getEvents(long packed) = (int)(packed & 0xFFFFFFFF)
+    Ok(Value::Int((args[1].as_long() & 0xFFFFFFFF) as i32))
 }
 
 /// Direct kernel arm for netty's deferred interest updates (b240): the
@@ -874,15 +902,14 @@ pub(crate) fn epoll_wait_nat(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
 pub(crate) fn epoll_ctl_raw(epfd: i32, op: i32, fd: i32, events: u32) -> i32 {
     let mut ev = EPollEventRaw {
         events,
-        _pad: 0,
         data: fd as u64,
     };
     unsafe { epoll_ctl(epfd, op, fd, &mut ev) }
 }
 
 pub(crate) fn epoll_event_size(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
-    // real kernel ABI (b240): sizeof(struct epoll_event) = 16
-    Ok(Value::Int(16))
+    // real kernel ABI (b252): sizeof(struct epoll_event) = 12 (packed)
+    Ok(Value::Int(12))
 }
 
 pub(crate) fn epoll_events_offset(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
@@ -890,8 +917,8 @@ pub(crate) fn epoll_events_offset(vm: &mut Vm, _args: &[Value]) -> Result<Value,
 }
 
 pub(crate) fn epoll_data_offset(vm: &mut Vm, _args: &[Value]) -> Result<Value, Throw> {
-    // offsetof(struct epoll_event, data) = 8 (b240)
-    Ok(Value::Int(8))
+    // offsetof(struct epoll_event, data) = 4 (packed, b252)
+    Ok(Value::Int(4))
 }
 
 

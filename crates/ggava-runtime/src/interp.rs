@@ -1808,6 +1808,29 @@ pub fn itable_lookup_for(vm: &mut Vm, recv: Ref, nid: Sid, did: Sid) -> Result<M
         }
     }
 
+    // b251: last-chance native lookup on the receiver class. Native
+    // overrides are normally merged into the vtable at class load, but
+    // only for methods the classfile DECLARES. A native registered for a
+    // method the substituted class doesn't declare (HashMap substitute of
+    // ConcurrentSkipListMap answering pollFirstEntry for IOWorker) never
+    // reached the vtable and every such site threw ICCE. Resolve it here.
+    {
+        let rcls = vm.classes.get(class_idx).name.clone();
+        if let Some(ov) = vm.native_overrides.get(rcls.as_ref()) {
+            let okey = (vm.name_int(nid).to_string(), vm.name_int(did).to_string());
+            if let Some(&nk) = ov.get(&okey) {
+                return Ok(MSlot {
+                    class_idx,
+                    method_idx: 0,
+                    flags: ggava_classfile::acc::PUBLIC,
+                    name_id: nid,
+                    desc_id: did,
+                    kind: nk,
+                });
+            }
+        }
+    }
+
     Err(throw_new(
         vm,
         "java/lang/IncompatibleClassChangeError",

@@ -455,6 +455,12 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
 
     // ---------- java/util/HashMap ----------
     add(&mut t, "java/util/HashMap", &[
+        // b249: the ConcurrentSkipListMap substitute must answer the
+        // NavigableMap entry family (IOWorker.storePendingChunk).
+        ("pollFirstEntry", "()Ljava/util/Map$Entry;", hm_poll_first_entry),
+        ("pollLastEntry", "()Ljava/util/Map$Entry;", hm_poll_last_entry),
+        ("firstEntry", "()Ljava/util/Map$Entry;", hm_first_entry),
+        ("lastEntry", "()Ljava/util/Map$Entry;", hm_last_entry),
         ("<init>", "()V", hm_init),
         ("<init>", "(I)V", hm_init),
         ("<init>", "(IF)V", hm_init),
@@ -1290,6 +1296,10 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
     // static newTaskQueue0(int) (PlatformDependent.newMpscQueue) — the Mpsc
     // path we must not take. Override both here (for the static form args[0]
     // IS the capacity, args.len()==1 -> our native uses i32::MAX).
+    // b240: trace SelectionKeyImpl.isValid (see sk_is_valid).
+    add(&mut t, "sun/nio/ch/SelectionKeyImpl", &[
+        ("isValid", "()Z", sk_is_valid),
+    ]);
     // b240: force netty's NIO interest arming (see nio_reg_submit).
     add(&mut t, "io/netty/channel/nio/NioIoHandler$DefaultNioRegistration", &[
         ("submit", "(Lio/netty/channel/IoOps;)J", nio_reg_submit),
@@ -2289,6 +2299,11 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("create", "()I", sock::epoll_create),
         ("ctl", "(IIII)I", sock::epoll_ctl_nat),
         ("wait", "(IJII)I", sock::epoll_wait_nat),
+        // b252: the event decode chain (unregistered before -> all events
+        // decoded as fd=0/ev=0 and every ready fd was skipped).
+        ("getEvent", "(JI)J", sock::epoll_get_event),
+        ("getDescriptor", "(J)I", sock::epoll_get_descriptor),
+        ("getEvents", "(J)I", sock::epoll_get_events),
     ]);
     add(&mut t, "sun/nio/ch/IOUtil", &[
         ("load", "()V", load_library_noop),
@@ -4328,7 +4343,7 @@ fn sh_set_field(vm: &mut Vm, r: Ref, name: &str, desc: &str, v: Value) -> Result
 }
 
 /// Literal-name setter variant (sid_static memo — see get_field_value_local_st).
-fn sh_set_field_st(vm: &mut Vm, r: Ref, name: &'static str, desc: &'static str, v: Value) -> Result<(), Throw> {
+pub(crate) fn sh_set_field_st(vm: &mut Vm, r: Ref, name: &'static str, desc: &'static str, v: Value) -> Result<(), Throw> {
     let key = (vm.sid_static(name), vm.sid_static(desc));
     sh_set_field_key(vm, r, key, v, name)
 }
@@ -13265,6 +13280,22 @@ pub(crate) fn stee_confirm_shutdown(vm: &mut Vm, args: &[Value]) -> Result<Value
 /// (every isolated probe was green: SockSel26/SockRepl26/SockAtt26/Sock2p26).
 /// This override forces the interest set through the interpreted
 /// SelectionKeyImpl.interestOps (which also runs setEventOps -> EPoll ctl).
+/// Trace-selectionKeyImpl.isValid (b240 diagnosis): processUpdateQueue
+/// drops updates behind `key.isValid()` — if the netty-flow key's valid
+/// flag is false at flush time, the listener never reaches EPoll. This
+/// native passes the field through unchanged but prints every call.
+pub(crate) fn sk_is_valid(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    let recv = args[0].as_ref();
+    let valid = match get_inst_field_st(vm, recv, "valid", "Z") {
+        Some(v) => v.as_int(),
+        None => -1,
+    };
+    if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+        eprintln!("[sk-valid] key={recv:x} valid={valid}");
+    }
+    Ok(Value::Int(if valid == 1 { 1 } else { 0 }))
+}
+
 pub(crate) fn nio_reg_submit(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let recv = args[0].as_ref();
     let ops_obj = args[1].as_ref();
@@ -13391,8 +13422,19 @@ pub(crate) fn nio_reg_submit(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
                                     if let Some(Value::Int(epfd)) =
                                         get_inst_field_st(vm, sel, "epfd", "I")
                                     {
-                                        let rc = crate::sock::epoll_ctl_raw(epfd, 3, fd, ev);
-                                        if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                                        // MOD first; on ENOENT (the fd was
+                                        // never ADDed — the interpreted
+                                        // processUpdateQueue gate dropped the
+                                        // initial registration) fall back to
+                                        // ADD. This is what actually puts the
+                                        // listener into the epoll set.
+                                        let mut rc = crate::sock::epoll_ctl_raw(epfd, 3, fd, ev);
+                                        if rc < 0 {
+                                            rc = crate::sock::epoll_ctl_raw(epfd, 1, fd, ev);
+                                            if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
+                                                eprintln!("[nio-arm] ADD fallback epfd={epfd} fd={fd} ev={ev} rc={rc}");
+                                            }
+                                        } else if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
                                             eprintln!("[nio-arm] MOD epfd={epfd} fd={fd} ev={ev} rc={rc}");
                                         }
                                     } else if std::env::var("GGAVA_OVR").ok().as_deref() == Some("1") {
@@ -13569,8 +13611,10 @@ pub(crate) fn drain_netty_once(vm: &mut Vm) -> bool {
         // were pending, and the accept never dispatched. A second pass
         // re-selects with the interest armed -> the key enters the netty
         // selectedKeys set -> accept fires.
-        stee_reset_shut(vm, exec);
-        let _ = interp::call_virtual_general_st(vm, exec, "run", "()V", &[Value::Ref(exec)]);
+        if std::env::var("GGAVA_DRAIN2").ok().as_deref() == Some("1") {
+            stee_reset_shut(vm, exec);
+            let _ = interp::call_virtual_general_st(vm, exec, "run", "()V", &[Value::Ref(exec)]);
+        }
         vm.boot_thread = saved_boot;
         vm.current_thread = saved_cur;
         ran = true;
@@ -13926,14 +13970,20 @@ pub(crate) fn promise_is_done(vm: &mut Vm, args: &[Value]) -> Result<Value, Thro
                     // so the listener key stayed interest-0 while its event
                     // was pending and the accept never dispatched. The second
                     // pass re-selects with the interest armed.
-                    stee_reset_shut(vm, exec);
-                    let _ = interp::call_virtual_general_st(
-                        vm,
-                        exec,
-                        "run",
-                        "()V",
-                        &[Value::Ref(exec)],
-                    );
+                    // b240: guarded by GGAVA_DRAIN2 (b244-b246 OOM: the
+                    // unconditional second pass doubled the bootstrap's
+                    // per-check loop work and the worldgen grind OOMed the
+                    // 4GB sandbox at ~2.4GB RSS).
+                    if std::env::var("GGAVA_DRAIN2").ok().as_deref() == Some("1") {
+                        stee_reset_shut(vm, exec);
+                        let _ = interp::call_virtual_general_st(
+                            vm,
+                            exec,
+                            "run",
+                            "()V",
+                            &[Value::Ref(exec)],
+                        );
+                    }
                     if pn % 50 == 0 && std::env::var("GGAVA_BOOT_DBG").is_ok() {
                         let qsz2 = match get_inst_field_st(vm, exec, "taskQueue", "Ljava/util/Queue;") {
                             Some(Value::Ref(qr)) => match interp::call_virtual_general_st(vm, qr, "size", "()I", &[Value::Ref(qr)]) {
