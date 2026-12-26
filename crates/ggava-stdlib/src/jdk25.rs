@@ -2385,7 +2385,7 @@ fn overrides() -> HashMap<String, HashMap<(String, String), MethodKind>> {
         ("get", "(Ljava/io/FileDescriptor;)I", fdacc_get),
         ("setAppend", "(Ljava/io/FileDescriptor;Z)V", fdacc_set_append),
         ("getAppend", "(Ljava/io/FileDescriptor;)Z", fdacc_get_append),
-        ("close", "(Ljava/io/FileDescriptor;)V", thread_noop),
+        ("close", "(Ljava/io/FileDescriptor;)V", fd_close_real),
         ("registerCleanup", "(Ljava/io/FileDescriptor;)V", thread_noop),
         ("registerCleanup", "(Ljava/io/FileDescriptor;Ljdk/internal/ref/PhantomCleanable;)V", thread_noop),
         ("unregisterCleanup", "(Ljava/io/FileDescriptor;)V", thread_noop),
@@ -8022,6 +8022,28 @@ pub(crate) fn unixnd_readdir(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw
 /// fd number from a FileDescriptor ref (fdacc_set stores it).
 pub(crate) fn fd_num_of(fd_ref: ggava_runtime::Ref) -> i32 {
     fd_side().lock().unwrap().get(&(fd_ref as u64)).map(|e| e.0).unwrap_or(-1)
+}
+
+/// b254m: FileDescriptor.close must actually close(2). It was registered as
+/// thread_noop, so the MC worldgen loader leaked thousands of JSON file fds
+/// during boot (r103: 4399 open fds before the listener ever bound), pushing
+/// the netty listener up to fd 8013 — a range where this kernel's accept4
+/// returns EAGAIN even with completed connections queued, while the same
+/// binary's mini-listeners on fd 4 accept fine. Close the real fd, drop the
+/// side-table entry, and park -1 in the descriptor so a double close is
+/// harmless.
+pub(crate) fn fd_close_real(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
+    if let Value::Ref(r) = args[1] {
+        if r != NULL {
+            let fd = fd_num_of(r);
+            if fd >= 0 {
+                crate::sock::sys_close(fd);
+            }
+            fd_side().lock().unwrap().remove(&(r as u64));
+            crate::sock::set_fd_field(vm, r, -1);
+        }
+    }
+    Ok(Value::null())
 }
 
 pub(crate) fn nm_slice(addr: i64, len: usize) -> Vec<u8> {

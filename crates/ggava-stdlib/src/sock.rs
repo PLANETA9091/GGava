@@ -97,6 +97,11 @@ extern "C" {
     fn epoll_wait(epfd: i32, evs: *mut EPollEventRaw, n: i32, to: i32) -> i32;
 }
 
+/// b254m: real close(2) for the jdk25 FileDescriptor.close native.
+pub(crate) fn sys_close(fd: i32) {
+    unsafe { close(fd) };
+}
+
 /// b254g: accept4 via the raw syscall(2) — see the extern comment above.
 unsafe fn accept4_raw(fd: i32, addr: *mut SockaddrIn, len: *mut u32, flags: i32) -> i32 {
     syscall(288i64, fd as i64, addr, len, flags as i64) as i32
@@ -357,6 +362,18 @@ pub(crate) fn net_accept(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
         eprintln!("[sock-accept] lfd={} -> cfd={}", fd, cfd);
     }
     if cfd < 0 {
+        // b254j: EAGAIN/EWOULDBLOCK on a non-blocking listener is NORMAL —
+        // the kernel accept queue is simply empty. The interpreted caller
+        // (sun.nio.ch.NioSocketImpl.accept) is the JDK's own loop:
+        // Net.accept -> IOStatus.okayToRetry(n) -> park(fd, POLLIN) ->
+        // Net.accept retry. It expects IOStatus.UNAVAILABLE (-2) to keep
+        // looping; throwing here aborted the whole accept with
+        // "accept(2) failed" (r99 mini-listener evidence: the first accept
+        // with no client connected threw instantly instead of waiting).
+        let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        if err == 11 || err == 4 {
+            return Ok(Value::Int(-2)); // IOStatus.UNAVAILABLE
+        }
         return Err(throw_err(vm, "accept(2) failed"));
     }
     accepted_cfds().lock().unwrap().push(cfd);
@@ -379,7 +396,7 @@ pub(crate) fn net_accept(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     Ok(Value::Int(cfd))
 }
 
-fn set_fd_field(vm: &mut Vm, fd_ref: Ref, v: i32) {
+pub(crate) fn set_fd_field(vm: &mut Vm, fd_ref: Ref, v: i32) {
     let key = (vm.sid("fd"), vm.sid("I"));
     if let Some(Obj::Instance { class, fields }) = vm.heap.get_mut(fd_ref) {
         if let Some(&off) = vm.classes.get(*class).inst_idx.get(&key) {

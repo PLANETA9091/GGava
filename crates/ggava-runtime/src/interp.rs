@@ -2867,7 +2867,7 @@ fn dispatch_call(
                     | "doBeginRead" | "processReady" | "handle" | "runIo"
                     | "doSelect" | "processEvents" | "processUpdateQueue" | "lockAndDoSelect"
             )
-            && NT_ROWS.load(std::sync::atomic::Ordering::Relaxed) < 4000
+            && NT_ROWS.load(std::sync::atomic::Ordering::Relaxed) < 40000
         {
             NT_ROWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             eprintln!("[netty-call] {}::{}", cn, mn);
