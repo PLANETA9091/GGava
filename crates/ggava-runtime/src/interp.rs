@@ -2844,6 +2844,35 @@ fn dispatch_call(
             );
         }
     }
+    // b254e: netty registration trace. The netty WORKER loops are lazily
+    // started at the first eventLoop.execute(task); the accepted channels'
+    // registration halts before ever calling it, so the workers never start
+    // and never read. Trace the register/execute family (capped) to find the
+    // exact hop where the chain dies.
+    if std::env::var("GGAVA_NETTY_TRACE").ok().as_deref() == Some("1")
+        && slot.class_idx != u32::MAX
+    {
+        static NT_ROWS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let cn: std::rc::Rc<str> = vm.classes.get(slot.class_idx).name.clone();
+        let mn = vm.name_int(slot.name_id);
+        if (cn.starts_with("io/netty/channel/")
+            || cn.starts_with("io/netty/bootstrap/")
+            || cn.starts_with("io/netty/util/concurrent/SingleThreadEventExecutor")
+            || cn.starts_with("sun/nio/ch/"))
+            && matches!(
+                mn,
+                "register" | "execute" | "register0" | "doRegister" | "doStartThread"
+                    | "initAndRegister" | "doBind" | "safeSetSuccess" | "fireChannelRegistered"
+                    | "newChannel" | "init" | "doReadMessages" | "fireChannelRead"
+                    | "doBeginRead" | "processReady" | "handle" | "runIo"
+                    | "doSelect" | "processEvents" | "processUpdateQueue" | "lockAndDoSelect"
+            )
+            && NT_ROWS.load(std::sync::atomic::Ordering::Relaxed) < 4000
+        {
+            NT_ROWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            eprintln!("[netty-call] {}::{}", cn, mn);
+        }
+    }
     match slot.kind {
         MethodKind::Native(f) => {
             let mut full: Vec<Value> = Vec::with_capacity(args.len() + 1);

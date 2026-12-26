@@ -168,14 +168,30 @@ public class MCPingInProc26 {
                     }
                 }
             } catch (IOException e) {
-                // the sandbox's optimistic connect fails at the first read
-                // with ENOTCONN when the port is not open yet: drop the
-                // socket; the next pass retries with a fresh one.
-                say("[ping-ioerr] n=" + attempts + " " + e);
-                try { if (sock != null) sock.close(); } catch (IOException ignore) {}
-                sock = null;
-                in = null;
-                acc.reset();
+                // The sandbox's optimistic connect succeeds instantly but the
+                // first read can fail with ENOTCONN while the TCP handshake is
+                // still completing. b254f: KEEP the socket and retry the read
+                // on the NEXT pass. The old code closed and reconnected every
+                // attempt — 1820 rapid connects left 2504 half-open entries in
+                // the kernel accept queue and every accept4 probe came back
+                // EAGAIN (r94 evidence: 513 probes fd=8013 epoll_n=0
+                // accept_err=11 while ss showed Recv-Q 2504). Only a real
+                // EOF/closed peer justifies dropping the socket.
+                String msg = e.getMessage() == null ? "" : e.getMessage();
+                if (e instanceof EOFException || msg.contains("ECONNRESET")
+                    || msg.contains("EPIPE") || msg.contains("Socket closed")) {
+                    say("[ping-ioerr] n=" + attempts + " " + e + " (reconnecting)");
+                    try { if (sock != null) sock.close(); } catch (IOException ignore) {}
+                    sock = null;
+                    in = null;
+                    acc.reset();
+                } else {
+                    // ENOTCONN or similar: the handshake still in flight.
+                    // Do not close; just end this pass and retry the read.
+                    if (attempts < 8 || attempts % 100 == 0) {
+                        say("[ping-wait] n=" + attempts + " " + e);
+                    }
+                }
             } catch (Exception e) {
                 say("ping-loop error: " + e);
                 e.printStackTrace(System.out);
