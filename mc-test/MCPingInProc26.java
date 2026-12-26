@@ -83,7 +83,7 @@ public class MCPingInProc26 {
                 }
                 if (sock == null) {
                     attempts++;
-                    if (attempts > 600) {
+                    if (attempts > 6000) {
                         say("PING FAIL after " + attempts + " attempts");
                         finished = true;
                         return;

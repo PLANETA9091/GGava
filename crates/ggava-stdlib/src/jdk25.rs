@@ -3578,11 +3578,33 @@ pub(crate) fn serve_pending_bodies(vm: &mut Vm) -> Result<Value, Throw> {
         .map(|(t, (r, s, d))| (*t, *r, *s, *d))
         .collect();
     for (t, runnable, started, done) in recs {
-        if !started || done || t == vm.current_thread {
+        // b254d: the netty WORKER loops' Thread.start() never registers them
+        // as started (the boss loop is served, the workers sit started=false
+        // forever: 2 skip1 rows x 59 passes while the boss gets 185
+        // drain-runs). Their runnable is the same batch-bounded wrapper as
+        // the boss's, so the serve admits a not-yet-started loop body,
+        // marks it started, and runs it. Non-loop bodies keep the old rule.
+        let is_lb = runnable_is_loop_body(vm, runnable);
+        if (!started && !is_lb) || done || t == vm.current_thread {
             if std::env::var("GGAVA_SERVE_SKIP").is_ok() {
-                eprintln!("[skip1] t={:x} started={started} done={done} cur={:x}", t, vm.current_thread);
+                let rcls = vm
+                    .heap
+                    .get(runnable)
+                    .and_then(|o| match o {
+                        ggava_runtime::Obj::Instance { class, .. } => {
+                            Some(vm.classes.get(*class).name.clone())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                eprintln!("[skip1] t={:x} started={started} done={done} cur={:x} run={}", t, vm.current_thread, rcls);
             }
             continue;
+        }
+        if !started && is_lb {
+            if let Some(rec) = vm.thread_recs.get_mut(&t) {
+                rec.1 = true;
+            }
         }
         // A body already on the stack (this very park may sit INSIDE it) must
         // not be re-run from scratch: skip it and let its park return so it
@@ -3609,7 +3631,17 @@ pub(crate) fn serve_pending_bodies(vm: &mut Vm) -> Result<Value, Throw> {
         // (b186: daemon skip left accept unarmed forever).
         if daemon && !runnable_is_loop_body(vm, runnable) {
             if std::env::var("GGAVA_SERVE_SKIP").is_ok() {
-                eprintln!("[skip3] t={:x} daemon=true not-loop-body", t);
+                let rcls = vm
+                    .heap
+                    .get(runnable)
+                    .and_then(|o| match o {
+                        ggava_runtime::Obj::Instance { class, .. } => {
+                            Some(vm.classes.get(*class).name.clone())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                eprintln!("[skip3] t={:x} daemon=true not-loop-body run={}", t, rcls);
             }
             continue;
         }
@@ -13320,7 +13352,7 @@ pub(crate) fn lbq_offer(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     let mut g = lbq_store().lock().unwrap();
     g.entry(recv as u64).or_default().push_back(args[1].clone());
     root_push(vm, &args[1]);
-    if std::env::var("GGAVA_SHUT_DBG").ok().as_deref() == Some("1") {
+    if std::env::var("GGAVA_LBQ_DBG").ok().as_deref() == Some("1") {
         eprintln!("[lbq-offer] q={recv:x} v={:x} depth={}",
             args[1].as_ref(),
             g.entry(recv as u64).or_default().len());
@@ -13339,7 +13371,7 @@ pub(crate) fn lbq_poll(vm: &mut Vm, args: &[Value]) -> Result<Value, Throw> {
     if let Some(ref v) = popped {
         root_pop(vm, v);
     }
-    if std::env::var("GGAVA_SHUT_DBG").ok().as_deref() == Some("1") {
+    if std::env::var("GGAVA_LBQ_DBG").ok().as_deref() == Some("1") {
         eprintln!("[lbq-poll] q={recv:x} got={:?}", popped.is_some());
     }
     Ok(popped.unwrap_or(Value::null()))
@@ -16684,14 +16716,24 @@ fn runnable_is_loop_body(vm: &ggava_runtime::Vm, r: ggava_runtime::Ref) -> bool 
     match vm.heap.get(r) {
         Some(ggava_runtime::Obj::Instance { class, .. }) => {
             let n: &str = &vm.classes.get(*class).name;
-            // ONLY netty's wrapper: it is batch-bounded by the isShuttingDown
-            // override (one false, then exit). Util$9 is an UNBOUNDED loop —
-            // admitting it made the lib drain spin forever inside its run()
-            // and the server body never started (b187: props=0, 500M interns).
+            // ONLY netty's wrappers: both are batch-bounded by the
+            // isShuttingDown override (one false, then exit). Util$9 is an
+            // UNBOUNDED loop — admitting it made the lib drain spin forever
+            // inside its run() and the server body never started (b187:
+            // props=0, 500M interns).
             // b254: the in-process ping probe's state-machine body — one
             // connect/read step per serve pass, so the server boot (a
             // long-running body) progresses between passes.
+            // b254c: the WORKER loops' runnable is SingleThreadEventExecutor$5
+            // (the anonymous Runnable inside ThreadPerTaskExecutor), not the
+            // ThreadExecutorMap$2 the accept loop gets. Same b238 batch bound
+            // applies, so admitting it is safe. Without this the workers are
+            // daemon-skipped forever: they never select, the accepted
+            // channels are never read, and the ping gets EOF forever
+            // (r90c evidence: 3 skip3 daemon=true threads x 34 passes while
+            // only the accept loop is served).
             n == "io/netty/util/internal/ThreadExecutorMap$2"
+                || n == "io/netty/util/concurrent/SingleThreadEventExecutor$5"
                 || n == "MCPingInProc26$PingThread"
         }
         _ => false,
